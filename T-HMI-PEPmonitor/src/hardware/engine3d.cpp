@@ -19,6 +19,7 @@
  */
 
 #define BUCKET3D_COUNT 4096
+#define PLANE_BAND_SIZE 1024   // top 1024 buckets: unkeyed plane quads, painted before all scene quads
 #define DEG3D_TO_RAD 0.01745329252f
 #define RAD3D_TO_DEG 57.29577951f
 // Vertical field of view at CameraZoom 1 is 60 degrees: 0.5/tan(30deg)
@@ -144,6 +145,7 @@ typedef struct {
   int16_t next;
   float zKey;
   int8_t orderOff;
+  uint8_t zBand;            // 1 = plane quad: binned in the reserved high bucket band
   uint32_t flatColor;
   int32_t keyColor;       // RGB565 texel skipped as transparent, -1 = no keying
   uint8_t vertexCount;    // 4 only after near plane clipping
@@ -2450,6 +2452,7 @@ static void faceEntityPass3D(int16_t ei, const XfFrameCtx3D* ctx, ViewVertex3D* 
     d->keyColor = -1;
     d->zKey = zAvg;
     d->orderOff = e->order;
+    d->zBand = 0;
     if (zAvg < *zLo) *zLo = zAvg;
     if (zAvg > *zHi) *zHi = zAvg;
     if (perf3DEnabled) {
@@ -2580,6 +2583,7 @@ static void billboardPass3D(const XfFrameCtx3D* ctx, float* zLo, float* zHi) {
       d->keyColor = b->keyColor;
       d->zKey = vz;
       d->orderOff = -1;
+      d->zBand = 0;
       if (vz < *zLo) *zLo = vz;
       if (vz > *zHi) *zHi = vz;
       if (perf3DEnabled) perf3D.trisSubmitted += 1;
@@ -2644,7 +2648,7 @@ static inline void planeBuildVert3D(const PlaneFrame3D* fr, float lu, float lv, 
 }
 
 static inline void planeFinishTri3D(const PlaneStyle3D* st, TriDraw3D* d, float zAvg,
-    float* zLo, float* zHi) {
+    float* zLo, float* zHi, float* zLoP, float* zHiP) {
   d->tex = st->tex ? st->tex->pixels : nullptr;
   d->texW = st->tex ? st->tex->w : 0;
   d->texH = st->tex ? st->tex->h : 0;
@@ -2654,15 +2658,21 @@ static inline void planeFinishTri3D(const PlaneStyle3D* st, TriDraw3D* d, float 
   d->keyColor = st->keyColor;
   d->zKey = zAvg;
   d->orderOff = st->orderOff;
+  d->zBand = 1;
   if (zAvg < *zLo) *zLo = zAvg;
   if (zAvg > *zHi) *zHi = zAvg;
+  if (st->keyColor < 0) {
+    if (zAvg < *zLoP) *zLoP = zAvg;
+    if (zAvg > *zHiP) *zHiP = zAvg;
+  }
   if (perf3DEnabled) perf3D.trisSubmitted++;
 }
 
 /* Vertices arrive in fan order: rasterTri3D splits them as {0,1,2} and {0,2,3},
  * and the clipped path splits on that same diagonal so both paths wind alike. */
 static void planeFace3D(const XfFrameCtx3D* ctx, const PlaneStyle3D* st, const PlaneVert3D* p0,
-    const PlaneVert3D* p1, const PlaneVert3D* p2, const PlaneVert3D* p3, float* zLo, float* zHi) {
+    const PlaneVert3D* p1, const PlaneVert3D* p2, const PlaneVert3D* p3, float* zLo, float* zHi,
+    float* zLoP, float* zHiP) {
   const PlaneVert3D* pts[4] = {p0, p1, p2, p3};
   const uint8_t nv = p3 ? 4 : 3;
   const float nearPlane = ctx->nearPlane;
@@ -2698,7 +2708,7 @@ static void planeFace3D(const XfFrameCtx3D* ctx, const PlaneStyle3D* st, const P
       d->color[k] = p->color;
       zAvg += p->z;
     }
-    planeFinishTri3D(st, d, zAvg * invN, zLo, zHi);
+    planeFinishTri3D(st, d, zAvg * invN, zLo, zHi, zLoP, zHiP);
     return;
   }
 
@@ -2728,7 +2738,7 @@ static void planeFace3D(const XfFrameCtx3D* ctx, const PlaneStyle3D* st, const P
       d->color[k] = clipCol[k];
       zAvg += clipPos[k][2];
     }
-    planeFinishTri3D(st, d, zAvg * ((cc == 3) ? 0.3333333f : 0.25f), zLo, zHi);
+    planeFinishTri3D(st, d, zAvg * ((cc == 3) ? 0.3333333f : 0.25f), zLo, zHi, zLoP, zHiP);
     if (drawCount3D >= WORLD3D_MAX_TRIANGLES) return;
   }
 }
@@ -2742,7 +2752,7 @@ static void planeFace3D(const XfFrameCtx3D* ctx, const PlaneStyle3D* st, const P
  * quad to a fixed fraction of its distance from the camera and keeps the vertex
  * count inside the budget the plane was created with.
  */
-static void planePass3D(const XfFrameCtx3D* ctx, float* zLo, float* zHi) {
+static void planePass3D(const XfFrameCtx3D* ctx, float* zLo, float* zHi, float* zLoP, float* zHiP) {
   static PlaneVert3D ringA[PLANE3D_WEDGES], ringB[PLANE3D_WEDGES];
   static PlaneVert3D hub;
   const float nearPlane = ctx->nearPlane;
@@ -2841,8 +2851,8 @@ static void planePass3D(const XfFrameCtx3D* ctx, float* zLo, float* zHi) {
       }
       for (int32_t j = 0; j < PLANE3D_WEDGES; j++) {
         int32_t jn = (j + 1) & (PLANE3D_WEDGES - 1);
-        if (k == 0) planeFace3D(ctx, &st, &hub, &cur[jn], &cur[j], nullptr, zLo, zHi);
-        else planeFace3D(ctx, &st, &prev[j], &prev[jn], &cur[jn], &cur[j], zLo, zHi);
+        if (k == 0) planeFace3D(ctx, &st, &hub, &cur[jn], &cur[j], nullptr, zLo, zHi, zLoP, zHiP);
+        else planeFace3D(ctx, &st, &prev[j], &prev[jn], &cur[jn], &cur[j], zLo, zHi, zLoP, zHiP);
       }
       PlaneVert3D* swap = prev; prev = cur; cur = swap;
       r *= ratio;
@@ -2966,6 +2976,7 @@ void updateWorld3D(DISPLAY_T* display) {
   // farPlane the bucket width exceeds the gap between adjacent surfaces and
   // small view rotations flip draw order (flicker).
   float zLo = 1e30f, zHi = -1e30f;
+  float zLoP = 1e30f, zHiP = -1e30f;   // depth range of unkeyed plane quads (see PLANE_BAND_SIZE)
 
   XfFrameCtx3D* ctx = &w3dXfCtx3D;
   memcpy(ctx->basis.m, basis.m, sizeof(ctx->basis.m));
@@ -3147,16 +3158,36 @@ void updateWorld3D(DISPLAY_T* display) {
   }
 
   billboardPass3D(ctx, &zLo, &zHi);
-  planePass3D(ctx, &zLo, &zHi);
+  planePass3D(ctx, &zLo, &zHi, &zLoP, &zHiP);
 
   float span = zHi - zLo;
   if (span < 1e-4f) span = 1e-4f;
   float bucketScale = 4095.0f * fastRecip3D(span);
+  /* Unkeyed plane quads are an infinite ground/cloud layer: their own depth
+   * average can be nearer than a scene object that stands on them, so a shared
+   * depth sort lets a far ring paint over that object. The draw walk visits
+   * buckets high -> low (far first), so they get the reserved HIGH bucket band:
+   * planes are painted before every opaque quad, and the opaque quads sort among
+   * themselves in the low band. Keyed planes keep the shared sort: they must
+   * composite at their depth with the geometry behind them. */
+  const int32_t sceneBand = BUCKET3D_COUNT - PLANE_BAND_SIZE;
+  float planeBandScale = (zHiP > zLoP) ? (float)(PLANE_BAND_SIZE - 1) * fastRecip3D(zHiP - zLoP) : 0.0f;
   for (int32_t i = 0; i < drawCount3D; i++) {
     TriDraw3D* d = &drawList3D[i];
-    int32_t bucket = (int32_t)((d->zKey - zLo) * bucketScale) + (int32_t)d->orderOff * 32;
-    if (bucket < 0) bucket = 0;
-    else if (bucket >= BUCKET3D_COUNT) bucket = BUCKET3D_COUNT - 1;
+    int32_t bucket;
+    if (d->zBand && d->keyColor < 0) {
+      if (planeBandScale > 0.0f) {
+        bucket = BUCKET3D_COUNT - 1 - (int32_t)((d->zKey - zLoP) * planeBandScale);
+        if (bucket < sceneBand) bucket = sceneBand;
+        else if (bucket >= BUCKET3D_COUNT) bucket = BUCKET3D_COUNT - 1;
+      } else {
+        bucket = sceneBand;
+      }
+    } else {
+      bucket = (int32_t)((d->zKey - zLo) * bucketScale) + (int32_t)d->orderOff * 32;
+      if (bucket < 0) bucket = 0;
+      else if (bucket >= sceneBand) bucket = sceneBand - 1;
+    }
     d->next = bucketHeads3D[bucket];
     bucketHeads3D[bucket] = (int16_t)i;
   }
