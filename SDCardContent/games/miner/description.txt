@@ -1,0 +1,12 @@
+# Unter Tage
+
+*mittelschwer*
+
+Grabe mit deinem Bergbauroboter nach Erzen und Schätzen.
+
+Steuerung:
+- Mit dem Joystick oder dem Touchscreen nach links oder rechts graben
+- Korrektes Inhalieren/Exhalieren gräbt ein Feld nach unten und erlaubt weitere Schritte seitwärts
+
+Upgrades:
+- Im PEPit-Hauptmenü rechts oben auf das Shop-Icon drücken um mit dem durch Erze und Schätze erwirtschaftete Geld Upgrades zu kaufen

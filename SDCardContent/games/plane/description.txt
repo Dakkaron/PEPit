@@ -1,0 +1,16 @@
+# Tradewings
+
+*schwer*
+
+Es ist Anfang des letzten Jahrhunderts. Du musst mit deinem Doppeldecker-Flugzeug Luftpost von einem Schiff zum Nächsten fliegen.
+
+Fliege zu dem mit einem Pfeil markierten Schiff und durch den darüber angezeigten Ring.
+
+Wirst du zu langsam dann fällst du ins Meer. Und nimm dich vor dem Sturm in Acht!
+
+Steuerung:
+- Joystick oder Touch-Tasten um links/rechts zu steuern
+- Korrektes Inhalieren/Exhalieren beschleunigt das Flugzeug
+
+Upgrades:
+- Drücke im PEPit-Hauptmenü auf das Kaufen-Icon um dein Flugzeug zu verbessern!
