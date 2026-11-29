@@ -1,4 +1,19 @@
 #!/usr/bin/env python3
+"""PEPit file manager.
+
+Transport: serial port by default, or the TCP dev server with --tcp <host>[:port]
+(or the PEPIT_TCP environment variable).
+
+Interactive mode (no arguments):
+  filemanager.py
+
+Non-interactive CLI mode:
+  filemanager.py cat <devicePath>
+  filemanager.py dl  <devicePath> <localPath>
+  filemanager.py ul  <localPath> <devicePath>
+  filemanager.py hard-reset
+  filemanager.py monitor <seconds> [substring]
+"""
 import time
 import re
 import os.path
@@ -141,7 +156,13 @@ def connectTransport():
     spec = None
     for i, arg in enumerate(sys.argv):
         if arg in ("--tcp", "-t"):
-            spec = sys.argv[i+1] if i+1 < len(sys.argv) else os.environ.get("PEPIT_TCP")
+            nxt = sys.argv[i+1] if i+1 < len(sys.argv) else None
+            if nxt and not nxt.startswith("-") and nxt not in ("cat", "dl", "ul", "hard-reset", "monitor"):
+                spec = nxt
+                del sys.argv[i:i+2]
+            else:
+                spec = os.environ.get("PEPIT_TCP")
+                del sys.argv[i:i+1]
             break
     spec = spec or os.environ.get("PEPIT_TCP")
     if spec:
@@ -433,6 +454,20 @@ def monitor():
             line = line.strip(b"\r\n")
             print(repr(line)[2:-1])
 
+def monitor_n(seconds, substring=None):
+    ser.reset_input_buffer()
+    end = time.time() + seconds
+    while time.time() < end:
+        line = ser.readline()
+        if len(line) == 0:
+            continue
+        line = line.strip(b"\r\n")
+        if len(line) == 0:
+            continue
+        text = line.decode("utf-8", "ignore")
+        if substring is None or substring in text:
+            print(text)
+
 def checkDoublePath(param):
     path = param.split(" ")
     if len(path) == 1:
@@ -482,7 +517,7 @@ def printHelp():
     print("restoreprefs                Restores prefs backup from /prefsBackup.bin on SD card.")
     print("printprefs                  Prints the content of the prefs to the terminal.")
     print("delay                       Pauses the execution for a given amount of seconds.")
-    print("monitor                     Shows serial output passively.")
+    print("monitor [seconds] [substring] Shows serial output passively. With seconds, stops after that many seconds; optional substring filters lines.")
     print("reset                       Reboots the PEPit and reconnects after boot")
     print("exit                        Exits the file manager")
     print("--tcp <host>[:port]         Use the dev server on the PEPit (port 8255) instead of a serial port")
@@ -562,8 +597,13 @@ def parseInput(inp, localRoot, pwd):
         res = issueCommand("restoreprefs", b"")
         if res:
             print(res.decode("utf-8", "ignore"))
-    elif inp == "monitor":
-        monitor()
+    elif cmd == "monitor":
+        raw = inp[len(cmd):].strip()
+        if raw:
+            parts = raw.split(" ")
+            monitor_n(float(parts[0]), parts[1] if len(parts) > 1 else None)
+        else:
+            monitor()
     elif inp == "exit":
         exit()
     elif inp == "reset":
@@ -577,7 +617,36 @@ def parseInput(inp, localRoot, pwd):
         printHelp()
     return pwd
 
+def cliMain():
+    cmd = sys.argv[1]
+    if ser is None and cmd != "hard-reset":
+        print("No transport. Use --tcp <host>[:port] (or PEPIT_TCP) for the dev server, otherwise a serial port is required.")
+        return
+    if cmd == "cat":
+        print(readFile(sys.argv[2]).decode("utf-8", "ignore"))
+    elif cmd == "dl":
+        data = readFile(sys.argv[2])
+        with open(sys.argv[3], "wb") as f:
+            f.write(data)
+        print(f"Saved {sys.argv[2]} -> {sys.argv[3]} ({len(data)} bytes)")
+    elif cmd == "ul":
+        with open(sys.argv[2], "rb") as f:
+            data = f.read()
+        writeFileBlocked(sys.argv[3], data)
+    elif cmd == "hard-reset":
+        reset()
+    elif cmd == "monitor":
+        secs = float(sys.argv[2])
+        sub = sys.argv[3] if len(sys.argv) > 3 else None
+        monitor_n(secs, sub)
+    else:
+        print(f"Unknown command: {cmd}")
+        print(__doc__)
+
 def main():
+    if len(sys.argv) >= 2:
+        cliMain()
+        return
     if ser is None:
         print("No transport. Use --tcp <host>[:port] (or PEPIT_TCP) for the dev server, otherwise a serial port is required.")
         exit(1)
