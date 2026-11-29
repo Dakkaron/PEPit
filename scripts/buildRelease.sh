@@ -7,6 +7,11 @@ if [[ -z "$VERSION" ]]; then
   exit 1
 fi
 
+if [[ "$VERSION" == v* ]]; then
+  echo "ERROR: Version must not start with 'v'! Required format: x.y" >&2
+  exit 1
+fi
+
 echo "Checking that no staged changes exist"
 
 CONSTANTS_H_PATH='T-HMI-PEPmonitor/src/constants.h'
