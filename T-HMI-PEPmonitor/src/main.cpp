@@ -219,7 +219,7 @@ void setup() {
   }
   setSystemState(STATE_GAME_SELECTION);
   if (!systemConfig.manometerMode) {
-    runGameSelection(requiredTaskTypes);
+    runGameSelection(requiredTaskTypes, true);
   }
   setSystemState(STATE_GAME_RUNNING);
   displayPhysioRotateScreen();

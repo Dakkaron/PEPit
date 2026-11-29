@@ -29,7 +29,7 @@ JumpData jumpData;
 
 uint32_t lastMs = 0;
 
-void runGameSelection(uint32_t requiredTaskTypes) {
+void runGameSelection(uint32_t requiredTaskTypes, bool showGameDescription) {
   spr.fillSprite(TFT_BLACK);
   spr.pushSpriteFast(0,0);
   spr.fillSprite(TFT_BLACK);
@@ -47,7 +47,7 @@ void runGameSelection(uint32_t requiredTaskTypes) {
       int16_t gameId = displayGameSelection(&spr, numberOfGames, requiredTaskTypes, &errorMessage);
       gamePath = getGamePath(gameId, requiredTaskTypes, &errorMessage);
       checkFailWithMessage(errorMessage);
-      if (gameId == HIDDEN_GAME_ID || displayGameDescription(&spr, gamePath)) {
+      if (gameId == HIDDEN_GAME_ID || !showGameDescription || displayGameDescription(&spr, gamePath)) {
         break;
       }
     }
@@ -74,7 +74,7 @@ uint32_t runProfileSelection() {
     int32_t selectedProfileId = displayProfileSelection(&spr, totalNumberOfProfiles, &errorMessage);
     profileSuccessfullyLoaded = true;
     if (selectedProfileId == PROGRESS_MENU_SELECTION_ID) {
-      runGameSelection(REQUIRED_TASK_TYPE_PROGRESSION_MENU);
+      runGameSelection(REQUIRED_TASK_TYPE_PROGRESSION_MENU, false);
       uint32_t ms = millis();
       spr.fillSprite(TFT_BLACK);
       while (displayProgressionMenu(&spr, &errorMessage)) {
