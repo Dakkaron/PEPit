@@ -1,0 +1,10 @@
+# Bauernleben
+
+*mittelschwer*
+
+Verwalte einen Bauernhof.
+
+Steuerung:
+- Korrektes Inhalieren/Exhalieren lädt die Energieleiste auf
+- Per Joystick oder Touch kann man angeln (klick auf den leuchtenden Fluss), Beeren sammeln (klick auf die leuchtenden Beerenbüsche) oder das Feld beackern (klick auf das leuchtende Feld)
+- In der Feldansicht verwendet man zuerst die Hacke um das Feld umzugraben, dann wird gegossen und dann gepflantzt. Pflanzen wachsen über mehrere Spielsitzungen hinweg und können geerntet werden wenn sie reif sind.

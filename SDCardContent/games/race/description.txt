@@ -1,0 +1,10 @@
+# Turbo Racer
+
+*einfach*
+
+Fahre deinen Rennwagen auf den ersten Platz!
+
+Steuerung:
+- Durch korrektes Inhalieren/Exhalieren überholt man einen Gegner.
+- Bei Fehlern wird man überholt.
+
