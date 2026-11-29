@@ -9,6 +9,94 @@
 uint32_t numberOfWinScreens;
 static bool hiddenGamePresent = false;
 
+static std::vector<GameCacheEntry> gameCache;
+
+void invalidateGameCache() {
+  // swap with an empty vector so the entry storage is released too, not just the size
+  std::vector<GameCacheEntry>().swap(gameCache);
+}
+
+// Index must match the REQUIRED_TASK_TYPE bit of the same name.
+static String* gameScriptPathField(GameConfig* gameConfig, uint32_t bit) {
+  switch (bit) {
+    case 0: return &gameConfig->pepShortScriptPath;
+    case 1: return &gameConfig->pepLongScriptPath;
+    case 2: return &gameConfig->pepEqualScriptPath;
+    case 3: return &gameConfig->trampolineScriptPath;
+    case 4: return &gameConfig->inhalationScriptPath;
+    case 5: return &gameConfig->inhalationPepScriptPath;
+    default: return &gameConfig->progressionMenuScriptPath;
+  }
+}
+
+void buildGameCache(String* errorMessage) {
+  if (!gameCache.empty()) {
+    return;
+  }
+  Serial.println("caching games...");
+  File root = SD_MMC.open(GAMES_ROOT_DIR);
+  if (!root) {
+    errorMessage->concat("Failed to open /games directory!\n");
+    Serial.println(*errorMessage);
+    return;
+  }
+  if (!root.isDirectory()) {
+    errorMessage->concat("/games is not a directory!\n");
+    Serial.println(*errorMessage);
+    return;
+  }
+  File file = root.openNextFile();
+  while (file) {
+    if (file.isDirectory()) {
+      String gamePath = String(GAMES_ROOT_DIR) + "/" + file.name() + "/";
+      GameCacheEntry entry;
+      entry.gamePath = gamePath;
+      entry.gameIniExists = SD_MMC.exists(gamePath + "gameconfig.ini");
+      String ignoreErrors;
+      if (entry.gameIniExists) {
+        readGameConfig(gamePath, &entry.config, &ignoreErrors);
+        if (!ignoreErrors.isEmpty()) {
+          Serial.println(ignoreErrors);
+        }
+      }
+      uint32_t gameTaskTypes = 0;
+      if (entry.config.templateName == "monster" || entry.config.templateName == "race") {
+        gameTaskTypes = REQUIRED_TASK_TYPE_SHORTBLOWS | REQUIRED_TASK_TYPE_LONGBLOWS | REQUIRED_TASK_TYPE_EQUALBLOWS | REQUIRED_TASK_TYPE_TRAMPOLINE;
+      } else {
+        for (uint32_t bit = 0; bit < GAME_SCRIPT_PATH_COUNT; bit++) {
+          String* scriptPath = gameScriptPathField(&entry.config, bit);
+          if (!scriptPath->isEmpty() && SD_MMC.exists(gamePath + *scriptPath)) {
+            gameTaskTypes |= (1 << bit);
+          }
+        }
+      }
+      entry.gameTaskTypes = gameTaskTypes;
+      if (entry.gameIniExists && entry.config.isHidden) {
+        hiddenGamePresent = true;
+      }
+      gameCache.push_back(entry);
+    }
+    file.close();
+    file = root.openNextFile();
+  }
+  root.close();
+  Serial.print("Cached games: ");
+  Serial.println(gameCache.size());
+}
+
+const GameCacheEntry* getCachedGame(String gamePath, String* errorMessage) {
+  if (!gamePath.endsWith("/")) {
+    gamePath += "/";
+  }
+  buildGameCache(errorMessage);
+  for (const GameCacheEntry& entry : gameCache) {
+    if (entry.gamePath == gamePath) {
+      return &entry;
+    }
+  }
+  return nullptr;
+}
+
 void initSD(String* errorMessage) {
   Serial.println("Initializing SD...");
   SD_MMC.setPins(SD_SCLK_PIN, SD_MOSI_PIN, SD_MISO_PIN);
@@ -22,6 +110,7 @@ void initSD(String* errorMessage) {
     Serial.println("SD init success");
     Serial.printf("? Detected SdCard insert: %.2f GB\r\n", SD_MMC.cardSize() / 1024.0 / 1024.0 / 1024.0);
   }
+  invalidateGameCache();
   Serial.println("done");
 }
 
@@ -187,55 +276,22 @@ void readProfileData(uint32_t profileId, ProfileData* profileData, String* error
 }
 
 bool gameIsHidden(String gamePath, String* errorMessage) {
-  Serial.println(gamePath);
-  GameConfig config;
-  String ignoreErrors;
-  if (!gamePath.endsWith("/")) {
-    gamePath += "/";
+  const GameCacheEntry* cached = getCachedGame(gamePath, errorMessage);
+  if (cached == nullptr) {
+    return false;
   }
-  readGameConfig(gamePath, &config, &ignoreErrors);
-  Serial.printf("Checking if game %s is hidden: %i\n ->", gamePath.c_str(), config.isHidden);
-  Serial.println(gamePath);
-  return config.isHidden;
+  return cached->config.isHidden;
 }
 
 bool gameSupportsTaskTypesAndIsNotHidden(String gamePath, uint32_t requiredTaskTypes, String* errorMessage) {
-  GameConfig config;
-  String ignoreErrors;
-  if (!gamePath.endsWith("/")) {
-    gamePath += "/";
-  }
-  readGameConfig(gamePath, &config, &ignoreErrors);
-  if (config.isHidden) {
+  const GameCacheEntry* cached = getCachedGame(gamePath, errorMessage);
+  if (cached == nullptr || !cached->gameIniExists) {
     return false;
   }
-  uint32_t gameTaskTypes = 0;
-  if (config.templateName == "monster" || config.templateName == "race") {
-    gameTaskTypes = REQUIRED_TASK_TYPE_SHORTBLOWS | REQUIRED_TASK_TYPE_LONGBLOWS | REQUIRED_TASK_TYPE_EQUALBLOWS | REQUIRED_TASK_TYPE_TRAMPOLINE;
-  } else {
-    Serial.println(gamePath+config.trampolineScriptPath);
-    if (!config.pepShortScriptPath.isEmpty() && SD_MMC.exists(gamePath+config.pepShortScriptPath)) {
-      gameTaskTypes |= REQUIRED_TASK_TYPE_SHORTBLOWS;
-    }
-    if (!config.pepLongScriptPath.isEmpty() && SD_MMC.exists(gamePath+config.pepLongScriptPath)) {
-      gameTaskTypes |= REQUIRED_TASK_TYPE_LONGBLOWS;
-    }
-    if (!config.pepEqualScriptPath.isEmpty() && SD_MMC.exists(gamePath+config.pepEqualScriptPath)) {
-      gameTaskTypes |= REQUIRED_TASK_TYPE_EQUALBLOWS;
-    }
-    if (!config.trampolineScriptPath.isEmpty() && SD_MMC.exists(gamePath+config.trampolineScriptPath)) {
-      gameTaskTypes |= REQUIRED_TASK_TYPE_TRAMPOLINE;
-    }
-    if (!config.inhalationScriptPath.isEmpty() && SD_MMC.exists(gamePath+config.inhalationScriptPath)) {
-      gameTaskTypes |= REQUIRED_TASK_TYPE_INHALATION;
-    }
-    if (!config.inhalationPepScriptPath.isEmpty() && SD_MMC.exists(gamePath+config.inhalationPepScriptPath)) {
-      gameTaskTypes |= REQUIRED_TASK_TYPE_INHALATIONPEP;
-    }
-    if (!config.progressionMenuScriptPath.isEmpty() && SD_MMC.exists(gamePath+config.progressionMenuScriptPath)) {
-      gameTaskTypes |= REQUIRED_TASK_TYPE_PROGRESSION_MENU;
-    }
+  if (cached->config.isHidden) {
+    return false;
   }
+  uint32_t gameTaskTypes = cached->gameTaskTypes;
   /*Serial.print("Game task types: ");
   Serial.print(gameTaskTypes, BIN);
   Serial.print(", required task types: ");
@@ -247,87 +303,57 @@ bool gameSupportsTaskTypesAndIsNotHidden(String gamePath, uint32_t requiredTaskT
 
 uint16_t getNumberOfGames(String* errorMessage, uint32_t requiredTaskTypes) {
   Serial.println("getNumberOfGames()");
-  File root = SD_MMC.open(GAMES_ROOT_DIR);
-
-  if (!root) {
-    errorMessage->concat("Failed to open /games directory!\n");
-    Serial.println(*errorMessage);
+  buildGameCache(errorMessage);
+  if (!errorMessage->isEmpty()) {
     return 0;
   }
-  if (!root.isDirectory()) {
-    errorMessage->concat("/games is not a directory!\n");
-    Serial.println(*errorMessage);
-    return 0;
-  }
-  File file = root.openNextFile();
   uint16_t gameCount = 0;
-  while (file) {
-    if (file.isDirectory()) {
-      Serial.print("Found game directory ");
-      String gameDir = String(GAMES_ROOT_DIR) + "/" + file.name() + "/";
-      Serial.print(gameDir + "gameconfig.ini");
-      File gameIni = SD_MMC.open(gameDir + "gameconfig.ini");
-      Serial.print(", ");
-      if (gameIni && !gameIni.isDirectory()) {
-        String gameConfigPath = String(String(GAMES_ROOT_DIR) + "/" + file.name());
-        if (gameSupportsTaskTypesAndIsNotHidden(gameConfigPath, requiredTaskTypes, errorMessage)) {
-          gameCount++;
-        } else if (gameIsHidden(gameConfigPath, errorMessage) && errorMessage->isEmpty()) {
-          Serial.println("Game " + String(file.name()) + " is hidden.");
-          hiddenGamePresent = true;
-        } else {
-          Serial.println("Game " + String(file.name()) + " does not support requred task types.");
-        }
-      } else {
-        Serial.println("NOT A GAME!");
-      }
+  for (const GameCacheEntry& entry : gameCache) {
+    if (!entry.gameIniExists) {
+      Serial.println("NOT A GAME!");
+      continue;
     }
-    file.close();
-    file = root.openNextFile();
+    Serial.print("Found game directory ");
+    Serial.println(entry.gamePath);
+    if (gameSupportsTaskTypesAndIsNotHidden(entry.gamePath, requiredTaskTypes, errorMessage)) {
+      gameCount++;
+    } else if (gameIsHidden(entry.gamePath, errorMessage) && errorMessage->isEmpty()) {
+      Serial.println("Game " + entry.gamePath + " is hidden.");
+      hiddenGamePresent = true;
+    } else {
+      Serial.println("Game " + entry.gamePath + " does not support requred task types.");
+    }
   }
-  root.close();
   return gameCount;
 }
 
 String getGamePath(int16_t gameId, uint32_t requiredTaskTypes, String* errorMessage) {
   Serial.println("getGamePath()");
-  File root = SD_MMC.open(GAMES_ROOT_DIR);
-
-  if (!root) {
-    errorMessage->concat("Failed to open /games directory!\n");
-    Serial.println(*errorMessage);
+  buildGameCache(errorMessage);
+  if (!errorMessage->isEmpty()) {
     return "";
   }
-  if (!root.isDirectory()) {
-    errorMessage->concat("/games is not a directory!\n");
-    Serial.println(*errorMessage);
-    return "";
-  }
-  File file = root.openNextFile();
-  uint16_t gameCount = 0;
   Serial.printf("Game ID: %i\n", gameId);
-  while (file) {
-    if (file.isDirectory()) {
-      String gameDir = String(GAMES_ROOT_DIR) + "/" + file.name() + "/";
-      File gameIni = SD_MMC.open(gameDir + "gameconfig.ini");
-      Serial.println(gameDir);
-      if (gameId == HIDDEN_GAME_ID && gameIsHidden(gameDir, errorMessage)) {
-        Serial.printf("Hidden game ini returned: %s/\n", gameDir);
-        return gameDir;
-      } else if (gameId != HIDDEN_GAME_ID &&
-                 gameIni && !gameIni.isDirectory() &&
-                 gameSupportsTaskTypesAndIsNotHidden(gameDir, requiredTaskTypes, errorMessage)) {
-        if (gameCount == gameId) {
-          Serial.printf("Game ini returned: %s/\n", gameDir);
-          return gameDir;
-        }
-        gameCount++;
-      }
+  uint16_t gameCount = 0;
+  for (const GameCacheEntry& entry : gameCache) {
+    if (!entry.gameIniExists) {
+      continue;
     }
-    file.close();
-    file = root.openNextFile();
+    if (gameId == HIDDEN_GAME_ID) {
+      if (gameIsHidden(entry.gamePath, errorMessage)) {
+        Serial.printf("Hidden game ini returned: %s\n", entry.gamePath.c_str());
+        return entry.gamePath;
+      }
+      continue;
+    }
+    if (gameSupportsTaskTypesAndIsNotHidden(entry.gamePath, requiredTaskTypes, errorMessage)) {
+      if (gameCount == gameId) {
+        Serial.printf("Game ini returned: %s\n", entry.gamePath.c_str());
+        return entry.gamePath;
+      }
+      gameCount++;
+    }
   }
-  root.close();
   checkFailWithMessage("ERROR: Game not found!");
   return "";
 }
@@ -359,8 +385,11 @@ void readGameConfig(String gamePath, GameConfig* gameConfig, String* errorMessag
   }
 }
 
+#define INI_READ_CHUNK_LEN 256
+
 void getIniSection(String iniPath, String section, char* resultBuffer, uint16_t len, String* errorMessage) {
   char lineBuffer[INI_LINE_BUFFER_LEN];
+  char readBuffer[INI_READ_CHUNK_LEN];
   if (section.c_str()[0] != '[') {
     section = "[" + section + "]";
   }
@@ -377,32 +406,46 @@ void getIniSection(String iniPath, String section, char* resultBuffer, uint16_t 
   uint16_t i = 0;
   char* resultLinePointer = resultBuffer;
   bool inCorrectSection = false;
+  bool sectionFinished = false;
   while (file.available()) {
-    lineBuffer[i] = file.read();
-    lineBuffer[i+1] = 0;
-    if (!file.available() && lineBuffer[i] != '\n') { // Add a \n at the end of the file if it's missing
-      lineBuffer[i+1] = '\n';
-      lineBuffer[i+2] = 0;
-      i = i + 1;
+    // One SD read per chunk instead of one per character
+    size_t readLen = file.read((uint8_t*)readBuffer, INI_READ_CHUNK_LEN);
+    if (readLen == 0) {
+      break;
     }
-    if (lineBuffer[i] == '\n' || lineBuffer[i] == '\r') {
-      lineBuffer[i] = '\n';
-      if (lineBuffer[0] != '#' && inCorrectSection) {
-        if (lineBuffer[0] == '[') {
-          return; // Correct section finished
+    bool lastChunk = !file.available();
+    for (size_t k = 0; k < readLen && !sectionFinished; k++) {
+      if (i < INI_LINE_BUFFER_LEN - 2) {
+        lineBuffer[i] = readBuffer[k];
+        lineBuffer[i+1] = 0;
+        if (lastChunk && k == readLen-1 && lineBuffer[i] != '\n') { // Add a \n at the end of the file if it's missing
+          lineBuffer[i+1] = '\n';
+          lineBuffer[i+2] = 0;
+          i = i + 1;
         }
-        strcpy(resultLinePointer, lineBuffer);
-        resultLinePointer += i+1;
-        resultLinePointer[0] = 0;
-      } else if (lineBuffer[0] == '[') {
-        if (strcmp(section.c_str(), lineBuffer) == 0) {
-          inCorrectSection = true;
+        if (lineBuffer[i] == '\n' || lineBuffer[i] == '\r') {
+          lineBuffer[i] = '\n';
+          if (lineBuffer[0] != '#' && inCorrectSection) {
+            if (lineBuffer[0] == '[') {
+              sectionFinished = true; // Correct section finished
+              break;
+            }
+            if (resultLinePointer - resultBuffer + i + 2 <= len) {
+              strcpy(resultLinePointer, lineBuffer);
+              resultLinePointer += i+1;
+              resultLinePointer[0] = 0;
+            }
+          } else if (lineBuffer[0] == '[') {
+            if (strcmp(section.c_str(), lineBuffer) == 0) {
+              inCorrectSection = true;
+            }
+          }
+          i = -1;
+          lineBuffer[0] = 0;
         }
+        i++;
       }
-      i = -1;
-      lineBuffer[0] = 0;
     }
-    i++;
   }
   file.close();
   if (!inCorrectSection) {

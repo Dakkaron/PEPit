@@ -58,6 +58,7 @@ bool drawAndCheckButton(DISPLAY_T* display, String text, int16_t x, int16_t y, i
 int16_t displayProfileSelection(DISPLAY_T* display, uint16_t nr, String* errorMessage);
 int16_t displayGameSelection(DISPLAY_T* display, uint16_t nr, uint32_t requiredTaskTypes, String* errorMessage);
 bool displayGameDescription(DISPLAY_T* display, String gamePath);
+void freeGameSelectionResources();
 void drawKeyboard(DISPLAY_T* display, uint16_t keyColor, uint16_t textColor);
 void checkKeyboard(DISPLAY_T* display, String* output, uint32_t maxCharacters, uint16_t keyColor, uint16_t textColor);
 void checkFailWithMessage(String message);
