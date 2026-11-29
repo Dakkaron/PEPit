@@ -124,8 +124,15 @@ void hideBillboard3D(int16_t handle, bool hidden);
  */
 int16_t createPlane3D(int16_t textureHandle, int32_t keyColor, bool lit, int32_t vertexBudget);
 
+/*
+ * renderWorld3D is the frame: the sorted draw list updateWorld3D builds is a
+ * snapshot of the camera/viewport that only drawWorld3D can consume, so callers
+ * get the pair as one command. The passes stay separate for the perf counters
+ * and the host tests, which measure and drive them apart.
+ */
 void updateWorld3D(DISPLAY_T* display);
 void drawWorld3D(DISPLAY_T* display);
+void renderWorld3D(DISPLAY_T* display);
 
 typedef struct {
   int32_t updateUs;

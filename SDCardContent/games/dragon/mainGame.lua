@@ -351,8 +351,7 @@ end
 PositionCamera(cam, px, CAM_H, pz - CAM_BACK)
 RotateCamera(cam, CAM_PITCH, 0, 0)
 
-UpdateWorld()
-DrawWorld()
+RenderWorld()
 
 FillRect(0, 0, 320, 26, rgb(16, 22, 34))
 FillRect(0, 26, 320, 1, rgb(112, 92, 40))

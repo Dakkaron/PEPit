@@ -138,8 +138,7 @@ function RotateBillboard(billboardHandle, angle) end
 function TurnBillboard(billboardHandle, deltaAngle) end
 function SetBillboardEmissive(billboardHandle, r, g, b) end
 function HideBillboard(billboardHandle, hidden) end
-function UpdateWorld() end
-function DrawWorld() end
+function RenderWorld() end
 function SetViewport(x, y, w, h) end
 function FreeAll3D() end
 

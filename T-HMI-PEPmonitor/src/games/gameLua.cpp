@@ -1340,13 +1340,8 @@ static int lua_wrapper_hideBillboard(lua_State* luaState) {
   return 0;
 }
 
-static int lua_wrapper_updateWorld(lua_State* luaState) {
-  updateWorld3D(luaDisplay);
-  return 0;
-}
-
-static int lua_wrapper_drawWorld(lua_State* luaState) {
-  drawWorld3D(luaDisplay);
+static int lua_wrapper_renderWorld(lua_State* luaState) {
+  renderWorld3D(luaDisplay);
   return 0;
 }
 
@@ -1514,8 +1509,7 @@ void initLua() {
   lua_register(luaState, "TurnBillboard", (lua_CFunction) &lua_wrapper_turnBillboard);
   lua_register(luaState, "SetBillboardEmissive", (lua_CFunction) &lua_wrapper_setBillboardEmissive);
   lua_register(luaState, "HideBillboard", (lua_CFunction) &lua_wrapper_hideBillboard);
-  lua_register(luaState, "UpdateWorld", (lua_CFunction) &lua_wrapper_updateWorld);
-  lua_register(luaState, "DrawWorld", (lua_CFunction) &lua_wrapper_drawWorld);
+  lua_register(luaState, "RenderWorld", (lua_CFunction) &lua_wrapper_renderWorld);
   lua_register(luaState, "SetViewport", (lua_CFunction) &lua_wrapper_setViewport);
   lua_register(luaState, "FreeAll3D", (lua_CFunction) &lua_wrapper_freeAll3D);
   lua_pushinteger(luaState, LIGHT3D_TYPE_POINT);

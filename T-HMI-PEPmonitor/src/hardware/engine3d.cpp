@@ -3559,6 +3559,11 @@ void drawWorld3D(DISPLAY_T* display) {
   if (perf3DEnabled) perf3D.drawUs += (int32_t)(esp_timer_get_time() - perfT0);
 }
 
+void renderWorld3D(DISPLAY_T* display) {
+  updateWorld3D(display);
+  drawWorld3D(display);
+}
+
 void initWorld3D() {
   ensureWorld3D();
 }

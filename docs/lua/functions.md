@@ -264,7 +264,7 @@ billboard handles occupy their own ranges, so a handle only works with the funct
 that returned it. A mesh is
 object data, not a scene object: `CreateEntity` instantiates a visible entity from it, and
 several entities may share one mesh. Creation functions return `-1` on failure; the `Free*`
-functions return a boolean. A frame is rendered by calling `UpdateWorld()` and then `DrawWorld()`.
+functions return a boolean. Each frame is rendered by calling `RenderWorld()`.
 The engine is internally pipelined and split over both cores; that is invisible to Lua and never
 changes the rendered result.
 
@@ -690,7 +690,7 @@ Spot light cone angles in degrees: full brightness inside `innerAngle`, falling 
 
 ### `SetLightColor(lightHandle, r, g, b)`
 Change a light's colour after creation (0-255 per channel). Takes effect on the next
-`UpdateWorld()`.
+`RenderWorld()`.
 
 | Param         | Type | Description    |
 |---------------|------|----------------|
@@ -796,15 +796,10 @@ Keeps the billboard out of the draw list without freeing it.
 
 **Returns:** nothing.
 
-### `UpdateWorld()`
-Transforms, culls, lights and depth-sorts every entity's faces and billboards into the draw list.
-Must run before `DrawWorld()` each frame.
-
-**Returns:** nothing.
-
-### `DrawWorld()`
-Rasterizes the sorted draw list into the game display (fills the current 3D viewport; pixels not
-covered by geometry are blanked, so each frame starts clean).
+### `RenderWorld()`
+Runs one frame of the 3D engine: transforms, culls, lights and depth-sorts every entity's faces and
+billboards into the draw list, then rasterizes that list into the game display (fills the current 3D
+viewport; pixels not covered by geometry are blanked, so each frame starts clean).
 
 **Returns:** nothing.
 

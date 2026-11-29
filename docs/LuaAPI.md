@@ -18,9 +18,8 @@ handles, just like the 2D sprite handles. Handles are globally unique across
 the kinds: pivots, cameras, lights and planes are entities and share the entity
 handle space, while mesh, texture and billboard handles live in their own ranges, so a
 handle can only be used with the family of functions it came from. A handle
-of -1 means the creation failed. A new frame is rendered by calling
-`UpdateWorld()` followed by `DrawWorld()`, which draws into the game display
-sprite.
+of -1 means the creation failed. Each frame is rendered by calling
+`RenderWorld()`, which draws into the game display sprite.
 
 Coordinate system: `+x` right, `+y` up, `+z` forward (into the scene).
 Camera and entity rotations are in degrees: `pitch` turns about the x-axis
@@ -121,8 +120,9 @@ SetBillboardEmissive(billboardHandle, r, g, b)
 HideBillboard(billboardHandle, hidden)
 
 -- Rendering
-UpdateWorld()                      -- transforms, culls, lights and sorts all faces
-DrawWorld()                        -- rasterizes the sorted faces onto the display
+RenderWorld()                      -- one frame: transforms, culls, lights and
+                                   -- sorts all faces, then rasterizes them
+                                   -- onto the display
 SetViewport(x, y, w, h)            -- 3D render region; defaults to (0, 21, 320, 168),
                                    -- the screen area not covered by the system UI bars
 
@@ -143,8 +143,7 @@ lamp = CreateLight(255, 240, 215, 90, 120, -80, 450, POINTLIGHT)
 
 function drawFrame()
   TurnEntity(cube, 0, 1, 0)
-  UpdateWorld()
-  DrawWorld()
+  RenderWorld()
 end
 ```
 

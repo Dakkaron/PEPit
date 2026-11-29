@@ -1,5 +1,4 @@
-UpdateWorld()
-DrawWorld()
+RenderWorld()
 
 money = money or 0
 torchKills = torchKills or 0
