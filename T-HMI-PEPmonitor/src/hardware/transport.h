@@ -25,9 +25,10 @@ public:
   virtual uint32_t idleTimeoutMs() { return 0; }
 
   void printChar(char character) { write((uint8_t)character); }
-  void println(const char* text) { print(text); printChar('\n'); }
-  void printlnNumber(long long number) { printNumber(number); printChar('\n'); }
-  void println() { printChar('\n'); }
+  // println must emit \r\n: the file manager in scripts/ terminates its ls/cat reads on \r\n sequences
+  void println(const char* text) { print(text); printChar('\r'); printChar('\n'); }
+  void printlnNumber(long long number) { printNumber(number); printChar('\r'); printChar('\n'); }
+  void println() { printChar('\r'); printChar('\n'); }
 
   String readLine() {
     String line;
