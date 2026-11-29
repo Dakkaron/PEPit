@@ -1,4 +1,16 @@
 #!/usr/bin/env python3
+"""PEPit file manager.
+
+Interactive mode (no arguments):
+  filemanager.py
+
+Non-interactive CLI mode:
+  filemanager.py cat <devicePath>
+  filemanager.py dl  <devicePath> <localPath>
+  filemanager.py ul  <localPath> <devicePath>
+  filemanager.py hard-reset
+  filemanager.py monitor <seconds> [substring]
+"""
 import serial
 import time
 import re
@@ -366,6 +378,20 @@ def monitor():
             line = line.strip(b"\r\n")
             print(repr(line)[2:-1])
 
+def monitor_n(seconds, substring=None):
+    ser.reset_input_buffer()
+    end = time.time() + seconds
+    while time.time() < end:
+        line = ser.readline()
+        if len(line) == 0:
+            continue
+        line = line.strip(b"\r\n")
+        if len(line) == 0:
+            continue
+        text = line.decode("utf-8", "ignore")
+        if substring is None or substring in text:
+            print(text)
+
 def checkDoublePath(param):
     path = param.split(" ")
     if len(path) == 1:
@@ -415,7 +441,7 @@ def printHelp():
     print("restoreprefs                Restores prefs backup from /prefsBackup.bin on SD card.")
     print("printprefs                  Prints the content of the prefs to the terminal.")
     print("delay                       Pauses the execution for a given amount of seconds.")
-    print("monitor                     Shows serial output passively.")
+    print("monitor [seconds] [substring] Shows serial output passively. With seconds, stops after that many seconds; optional substring filters lines.")
     print("reset                       Reboots the PEPit and reconnects after boot")
     print("exit                        Exits the file manager")
 
@@ -504,8 +530,13 @@ def parseInput(inp, localRoot, pwd):
         res = issueCommand("restoreprefs", b"")
         if res:
             print(res.decode("utf-8", "ignore"))
-    elif inp == "monitor":
-        monitor()
+    elif cmd == "monitor":
+        raw = inp[len(cmd):].strip()
+        if raw:
+            parts = raw.split(" ")
+            monitor_n(float(parts[0]), parts[1] if len(parts) > 1 else None)
+        else:
+            monitor()
     elif inp == "exit":
         exit()
     elif inp == "reset":
@@ -519,7 +550,33 @@ def parseInput(inp, localRoot, pwd):
         printHelp()
     return pwd
 
+def cliMain():
+    cmd = sys.argv[1]
+    if cmd == "cat":
+        print(readFile(sys.argv[2]).decode("utf-8", "ignore"))
+    elif cmd == "dl":
+        data = readFile(sys.argv[2])
+        with open(sys.argv[3], "wb") as f:
+            f.write(data)
+        print(f"Saved {sys.argv[2]} -> {sys.argv[3]} ({len(data)} bytes)")
+    elif cmd == "ul":
+        with open(sys.argv[2], "rb") as f:
+            data = f.read()
+        writeFileBlocked(sys.argv[3], data)
+    elif cmd == "hard-reset":
+        reset()
+    elif cmd == "monitor":
+        secs = float(sys.argv[2])
+        sub = sys.argv[3] if len(sys.argv) > 3 else None
+        monitor_n(secs, sub)
+    else:
+        print(f"Unknown command: {cmd}")
+        print(__doc__)
+
 def main():
+    if len(sys.argv) >= 2:
+        cliMain()
+        return
     if ("WIPSDCardContent" in os.getcwd()):
         localRoot = os.path.abspath(os.path.join(os.path.join(os.path.join(__file__, os.pardir), os.pardir), "WIPSDCardContent"))
     else:
