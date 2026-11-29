@@ -1,4 +1,7 @@
 #include "sdHandler.h"
+#ifndef PEPIT_COMPAT
+#include <esp_heap_caps.h>
+#endif
 #include "gfxHandler.hpp"
 #include "pins.h"
 #include "prefsHandler.h"
@@ -44,7 +47,12 @@ bool stringIsTrue(String str, bool defaultValue) {
 }
 
 void readSystemConfig(SystemConfig* systemConfig, String* errorMessage) {
-  char resBuffer[1024*3];
+  // Stacks are always internal RAM, so the ini buffer must be an explicit PSRAM allocation
+  char* resBuffer = (char*) heap_caps_malloc(1024*3, MALLOC_CAP_SPIRAM);
+  if (resBuffer == nullptr) {
+    errorMessage->concat("Could not allocate config buffer\n");
+    return;
+  }
   String ignoreErrors = "";
   #ifndef INIT_MODE
     getIniSection(SYSTEM_CONFIG_INI_PATH, "[system]", resBuffer, 1024*3, errorMessage);
@@ -71,13 +79,16 @@ void readSystemConfig(SystemConfig* systemConfig, String* errorMessage) {
     systemConfig->timezoneOffset        = 60*getIntIniValueFromSection(resBuffer, "timezoneOffset", &ignoreErrors, 0);
     systemConfig->leftHandMode          = getBoolIniValueFromSection(resBuffer, "leftHandMode", &ignoreErrors, true);
     systemConfig->manometerMode         = getBoolIniValueFromSection(resBuffer, "manometerMode", &ignoreErrors, false);
+    systemConfig->devServer             = getBoolIniValueFromSection(resBuffer, "devServer", &ignoreErrors, false);
     Serial.println("Simulate blowing: "+String(systemConfig->simulateBlows));
     Serial.println("Simulate trampoline: "+String(systemConfig->simulateTrampoline));
+    Serial.println("Dev server: "+String(systemConfig->devServer));
   #else
     systemConfig->wifiSsid = INIT_MODE_WIFI_SSID;
     systemConfig->wifiPassword = INIT_MODE_WIFI_PASS;
     systemConfig->timezoneOffset        = 0;
   #endif
+  free(resBuffer);
   
   
 }

@@ -58,6 +58,12 @@ Hier ist eine Beispiel-systemconfig.ini:
     # eingegeben, wird die Trampolinsimulierung automatisch
     # aktiviert. 
     simulateTrampoline=true
+    # Dev server: a TCP listener on port 8255 that answers the same commands
+    # as the serial interface (ls, cat, ulb, ...). Needs Wifi credentials.
+    # Dev-Server: ein TCP-Listener auf Port 8255, der dieselben Befehle wie die
+    # serielle Schnittstelle beantwortet (ls, cat, ulb, ...).
+    # Benötigt Wifi-Zugangsdaten.
+    devServer=false
 
 ### WLAN-Konfiguration
 
@@ -88,6 +94,16 @@ Für einen Demo-Betrieb (wenn man z.B. die Funktionaität herzeigen oder Spiele 
 `simulateBlowing=true` bedeutet, dass der Luftdrucksensor für Exhalation und Inhalation nicht verwendet wird und stattdessen simulierte Sensordaten verwendet werden. Im Normalbetrieb sollte das also auf `simulateBlowing=false` gesetzt werden.
 
 `simulateTrampoline=true` bedeutet, dass statt einem Trampolinsensor simulierte Daten verwendet werden. Da der Trampolinsensor aktuell noch nicht veröffentlicht wurde, soll im Normalbetrieb dieser Wert auf `simulateTrampoline=true` gesetzt werden. In diesem Modus kann ein Trampolin-Spiel als Timer für das Trampolinspringen verwendet werden.
+
+### Dev-Server über WLAN
+
+Ist `devServer=true`, startet das Gerät einen TCP-Listener auf Port 8255, sobald das WLAN verbunden ist. Der Listener beantwortet dieselben Befehle wie die serielle Schnittstelle, wodurch `scripts/filemanager.py` ohne USB-Kabel benutzt werden kann (z.B. von Termux, wo kein USB- oder Bluetooth-Zugriff möglich ist):
+
+    python3 scripts/filemanager.py --tcp 192.168.1.42
+
+Das Gerät muss im selben Netzwerk wie das Notebook sein (am einfachsten ein Handy-Hotspot als eines der drei konfigurierbaren WLANs). Ist der Dev-Server aktiv, zeigt das System-UI oben links eine dritte Seite, auf der die IP auf beide Zeilen aufgeteilt ist: die ersten zwei Oktette oben, die letzten zwei in der zweiten Zeile.
+
+Der Dev-Server wird nur abgefragt, solange kein Spiel läuft, damit die Laufzeit der Spiele nicht beeinflusst wird. Spiel-Dateien können daher nur auf den Auswahl-Bildschirmen hochgeladen werden. Während eines Uploads kann die Anzeige kurz haken, weil das Gerät auf die Daten wartet. Ein `reset` über den Dev-Server trennt die Verbindung, weil das Gerät neu startet.
 
 ## profiles.ini
 

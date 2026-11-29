@@ -13,6 +13,7 @@
 #include "updateHandler.h"
 #include "systemStateHandler.h"
 #include "hardware/wifiHandler.h"
+#include "systemconfig.h"
 #include "joystickHandler.h"
 #include "hardware/engine3d.hpp"
 
@@ -1524,24 +1525,43 @@ void drawSystemStats() {
   }
   spr.setTextDatum(TL_DATUM);
   spr.setTextSize(1);
-  spr.drawString(String(1000L/_max(1,ms-lastMs)), 64, 11); //FPS counter
   static String shownTimeString = "";
-  static bool wasShowingTime = false;
-  if ((millis()>>12)&0x01) { // switch between battery voltage and time every 4 seconds
-    wasShowingTime = false;
-    spr.drawString(String(batteryVoltage/1000) + "." + leftPad(String((batteryVoltage/10)%100), 2, "0") + "V", 64, 1); // Battery voltage
-  } else {
-    // getFormattedTime churns Strings and rewrites the prefs-backed datetime;
-    // fetching once per 4-second time window instead of every frame keeps the
-    // HUD from taxing the game frame.
-    if (!wasShowingTime) {
+  static String shownIpString = "";
+  static uint32_t shownPage = 0;
+  // Pages are battery, time and (with the dev server on) the IP address. Strings are
+  // fetched only on a page change: getFormattedTime churns Strings and rewrites the
+  // prefs-backed datetime, so fetching per frame would tax the game frame.
+  uint32_t page = systemConfig.devServer ? ((millis()>>12)%3) : ((millis()>>12)&0x01);
+  if (page != shownPage) {
+    shownPage = page;
+    if (page == 1) {
       String timeString;
       String dateString;
       String errorMessage;
       getFormattedTime(&dateString, &timeString, &errorMessage);
       shownTimeString = timeString;
+    } else if (page == 2) {
+      shownIpString = getWifiIpAddress();
     }
-    wasShowingTime = true;
+  }
+  if (page == 2) {
+    int32_t secondDot = shownIpString.indexOf(".", shownIpString.indexOf(".")+1);
+    if (secondDot < 1) {
+      if (!((millis()>>9)&0x01)) { // blink 2x per second while the address is unknown
+        spr.drawString("IP", 64, 1);
+        spr.drawString("N/A", 64, 11);
+      }
+    } else {
+      spr.drawString(shownIpString.substring(0, secondDot), 64, 1);
+      spr.drawString(shownIpString.substring(secondDot+1), 64, 11);
+    }
+    lastMs = ms;
+    return;
+  }
+  spr.drawString(String(1000L/_max(1,ms-lastMs)), 64, 11); //FPS counter
+  if (page == 0) {
+    spr.drawString(String(batteryVoltage/1000) + "." + leftPad(String((batteryVoltage/10)%100), 2, "0") + "V", 64, 1); // Battery voltage
+  } else {
     if (shownTimeString.equals("N/A")) {
       if (!((millis()>>9)&0x01)) { // blink 2x per second
         spr.drawString("00:00", 64, 1); // Clock

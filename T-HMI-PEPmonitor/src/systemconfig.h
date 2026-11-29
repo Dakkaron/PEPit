@@ -23,6 +23,7 @@ struct SystemConfig {
   int32_t timezoneOffset;
   bool leftHandMode;
   bool manometerMode;
+  bool devServer;
 };
 
 extern SystemConfig systemConfig;

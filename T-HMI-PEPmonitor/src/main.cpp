@@ -21,6 +21,9 @@
 #include "hardware/sdHandler.h"
 #include "games/games.h"
 #include "hardware/serialHandler.h"
+#ifndef PEPIT_COMPAT
+#include "hardware/devServer.h"
+#endif
 #include "hardware/powerHandler.h"
 #include "physioProtocolHandler.h"
 #include "updateHandler.h"
@@ -224,6 +227,9 @@ void setup() {
 
 void loop() {
   handleSerial();
+#ifndef PEPIT_COMPAT
+  handleDevServer();
+#endif
   handlePhysioTask();
   /*Serial.print("Free heap: ");
   Serial.println(ESP.getFreeHeap());*/

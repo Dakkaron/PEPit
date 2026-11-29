@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-import serial
 import time
 import re
 import os.path
@@ -7,15 +6,24 @@ import os
 import sys
 import readline
 import atexit
-from esptool.cmds import detect_chip
-import serial.serialutil
 import binascii
 import struct
+import socket
+import select
+
+try:
+    import serial
+    import serial.serialutil
+    from esptool.cmds import detect_chip
+except ImportError:
+    serial = None
+    detect_chip = None
 
 MAX_RETRIES = 5
 MAX_READ_RETRIES = 1
 PORT_NAME = "/dev/ttyACM"
 BAUD_RATE = 115200
+TCP_PORT = 8255
 detectedPortName = None
 
 FILE_BUFFER_BLOCK_SIZE = 4096
@@ -43,44 +51,122 @@ def connectSerial():
             print(f"Port {PORT_NAME}{i} not found")
     return ser
 
-ser = connectSerial()
+class SocketTransport:
+    # Same call surface as pyserial for the methods this script uses
+    def __init__(self, host, port, timeout=2):
+        self.sock = socket.create_connection((host, int(port)), timeout)
+        self.timeout = timeout
+        self.name = f"{host}:{port}"
+        self.rx = b""
+
+    def _fill(self, wait):
+        end = time.time() + wait
+        while True:
+            if not select.select([self.sock], [], [], max(0.0, end-time.time()))[0]:
+                return
+            try:
+                chunk = self.sock.recv(4096)
+            except (OSError, socket.timeout):
+                return
+            if not chunk:
+                return
+            self.rx += chunk
+            return
+
+    @property
+    def in_waiting(self):
+        if not self.rx:
+            self._fill(0)
+        return len(self.rx)
+
+    def write(self, data):
+        if isinstance(data,str):
+            data = data.encode("utf-8")
+        self.sock.sendall(data)
+        return len(data)
+
+    def read(self, size=1):
+        if not self.rx:
+            self._fill(self.timeout)
+        out, self.rx = self.rx[:size], self.rx[size:]
+        return out
+
+    def read_until(self, expected, timeout=None):
+        if isinstance(expected,str):
+            expected = expected.encode("utf-8")
+        wait = self.timeout if timeout is None else timeout
+        end = time.time() + wait
+        while expected not in self.rx:
+            remaining = end - time.time()
+            if remaining <= 0:
+                break
+            self._fill(remaining)
+        if expected in self.rx:
+            split = self.rx.find(expected) + len(expected)
+            out, self.rx = self.rx[:split], self.rx[split:]
+            return out
+        out, self.rx = self.rx, b""
+        return out
+
+    def readline(self):
+        return self.read_until(b"\n")
+
+    def flush(self):
+        self.sock.sendall(b"")
+
+    def reset_input_buffer(self):
+        self.rx = b""
+
+    def reset_output_buffer(self):
+        pass
+
+    def close(self):
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+def connectTcp(spec):
+    host, _, port = spec.partition(":")
+    port = int(port or TCP_PORT)
+    try:
+        sock = SocketTransport(host, port)
+    except OSError as e:
+        print(f"Could not connect to {host}:{port}: {e}")
+        return None
+    print(f"Connected to {host}:{port}")
+    return sock
+
+def connectTransport():
+    spec = None
+    for i, arg in enumerate(sys.argv):
+        if arg in ("--tcp", "-t"):
+            spec = sys.argv[i+1] if i+1 < len(sys.argv) else os.environ.get("PEPIT_TCP")
+            break
+    spec = spec or os.environ.get("PEPIT_TCP")
+    if spec:
+        return connectTcp(spec)
+    if serial is None:
+        print("pyserial is not installed. Use --tcp <host>[:port] or set PEPIT_TCP")
+        return None
+    return connectSerial()
+
+ser = connectTransport()
 
 def reset():
     global ser
+    if ser is None:
+        print("Nothing to reset")
+        return
+    if isinstance(ser, SocketTransport):
+        print("Hard reset is not available over TCP. Use the 'reset ' command (deep sleep reset), which drops this connection.")
+        return
     print("Resetting...")
     ser.close()
     with detect_chip(detectedPortName, connect_mode="usb_reset") as esp:
         esp.hard_reset()
     time.sleep(3)
     ser = connectSerial()
-
-def writeFile(path, data):
-    st = time.time()
-    if isinstance(path,str):
-        path = path.encode("utf-8")
-    if isinstance(data,str):
-        data = data.encode("utf-8")
-    ser.flush()
-    ser.reset_input_buffer()
-    ser.reset_output_buffer()
-    print(" ul "+path.decode("utf-8"))
-    print(len(data))
-    ser.write(b" ul "+path+b"\n")
-    ser.write(str(len(data)).encode("utf-8")+b"\n")
-    while not (l := ser.readline().strip())==b"Starting transmission":
-        print(l)
-    lastDot = 0
-    for i in range(0, 1+len(data), 1024):
-        ser.write(data[i:i+1024])
-        ser.flush()
-        r = ser.read_until(data[i:i+1024])
-        if (i/100 > lastDot):
-            lastDot = i/100
-            print(".", end="")
-            sys.stdout.flush()
-    print()
-    print("Done uploading")
-    print(time.time()-st)
 
 def writeFileBlocked(path, data):
     print("Starting writeFileBlocked()")
@@ -243,9 +329,7 @@ def printLs(lsData):
     print("\n".join([ leftPad(str(x[1]),8)+"  "+x[0].decode("utf-8") for x in lsData["files"]]))
 
 def ul(src, target):
-    with open(src.strip(), "rb") as f:
-        data = f.read()
-    writeFile(target.strip(), data)
+    ulb(src, target)
 
 def ulb(src, target):
     with open(src.strip(), "rb") as f:
@@ -300,11 +384,7 @@ def rmdirr(path):
     rmdir(path)
 
 def ulm(paths):
-    st = time.time()
-    for path in paths:
-        ul(path[1:], path)
-    print("Done uploading multiple")
-    print(time.time()-st)
+    ulbm(paths)
 
 def ulbm(paths):
     st = time.time()
@@ -314,20 +394,7 @@ def ulbm(paths):
     print(time.time()-st)
 
 def ulr(src, target):
-    st = time.time()
-    print(f"ULR {src} {target}")
-    paths = os.listdir(src)
-    mkdir(target)
-    for path in paths:
-        srcPath = os.path.join(src, path)
-        targetPath = os.path.join(target, path)
-        if os.path.isdir(srcPath):
-            ulr(srcPath, targetPath)
-        elif os.path.isfile(srcPath):
-            print(f"UL {srcPath} {targetPath}")
-            ul(srcPath, targetPath)
-    print("Done uploading recursively")
-    print(time.time()-st)
+    ulbr(src, target)
 
 def ulbr(src, target):
     st = time.time()
@@ -405,9 +472,9 @@ def printHelp():
     print("ul [srcpath] [targetpath]   Uploads the given file to PEPit. Targetpath is optional")
     print("ulm [path1] [path2] [...]   Uploads the given files to PEPit.")
     print("ulr [srcpath] [targetpath]  Uploads the given directory and all files in it to PEPit. Targetpath is optional")
-    print("uls [srcpath] [targetpath]  Like ul, but slow compatibility mode for PEPit versions <9.0.")
-    print("ulsm [path1] [path2] [...]  Like ulm, but slow compatibility mode for PEPit versions <9.0.")
-    print("ulsr [srcpath] [targetpath] Like ulr, but slow compatibility mode for PEPit versions <9.0.")
+    print("uls [srcpath] [targetpath]  Alias for ul. Kept for compatibility with PEPit versions <9.0.")
+    print("ulsm [path1] [path2] [...]  Alias for ulm.")
+    print("ulsr [srcpath] [targetpath] Alias for ulr.")
     print("dl [srcpath] [targetpath]   Downloads the given file from PEPit. Targetpath is optional")
     print("dlr [srcpath] [targetpath]  Downloads the given directory and all files in it from PEPit. Targetpath is optional")
     print("clearprefs                  Permanently deletes the prefs on PEPit.")
@@ -418,6 +485,7 @@ def printHelp():
     print("monitor                     Shows serial output passively.")
     print("reset                       Reboots the PEPit and reconnects after boot")
     print("exit                        Exits the file manager")
+    print("--tcp <host>[:port]         Use the dev server on the PEPit (port 8255) instead of a serial port")
 
 def parseInput(inp, localRoot, pwd):
     inp = re.sub(" +", " ",inp).strip()
@@ -451,26 +519,16 @@ def parseInput(inp, localRoot, pwd):
         res = res.decode("utf-8")
         print("File content:")
         print(res)
-    elif cmd == "uls":
+    elif cmd in ("uls", "ul"):
         path = checkDoublePath(param)
         ul(path[0], path[1])
-    elif cmd == "ul":
-        path = checkDoublePath(param)
-        ulb(path[0], path[1])
-    elif cmd == "ulsm":
+    elif cmd in ("ulsm", "ulm"):
         paths  = param.split(" ")
         ulm(paths)
-    elif cmd == "ulm":
-        paths  = param.split(" ")
-        ulbm(paths)
-    elif cmd == "ulsr":
+    elif cmd in ("ulsr", "ulr"):
         path = checkDoublePath(param)
         print(path)
         ulr(path[0], path[1])
-    elif cmd == "ulr":
-        path = checkDoublePath(param)
-        print(path)
-        ulbr(path[0], path[1])
     elif cmd == "dl":
         path = checkDoublePathDl(param)
         dl(path[0], path[1])
@@ -520,6 +578,9 @@ def parseInput(inp, localRoot, pwd):
     return pwd
 
 def main():
+    if ser is None:
+        print("No transport. Use --tcp <host>[:port] (or PEPIT_TCP) for the dev server, otherwise a serial port is required.")
+        exit(1)
     if ("WIPSDCardContent" in os.getcwd()):
         localRoot = os.path.abspath(os.path.join(os.path.join(os.path.join(__file__, os.pardir), os.pardir), "WIPSDCardContent"))
     else:
