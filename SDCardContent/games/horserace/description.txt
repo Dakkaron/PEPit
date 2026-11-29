@@ -1,0 +1,13 @@
+# Pferderennen
+
+*schwer*
+
+Gewinne das Pferderennen!
+
+Steuerung:
+- Per Joystick oder Touchscreen-Tasten das Pferd nach links oder rechts steuern
+- Per Jockstick-Klick oder Touchscreen-Taste Hindernisse überspringen
+- Anderen Reitern ausweichen und auf dem Weg bleiben
+
+Upgrades:
+- Drücke im PEPit-Hauptmenü auf das Kaufen-Icon um schnellere Pferde und Outfits zu kaufen

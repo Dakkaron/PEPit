@@ -23,6 +23,7 @@ void downloadFile(String url, String filename, String* errorMessage, THandlerFun
 String downloadFileToString(String url, String* errorMessage);
 
 uint8_t getWifiStatus();
+String getWifiIpAddress();
 
 uint8_t startWifi();
 

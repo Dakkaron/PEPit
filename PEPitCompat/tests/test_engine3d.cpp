@@ -15,6 +15,7 @@
 #include "catch_amalgamated.hpp"
 
 #include <cstdint>
+#include <cstdlib>  // setenv
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -250,6 +251,7 @@ void stripeColor(int x, int y, uint8_t* r, uint8_t* g, uint8_t* b) {
 }
 
 void redFill(int, int, uint8_t* r, uint8_t* g, uint8_t* b) { *r = 235; *g = 40; *b = 40; }
+void flameFill(int, int, uint8_t* r, uint8_t* g, uint8_t* b) { *r = 220; *g = 120; *b = 40; }
 void greenFill(int, int, uint8_t* r, uint8_t* g, uint8_t* b) { *r = 40; *g = 220; *b = 60; }
 
 /*
@@ -754,6 +756,9 @@ TEST_CASE("engine3d: draws into the active buffer of a double-buffered display",
 }
 
 TEST_CASE("engine3d: progress bar overdraw beyond 100% survives the gap fill", "[engine3d]") {
+    // The compat shim refuses the engine3d helper tasks so drawing stays
+    // single-threaded; this case asserts the pipelined gap fill, so it opts in.
+    setenv("PEPIT_COMPAT_ALLOW_3D_TASKS", "1", 1);
     resetWorld3D();
     int16_t mesh = createMesh3DCube();
     createEntity3D(mesh);
@@ -813,6 +818,38 @@ TEST_CASE("engine3d: point light at camera fully lights the front face, range cu
     resetWorld3D();
 }
 
+TEST_CASE("engine3d: setLightColor3D/setLightRange3D mutate a live light", "[engine3d]") {
+    resetWorld3D();
+    ambientLight3D(0, 0, 0);
+    int16_t mesh = createMesh3DCube();
+    int16_t cube = createEntity3D(mesh);
+
+    int16_t light = createLight3D(255, 255, 255, 0, 0, -100, 0, LIGHT3D_TYPE_POINT);
+    REQUIRE(light >= 0);
+    Display3D d;
+    int r, g, b;
+    d.render();
+    Display3D::rgb(d.pixel(160, 120), r, g, b);
+    CHECK(r > 180);  // baseline: full-brightness white
+
+    setLightColor3D(light, 60, 60, 60);
+    d.render();
+    Display3D::rgb(d.pixel(160, 120), r, g, b);
+    CHECK(r > 20); CHECK(r < 120);  // same surface, clearly dimmer
+
+    setLightRange3D(light, 30);  // nearest cube vertex is 75 units away
+    d.render();
+    CHECK(d.pixel(160, 120) == 0);  // outside the new range
+
+    setLightRange3D(light, 0);  // 0 restores infinite range
+    d.render();
+    Display3D::rgb(d.pixel(160, 120), r, g, b);
+    CHECK(r > 20); CHECK(r < 120);  // lit again at the dimmed color
+
+    freeLight3D(light);
+    resetWorld3D();
+}
+
 TEST_CASE("engine3d: spot light respects cone — dark outside, lit when aimed at face", "[engine3d]") {
     resetWorld3D();
     ambientLight3D(0, 0, 0);
@@ -858,6 +895,72 @@ TEST_CASE("engine3d: directional beam lights only faces it hits head-on", "[engi
     CHECK(r > 200); CHECK(g > 200); CHECK(b > 200);
 
     freeLight3D(light);
+    resetWorld3D();
+}
+
+TEST_CASE("engine3d: emissive entity keeps its own brightness in an unlit world", "[engine3d]") {
+    resetWorld3D();
+    ambientLight3D(0, 0, 0);
+    int16_t mesh = createMesh3DCube();
+    int16_t cube = createEntity3D(mesh);
+    Display3D d;
+    int r, g, b;
+
+    d.render();
+    CHECK(d.pixel(160, 120) == 0);  // no ambient, no light, no emission
+
+    setMeshEmissive3D(mesh, 255, 0, 0);
+    d.render();
+    Display3D::rgb(d.pixel(160, 120), r, g, b);
+    CHECK(r > 240); CHECK(g < 10); CHECK(b < 10);
+
+    // Half emission halves the surface brightness; the entity override wins
+    // over the mesh default and -1 hands control back to the mesh.
+    entityEmissive3D(cube, 100, 0, 0);
+    d.render();
+    Display3D::rgb(d.pixel(160, 120), r, g, b);
+    CHECK(r > 90); CHECK(r < 115);
+    entityEmissive3D(cube, -1, -1, -1);
+    d.render();
+    Display3D::rgb(d.pixel(160, 120), r, g, b);
+    CHECK(r > 240);
+
+    // Emission is a floor, not a ceiling: light landing on it still adds
+    int16_t light = createLight3D(255, 255, 255, 0, 0, -100, 200, LIGHT3D_TYPE_POINT);
+    REQUIRE(light >= 0);
+    d.render();
+    Display3D::rgb(d.pixel(160, 120), r, g, b);
+    CHECK(r > 160);
+    freeLight3D(light);
+    resetWorld3D();
+}
+
+TEST_CASE("engine3d: emissive textures are read at their own brightness", "[engine3d]") {
+    std::filesystem::path root = makeSdRoot("engine3d_emissive_tex");
+    writeSdFile(root, "models/cube.obj", CUBE_OBJ);
+    writeSdFile(root, "models/cube.mtl", "newmtl bricks\nmap_Kd flame.bmp\n");
+    writeSdFile(root, "models/flame.bmp", makeBmp24(64, 64, flameFill));
+
+    resetWorld3D();
+    ambientLight3D(0, 0, 0);
+    int16_t mesh = loadMesh3D(String("/models/cube.obj"));
+    REQUIRE(mesh >= 0);
+    int16_t flame = createEntity3D(mesh);
+    Display3D d;
+    int r, g, b;
+
+    d.render();
+    CHECK(d.litPixels() == 0);
+
+    setMeshEmissive3D(mesh, 255, 255, 255);
+    d.render();
+    Display3D::rgb(d.pixel(160, 120), r, g, b);
+    CHECK(r > 200); CHECK(g > 100); CHECK(b > 25);
+
+    setMeshEmissive3D(mesh, 128, 128, 128);
+    d.render();
+    Display3D::rgb(d.pixel(160, 120), r, g, b);
+    CHECK(r > 95); CHECK(r < 125);
     resetWorld3D();
 }
 
@@ -1232,5 +1335,496 @@ TEST_CASE("engine3d: entities sharing a mesh can carry different textures", "[en
     d.render();
     Display3D::rgb(d.pixel(49, 120), r, g, b);
     CHECK(r > 100); CHECK(r < 160); CHECK(g > 100); CHECK(b > 100);
+    resetWorld3D();
+}
+
+static void billHalfKeyColor(int x, int y, uint8_t* r, uint8_t* g, uint8_t* b) {
+    if (x < 8) { *r = 248; *g = 0; *b = 248; }   // RGB565 0xF81F, the key color
+    else { *r = 255; *g = 255; *b = 255; }
+}
+
+static void billWhiteColor(int x, int y, uint8_t* r, uint8_t* g, uint8_t* b) {
+    *r = 255; *g = 255; *b = 255;
+}
+
+TEST_CASE("engine3d: billboards key out their masking color and spin in the screen plane", "[engine3d]") {
+    std::filesystem::path root = makeSdRoot("engine3d_billboard_key");
+    writeSdFile(root, "models/halfkey.bmp", makeBmp24(16, 16, billHalfKeyColor));
+    resetWorld3D();
+
+    int16_t tex = loadTexture3D(String("/models/halfkey.bmp"));
+    REQUIRE(tex >= 0);
+    int16_t bill = createBillboard3D(tex, 0xF81F, false);
+    REQUIRE(bill >= 0);
+    CHECK(bill >= BILLBOARD3D_HANDLE_BASE);
+    scaleBillboard3D(bill, 100, 100);
+
+    Display3D d;
+    int r, g, b;
+    // Billboard at the origin, default camera at (0,0,-100): the quad is centred on
+    // screen with a ~104 px half-size, so 110 and 210 sit in opposite halves.
+    d.render();
+    Display3D::rgb(d.pixel(210, 120), r, g, b);
+    CHECK(r > 100); CHECK(g > 100); CHECK(b > 100);
+    Display3D::rgb(d.pixel(110, 120), r, g, b);
+    CHECK(r == 0); CHECK(g == 0); CHECK(b == 0);            // keyed texels keep the background
+    CHECK(d.litPixels() > 8000);                  // the unkeyed half of the quad
+
+    // The quad always faces the camera, so a spin turns the image in the screen plane:
+    // the keyed half moves from the left to the bottom.
+    rotateBillboard3D(bill, 90);
+    d.render();
+    Display3D::rgb(d.pixel(160, 70), r, g, b);
+    CHECK(r > 100); CHECK(g > 100); CHECK(b > 100);
+    Display3D::rgb(d.pixel(160, 170), r, g, b);
+    CHECK(r == 0); CHECK(g == 0); CHECK(b == 0);
+
+    turnBillboard3D(bill, 90);                    // 180 total: keyed half on the right
+    d.render();
+    Display3D::rgb(d.pixel(210, 120), r, g, b);
+    CHECK(r == 0); CHECK(g == 0); CHECK(b == 0);
+    Display3D::rgb(d.pixel(110, 120), r, g, b);
+    CHECK(r > 100); CHECK(g > 100); CHECK(b > 100);
+
+    REQUIRE(freeBillboard3D(bill));
+    CHECK(!freeBillboard3D(bill));
+    resetWorld3D();
+}
+
+TEST_CASE("engine3d: an unkeyed billboard covers its whole quad and hides on request", "[engine3d]") {
+    std::filesystem::path root = makeSdRoot("engine3d_billboard_hide");
+    writeSdFile(root, "models/plain.bmp", makeBmp24(16, 16, billWhiteColor));
+    resetWorld3D();
+
+    int16_t tex = loadTexture3D(String("/models/plain.bmp"));
+    REQUIRE(tex >= 0);
+    int16_t bill = createBillboard3D(tex, -1, false);
+    REQUIRE(bill >= 0);
+    scaleBillboard3D(bill, 100, 100);
+
+    Display3D d;
+    d.render();
+    CHECK(d.litPixels() > 40000);                 // ~208x208 quad at 50% ambient
+    hideBillboard3D(bill, true);
+    d.render();
+    CHECK(d.litPixels() == 0);
+    hideBillboard3D(bill, false);
+    d.render();
+    CHECK(d.litPixels() > 40000);
+    resetWorld3D();
+}
+
+TEST_CASE("engine3d: billboards shade from ambient and emission, lights only when created lit", "[engine3d]") {
+    std::filesystem::path root = makeSdRoot("engine3d_billboard_light");
+    writeSdFile(root, "models/plain.bmp", makeBmp24(16, 16, billWhiteColor));
+    resetWorld3D();
+    ambientLight3D(0, 0, 0);
+
+    int16_t tex = loadTexture3D(String("/models/plain.bmp"));
+    REQUIRE(tex >= 0);
+    int16_t unlit = createBillboard3D(tex, -1, false);
+    int16_t lit = createBillboard3D(tex, -1, true);
+    REQUIRE(unlit >= 0);
+    REQUIRE(lit >= 0);
+    positionBillboard3D(unlit, -60, 0, 0);
+    positionBillboard3D(lit, 60, 0, 0);
+    scaleBillboard3D(unlit, 100, 100);
+    scaleBillboard3D(lit, 100, 100);
+
+    Display3D d;
+    int r, g, b;
+    d.render();
+    CHECK(d.litPixels() == 0);                    // no ambient, no lights, no emission
+
+    int16_t light = createLight3D(255, 255, 255, 0, 0, 0, 0, LIGHT3D_TYPE_DIRECTIONAL);
+    REQUIRE(light >= 0);
+    setLightDirection3D(light, 0, 0, 1);          // beam from behind the camera towards the scene
+    d.render();
+    Display3D::rgb(d.pixel(220, 120), r, g, b);   // lit billboard, camera-facing normal
+    CHECK(r > 200); CHECK(g > 200); CHECK(b > 200);
+    Display3D::rgb(d.pixel(100, 120), r, g, b);   // the unlit one ignores it
+    CHECK(r == 0); CHECK(g == 0); CHECK(b == 0);
+    freeLight3D(light);
+
+    setBillboardEmissive3D(unlit, 255, 0, 0);
+    d.render();
+    Display3D::rgb(d.pixel(100, 120), r, g, b);
+    CHECK(r > 240); CHECK(g < 10); CHECK(b < 10);
+    resetWorld3D();
+}
+
+TEST_CASE("engine3d: a keyed billboard draws after opaque geometry so its key lets them through", "[engine3d]") {
+    std::filesystem::path root = makeSdRoot("engine3d_billboard_order");
+    writeSdFile(root, "models/keyhalf.bmp", makeBmp24(16, 16, billHalfKeyColor));
+    resetWorld3D();
+    ambientLight3D(255, 255, 255);
+
+    int16_t tex = loadTexture3D(String("/models/keyhalf.bmp"));
+    REQUIRE(tex >= 0);
+    int16_t cube = createEntity3D(createMesh3DCube());
+    REQUIRE(cube >= 0);
+    entityColor3D(cube, 200, 60, 60);
+
+    int16_t bill = createBillboard3D(tex, 0xF81F, false);
+    REQUIRE(bill >= 0);
+    scaleBillboard3D(bill, 100, 100);
+    positionBillboard3D(bill, 0, 0, -40);  // nearer than the cube's visible face: view z 60 vs 75
+
+    Display3D d;
+    int r, g, b;
+    d.render();
+    Display3D::rgb(d.pixel(120, 120), r, g, b);   // key half: the cube behind still shows
+    CHECK(r > 120); CHECK(g < 80); CHECK(b < 80);
+    Display3D::rgb(d.pixel(210, 120), r, g, b);   // unkeyed half covers the cube
+    CHECK(r > 200); CHECK(g > 200); CHECK(b > 200);
+    resetWorld3D();
+}
+
+TEST_CASE("engine3d: keyed texels stay unclaimed so the gap fill owns them", "[engine3d]") {
+    std::filesystem::path root = makeSdRoot("engine3d_billboard_mask");
+    writeSdFile(root, "models/keyhalf.bmp", makeBmp24(16, 16, billHalfKeyColor));
+    // The compat shim refuses the engine3d helper tasks so drawing stays
+    // single-threaded; this case asserts the pipelined gap fill, so it opts in.
+    setenv("PEPIT_COMPAT_ALLOW_3D_TASKS", "1", 1);
+    resetWorld3D();
+    ambientLight3D(255, 255, 255);
+
+    int16_t tex = loadTexture3D(String("/models/keyhalf.bmp"));
+    REQUIRE(tex >= 0);
+    int16_t bill = createBillboard3D(tex, 0xF81F, false);
+    REQUIRE(bill >= 0);
+    scaleBillboard3D(bill, 100, 100);
+
+    TFT_eSprite disp = TFT_eSprite(&tft);
+    disp.setColorDepth(16);
+    disp.createSprite(320, 240, 2);
+    disp.frameBuffer(1);
+
+    beginWorld3DFill3D(&disp);
+    updateWorld3D(&disp);
+    drawWorld3D(&disp);
+    blitWorld3DFrame3D(&disp);
+    quiesceWorld3DBlit3D();
+
+    beginWorld3DFill3D(&disp);
+    REQUIRE(world3DMaskMode3D(&disp));
+
+    // A color the billboard cannot produce, planted inside the quad's key half:
+    // if the keyed span claimed the whole row the gap fill would leave it there.
+    int8_t target = disp.frameBufferId();
+    uint16_t* buf = (uint16_t*)disp.frameBuffer(target);
+    for (int y = 110; y < 130; y++)
+        for (int x = 110; x < 130; x++) buf[y * 320 + x] = __builtin_bswap16(0x001F);
+
+    updateWorld3D(&disp);
+    drawWorld3D(&disp);
+    blitWorld3DFrame3D(&disp);
+    quiesceWorld3DBlit3D();
+
+    int8_t drawnId = disp.frameBufferId() == target ? target : (target == 1 ? 2 : 1);
+    const uint16_t* pushed = (const uint16_t*)disp.frameBuffer(drawnId);
+    auto pushedPixel = [pushed](int x, int y) {
+        return __builtin_bswap16(pushed[y * 320 + x]);
+    };
+    int r, g, b;
+    Display3D::rgb(pushedPixel(120, 120), r, g, b);
+    CHECK(r == 0); CHECK(g == 0); CHECK(b == 0);          // gap-filled, not the sentinel
+    Display3D::rgb(pushedPixel(210, 120), r, g, b);
+    CHECK(r > 200); CHECK(g > 200); CHECK(b > 200);       // the drawn half claims its pixels
+    disp.deleteSprite();
+    resetWorld3D();
+}
+
+TEST_CASE("engine3d: CreatePlane builds an infinite LOD ground and culls it from the back", "[engine3d]") {
+    resetWorld3D();
+    int16_t plane = createPlane3D(-1, -1, false, 48);   // untextured, unlit: ambient only
+    REQUIRE(plane >= 0);
+    CHECK(plane < ENTITY3D_LIMIT);              // a plane is an entity, so the Entity commands drive it
+    positionEntity3D(plane, 0, -30, 0);
+
+    Display3D d;
+    d.render();
+    CHECK(d.litPixels() > 25000);               // an infinite plane fills the whole lower half
+
+    rotateEntity3D(plane, 180, 0, 0);           // one-sided: the camera sits on the culled side
+    d.render();
+    CHECK(d.litPixels() == 0);
+    rotateEntity3D(plane, 0, 0, 0);
+    d.render();
+    CHECK(d.litPixels() > 25000);
+
+    hideEntity3D(plane, true);
+    d.render();
+    CHECK(d.litPixels() == 0);
+    hideEntity3D(plane, false);
+
+    // A ground the camera looks away from submits nothing: no view ray reaches it.
+    int16_t cam = createCamera3D();
+    REQUIRE(cam >= 0);
+    positionCamera3D(cam, 0, 0, -100);
+    rotateCamera3D(cam, 90, 0, 0);
+    d.render();
+    CHECK(d.litPixels() == 0);
+    resetWorld3D();
+}
+
+TEST_CASE("engine3d: plane quads always paint before scene quads", "[engine3d]") {
+    resetWorld3D();
+    ambientLight3D(255, 255, 255);
+    int16_t cam = createCamera3D();
+    REQUIRE(cam >= 0);
+    positionCamera3D(cam, 0, 100, -150);
+    rotateCamera3D(cam, -34, 0, 0);
+    cameraRange3D(cam, 20, 780);
+
+    int16_t plane = createPlane3D(-1, -1, true, 48);
+    REQUIRE(plane >= 0);
+    positionEntity3D(plane, 0, -100, 0);
+    scaleEntity3D(plane, 64, 1, 64);
+
+    int16_t cube = createEntity3D(createMesh3DCube());
+    REQUIRE(cube >= 0);
+    scaleEntity3D(cube, 2, 1.2, 0.2);            // 200 wide, 120 tall, 20 deep
+    positionEntity3D(cube, 0, -40, 150);         // stands on the plane, 310 in front of the camera
+    entityColor3D(cube, 0, 255, 255);            // cyan: no plane or light blend can produce it
+
+    Display3D d;
+    hideEntity3D(plane, true);
+    d.render();
+    int cyanOnly = 0;
+    for (int y = 72; y < 104; y++)
+        for (int x = 130; x < 190; x++) {
+            int r, g, b;
+            Display3D::rgb(d.pixel(x, y), r, g, b);
+            if (g > 120 && b > 120 && r < 60) cyanOnly++;
+        }
+    CHECK(cyanOnly == 32 * 60);
+
+    /* The LOD hub quad sits under the camera: its depth average (~10) is far
+     * nearer than the wall (~310). A shared painter's sort would paint it last,
+     * covering the wall; the reserved high bucket band paints planes first. */
+    hideEntity3D(plane, false);
+    d.render();
+    int cyan = 0;
+    for (int y = 72; y < 104; y++)
+        for (int x = 130; x < 190; x++) {
+            int r, g, b;
+            Display3D::rgb(d.pixel(x, y), r, g, b);
+            if (g > 120 && b > 120 && r < 60) cyan++;
+        }
+    CHECK(cyan == cyanOnly);
+
+    resetWorld3D();
+}
+
+TEST_CASE("engine3d: a lit textured plane shows its tiling, not just the entity color", "[engine3d]") {
+    std::filesystem::path root = makeSdRoot("engine3d_plane_texture");
+    writeSdFile(root, "models/check.bmp", makeBmp24(64, 64, [](int x, int y, uint8_t* r, uint8_t* g, uint8_t* b) {
+        if (((x / 32) + (y / 32)) % 2) { *r = 200; *g = 25; *b = 25; }
+        else { *r = 25; *g = 190; *b = 25; }
+    }));
+    resetWorld3D();
+    ambientLight3D(255, 255, 255);
+    int16_t cam = createCamera3D();
+    REQUIRE(cam >= 0);
+    positionCamera3D(cam, 0, 100, -150);
+    rotateCamera3D(cam, -34, 0, 0);
+    cameraRange3D(cam, 20, 780);
+
+    int16_t tex = loadTexture3D(String("/models/check.bmp"));
+    REQUIRE(tex >= 0);
+    int16_t plane = createPlane3D(tex, -1, true, 48);
+    REQUIRE(plane >= 0);
+    positionEntity3D(plane, 0, -100, 0);
+    scaleEntity3D(plane, 64, 1, 64);
+
+    Display3D d;
+    d.render();
+    int red = 0, green = 0;
+    for (int y = 140; y < 235; y++) {
+        for (int x = 5; x < 315; x++) {
+            int r, g, b;
+            Display3D::rgb(d.pixel(x, y), r, g, b);
+            if (r > 60 && r > g * 2) red++;
+            else if (g > 60 && g > r * 2) green++;
+        }
+    }
+    CHECK(d.litPixels() > 25000);
+    CHECK(red > 2000);
+    CHECK(green > 2000);
+
+    resetWorld3D();
+}
+
+TEST_CASE("engine3d: a plane's vertex budget bounds its tessellation", "[engine3d]") {
+    setWorld3DDebug3D(true);
+    Display3D d;
+    World3DPerf3D perf;
+
+    resetWorld3D();
+    int16_t coarse = createPlane3D(-1, -1, false, 32);   // 1 band: 2 rings, at most 48 tris
+    REQUIRE(coarse >= 0);
+    positionEntity3D(coarse, 0, -30, 0);
+    resetWorld3DPerf3D();
+    d.render();
+    getWorld3DPerf3D(&perf);
+    uint32_t coarseTris = perf.trisSubmitted;
+    CHECK(coarseTris > 0);
+    CHECK(coarseTris <= 48);
+
+    resetWorld3D();
+    int16_t fine = createPlane3D(-1, -1, false, 128);    // 6 bands: 7 rings, at most 208 tris
+    REQUIRE(fine >= 0);
+    positionEntity3D(fine, 0, -30, 0);
+    resetWorld3DPerf3D();
+    d.render();
+    getWorld3DPerf3D(&perf);
+    uint32_t fineTris = perf.trisSubmitted;
+    CHECK(fineTris > coarseTris);
+    CHECK(fineTris <= 208);
+
+    resetWorld3D();
+    int16_t greedy = createPlane3D(-1, -1, false, 100000);   // clamped to the ring cap
+    REQUIRE(greedy >= 0);
+    positionEntity3D(greedy, 0, -30, 0);
+    resetWorld3DPerf3D();
+    d.render();
+    getWorld3DPerf3D(&perf);
+    CHECK(perf.trisSubmitted > fineTris);
+    CHECK(perf.trisSubmitted <= 240);
+
+    setWorld3DDebug3D(false);
+    resetWorld3D();
+}
+
+TEST_CASE("engine3d: a lit plane takes scene lights, an unlit one keeps ambient plus emission", "[engine3d]") {
+    resetWorld3D();
+    ambientLight3D(0, 0, 0);
+
+    int16_t ground = createPlane3D(-1, -1, true, 48);
+    int16_t cloud = createPlane3D(-1, -1, false, 48);
+    REQUIRE(ground >= 0);
+    REQUIRE(cloud >= 0);
+    positionEntity3D(ground, 0, -30, 0);
+    positionEntity3D(cloud, 0, 30, 0);
+    rotateEntity3D(cloud, 180, 0, 0);           // seen from below: the cloud layer case
+    entityEmissive3D(cloud, 255, 0, 0);
+
+    Display3D d;
+    int r, g, b;
+    d.render();
+    Display3D::rgb(d.pixel(160, 40), r, g, b);
+    CHECK(r > 200); CHECK(g < 40); CHECK(b < 40);        // emission alone, above the camera
+    Display3D::rgb(d.pixel(160, 200), r, g, b);
+    CHECK(r == 0); CHECK(g == 0); CHECK(b == 0);         // nothing lights the ground yet
+
+    int16_t light = createLight3D(255, 255, 255, 0, 0, 0, 0, LIGHT3D_TYPE_DIRECTIONAL);
+    REQUIRE(light >= 0);
+    setLightDirection3D(light, 0, -1, 0);                // beam straight down onto the ground
+    d.render();
+    Display3D::rgb(d.pixel(160, 200), r, g, b);
+    CHECK(r > 200); CHECK(g > 200); CHECK(b > 200);      // the lit ground catches it
+    Display3D::rgb(d.pixel(160, 40), r, g, b);
+    CHECK(r > 200); CHECK(g < 40); CHECK(b < 40);        // the unlit cloud ignores it
+    resetWorld3D();
+}
+
+TEST_CASE("engine3d: a keyed plane masks its key color and paints after opaque geometry", "[engine3d]") {
+    std::filesystem::path root = makeSdRoot("engine3d_plane_key");
+    writeSdFile(root, "models/keyhalf.bmp", makeBmp24(16, 16, billHalfKeyColor));
+    resetWorld3D();
+    ambientLight3D(255, 255, 255);
+
+    int16_t tex = loadTexture3D(String("/models/keyhalf.bmp"));
+    REQUIRE(tex >= 0);
+    int16_t cube = createEntity3D(createMesh3DCube());
+    REQUIRE(cube >= 0);
+    entityColor3D(cube, 200, 60, 60);
+
+    // lit = true routes the key through the textured Gouraud path; one 400 unit
+    // tile spans the view, so the key half lands on the right of the screen.
+    int16_t plane = createPlane3D(tex, 0xF81F, true, 64);
+    REQUIRE(plane >= 0);
+    positionEntity3D(plane, 0, 0, -40);
+    rotateEntity3D(plane, 90, 0, 0);            // stand it up: front normal towards the camera
+    scaleEntity3D(plane, 400, 1, 400);
+
+    Display3D d;
+    int r, g, b;
+    d.render();
+    Display3D::rgb(d.pixel(170, 120), r, g, b);   // key half: the cube behind shows through
+    CHECK(r > 120); CHECK(g < 80); CHECK(b < 80);
+    Display3D::rgb(d.pixel(110, 120), r, g, b);   // the plane paints over the cube where it is keyed in
+    CHECK(r > 200); CHECK(g > 200); CHECK(b > 200);
+    resetWorld3D();
+}
+
+TEST_CASE("engine3d: plane key texels stay unclaimed so the gap fill owns them", "[engine3d]") {
+    std::filesystem::path root = makeSdRoot("engine3d_plane_mask");
+    writeSdFile(root, "models/keyhalf.bmp", makeBmp24(16, 16, billHalfKeyColor));
+    // The compat shim refuses the engine3d helper tasks so drawing stays
+    // single-threaded; this case asserts the pipelined gap fill, so it opts in.
+    setenv("PEPIT_COMPAT_ALLOW_3D_TASKS", "1", 1);
+    resetWorld3D();
+    ambientLight3D(255, 255, 255);
+
+    int16_t tex = loadTexture3D(String("/models/keyhalf.bmp"));
+    REQUIRE(tex >= 0);
+    int16_t plane = createPlane3D(tex, 0xF81F, true, 64);
+    REQUIRE(plane >= 0);
+    positionEntity3D(plane, 0, 0, -40);
+    rotateEntity3D(plane, 90, 0, 0);
+    scaleEntity3D(plane, 400, 1, 400);
+
+    TFT_eSprite disp = TFT_eSprite(&tft);
+    disp.setColorDepth(16);
+    disp.createSprite(320, 240, 2);
+    disp.frameBuffer(1);
+
+    beginWorld3DFill3D(&disp);
+    updateWorld3D(&disp);
+    drawWorld3D(&disp);
+    blitWorld3DFrame3D(&disp);
+    quiesceWorld3DBlit3D();
+
+    beginWorld3DFill3D(&disp);
+    REQUIRE(world3DMaskMode3D(&disp));
+
+    // A color the plane cannot produce, planted inside its key half: if the keyed
+    // span claimed the whole row the gap fill would leave it there.
+    int8_t target = disp.frameBufferId();
+    uint16_t* buf = (uint16_t*)disp.frameBuffer(target);
+    for (int y = 110; y < 130; y++)
+        for (int x = 200; x < 220; x++) buf[y * 320 + x] = __builtin_bswap16(0x001F);
+
+    updateWorld3D(&disp);
+    drawWorld3D(&disp);
+    blitWorld3DFrame3D(&disp);
+    quiesceWorld3DBlit3D();
+
+    int8_t drawnId = disp.frameBufferId() == target ? target : (target == 1 ? 2 : 1);
+    const uint16_t* pushed = (const uint16_t*)disp.frameBuffer(drawnId);
+    auto pushedPixel = [pushed](int x, int y) {
+        return __builtin_bswap16(pushed[y * 320 + x]);
+    };
+    int r, g, b;
+    Display3D::rgb(pushedPixel(210, 120), r, g, b);
+    CHECK(r == 0); CHECK(g == 0); CHECK(b == 0);          // gap-filled, not the sentinel
+    Display3D::rgb(pushedPixel(110, 120), r, g, b);
+    CHECK(r > 200); CHECK(g > 200); CHECK(b > 200);       // the drawn half claims its pixels
+    disp.deleteSprite();
+    resetWorld3D();
+}
+
+TEST_CASE("engine3d: FreeEntity releases a plane slot", "[engine3d]") {
+    resetWorld3D();
+    int16_t planes[PLANE3D_LIMIT];
+    for (int i = 0; i < PLANE3D_LIMIT; i++) {
+        planes[i] = createPlane3D(-1, -1, false, 32);
+        REQUIRE(planes[i] >= 0);
+    }
+    CHECK(createPlane3D(-1, -1, false, 32) == -1);        // plane pool full
+    REQUIRE(freeEntity3D(planes[3]));
+    CHECK(createPlane3D(-1, -1, false, 32) >= 0);         // the slot came back
     resetWorld3D();
 }

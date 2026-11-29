@@ -1073,6 +1073,14 @@ static uint8_t luaColorArg(lua_State* luaState, int32_t index) {
   return (uint8_t)value;
 }
 
+// Emissive channel, with -1 kept as the "inherit the mesh" sentinel
+static int16_t luaEmissiveArg(lua_State* luaState, int32_t index) {
+  int32_t value = luaL_checkinteger(luaState, index);
+  if (value < -1) value = -1;
+  if (value > 255) value = 255;
+  return (int16_t)value;
+}
+
 static int lua_wrapper_loadMesh(lua_State* luaState) {
   String path = luaGamePath + luaL_checkstring(luaState, 1);
   lua_pushinteger(luaState, loadMesh3D(path));
@@ -1091,10 +1099,18 @@ static int lua_wrapper_createSphere(lua_State* luaState) {
   return 1;
 }
 
-static int lua_wrapper_createPlane(lua_State* luaState) {
+static int lua_wrapper_createQuad(lua_State* luaState) {
   float width = luaL_checknumber(luaState, 1);
   float height = luaL_checknumber(luaState, 2);
   lua_pushinteger(luaState, createMesh3DPlane(width, height));
+  return 1;
+}
+
+static int lua_wrapper_createPlane(lua_State* luaState) {
+  int32_t keyColor = luaL_optinteger(luaState, 2, -1);
+  int32_t lit = luaL_optinteger(luaState, 3, 1);
+  int32_t verts = luaL_optinteger(luaState, 4, 48);
+  lua_pushinteger(luaState, createPlane3D(luaL_checkinteger(luaState, 1), keyColor, lit != 0, verts));
   return 1;
 }
 
@@ -1105,6 +1121,11 @@ static int lua_wrapper_freeMesh(lua_State* luaState) {
 
 static int lua_wrapper_setMeshColor(lua_State* luaState) {
   setMeshColor3D(luaL_checkinteger(luaState, 1), luaColorArg(luaState, 2), luaColorArg(luaState, 3), luaColorArg(luaState, 4));
+  return 0;
+}
+
+static int lua_wrapper_setMeshEmissive(lua_State* luaState) {
+  setMeshEmissive3D(luaL_checkinteger(luaState, 1), luaColorArg(luaState, 2), luaColorArg(luaState, 3), luaColorArg(luaState, 4));
   return 0;
 }
 
@@ -1171,6 +1192,11 @@ static int lua_wrapper_scaleEntity(lua_State* luaState) {
 
 static int lua_wrapper_entityColor(lua_State* luaState) {
   entityColor3D(luaL_checkinteger(luaState, 1), luaColorArg(luaState, 2), luaColorArg(luaState, 3), luaColorArg(luaState, 4));
+  return 0;
+}
+
+static int lua_wrapper_entityEmissive(lua_State* luaState) {
+  entityEmissive3D(luaL_checkinteger(luaState, 1), luaEmissiveArg(luaState, 2), luaEmissiveArg(luaState, 3), luaEmissiveArg(luaState, 4));
   return 0;
 }
 
@@ -1262,13 +1288,60 @@ static int lua_wrapper_setLightCone(lua_State* luaState) {
   return 0;
 }
 
-static int lua_wrapper_updateWorld(lua_State* luaState) {
-  updateWorld3D(luaDisplay);
+static int lua_wrapper_setLightColor(lua_State* luaState) {
+  setLightColor3D(luaL_checkinteger(luaState, 1), luaColorArg(luaState, 2), luaColorArg(luaState, 3), luaColorArg(luaState, 4));
   return 0;
 }
 
-static int lua_wrapper_drawWorld(lua_State* luaState) {
-  drawWorld3D(luaDisplay);
+static int lua_wrapper_setLightRange(lua_State* luaState) {
+  setLightRange3D(luaL_checkinteger(luaState, 1), luaL_checknumber(luaState, 2));
+  return 0;
+}
+
+static int lua_wrapper_createBillboard(lua_State* luaState) {
+  int32_t keyColor = luaL_optinteger(luaState, 2, -1);
+  int32_t lit = luaL_optinteger(luaState, 3, 1);
+  lua_pushinteger(luaState, createBillboard3D(luaL_checkinteger(luaState, 1), keyColor, lit != 0));
+  return 1;
+}
+
+static int lua_wrapper_freeBillboard(lua_State* luaState) {
+  lua_pushboolean(luaState, freeBillboard3D(luaL_checkinteger(luaState, 1)));
+  return 1;
+}
+
+static int lua_wrapper_positionBillboard(lua_State* luaState) {
+  positionBillboard3D(luaL_checkinteger(luaState, 1), luaL_checknumber(luaState, 2), luaL_checknumber(luaState, 3), luaL_checknumber(luaState, 4));
+  return 0;
+}
+
+static int lua_wrapper_scaleBillboard(lua_State* luaState) {
+  scaleBillboard3D(luaL_checkinteger(luaState, 1), luaL_checknumber(luaState, 2), luaL_checknumber(luaState, 3));
+  return 0;
+}
+
+static int lua_wrapper_rotateBillboard(lua_State* luaState) {
+  rotateBillboard3D(luaL_checkinteger(luaState, 1), luaL_checknumber(luaState, 2));
+  return 0;
+}
+
+static int lua_wrapper_turnBillboard(lua_State* luaState) {
+  turnBillboard3D(luaL_checkinteger(luaState, 1), luaL_checknumber(luaState, 2));
+  return 0;
+}
+
+static int lua_wrapper_setBillboardEmissive(lua_State* luaState) {
+  setBillboardEmissive3D(luaL_checkinteger(luaState, 1), luaColorArg(luaState, 2), luaColorArg(luaState, 3), luaColorArg(luaState, 4));
+  return 0;
+}
+
+static int lua_wrapper_hideBillboard(lua_State* luaState) {
+  hideBillboard3D(luaL_checkinteger(luaState, 1), luaL_checkinteger(luaState, 2) != 0);
+  return 0;
+}
+
+static int lua_wrapper_renderWorld(lua_State* luaState) {
+  renderWorld3D(luaDisplay);
   return 0;
 }
 
@@ -1391,9 +1464,11 @@ void initLua() {
   lua_register(luaState, "LoadMesh", (lua_CFunction) &lua_wrapper_loadMesh);
   lua_register(luaState, "CreateCube", (lua_CFunction) &lua_wrapper_createCube);
   lua_register(luaState, "CreateSphere", (lua_CFunction) &lua_wrapper_createSphere);
+  lua_register(luaState, "CreateQuad", (lua_CFunction) &lua_wrapper_createQuad);
   lua_register(luaState, "CreatePlane", (lua_CFunction) &lua_wrapper_createPlane);
   lua_register(luaState, "FreeMesh", (lua_CFunction) &lua_wrapper_freeMesh);
   lua_register(luaState, "SetMeshColor", (lua_CFunction) &lua_wrapper_setMeshColor);
+  lua_register(luaState, "SetMeshEmissive", (lua_CFunction) &lua_wrapper_setMeshEmissive);
   lua_register(luaState, "LoadTexture", (lua_CFunction) &lua_wrapper_loadTexture);
   lua_register(luaState, "FreeTexture", (lua_CFunction) &lua_wrapper_freeTexture);
   lua_register(luaState, "SetMeshTexture", (lua_CFunction) &lua_wrapper_setMeshTexture);
@@ -1407,6 +1482,7 @@ void initLua() {
   lua_register(luaState, "TurnEntity", (lua_CFunction) &lua_wrapper_turnEntity);
   lua_register(luaState, "ScaleEntity", (lua_CFunction) &lua_wrapper_scaleEntity);
   lua_register(luaState, "EntityColor", (lua_CFunction) &lua_wrapper_entityColor);
+  lua_register(luaState, "EntityEmissive", (lua_CFunction) &lua_wrapper_entityEmissive);
   lua_register(luaState, "SetEntityTexture", (lua_CFunction) &lua_wrapper_setEntityTexture);
   lua_register(luaState, "HideEntity", (lua_CFunction) &lua_wrapper_hideEntity);
   lua_register(luaState, "LinkEntity", (lua_CFunction) &lua_wrapper_linkEntity);
@@ -1423,8 +1499,17 @@ void initLua() {
   lua_register(luaState, "FreeLight", (lua_CFunction) &lua_wrapper_freeLight);
   lua_register(luaState, "SetLightDirection", (lua_CFunction) &lua_wrapper_setLightDirection);
   lua_register(luaState, "SetLightCone", (lua_CFunction) &lua_wrapper_setLightCone);
-  lua_register(luaState, "UpdateWorld", (lua_CFunction) &lua_wrapper_updateWorld);
-  lua_register(luaState, "DrawWorld", (lua_CFunction) &lua_wrapper_drawWorld);
+  lua_register(luaState, "SetLightColor", (lua_CFunction) &lua_wrapper_setLightColor);
+  lua_register(luaState, "SetLightRange", (lua_CFunction) &lua_wrapper_setLightRange);
+  lua_register(luaState, "CreateBillboard", (lua_CFunction) &lua_wrapper_createBillboard);
+  lua_register(luaState, "FreeBillboard", (lua_CFunction) &lua_wrapper_freeBillboard);
+  lua_register(luaState, "PositionBillboard", (lua_CFunction) &lua_wrapper_positionBillboard);
+  lua_register(luaState, "ScaleBillboard", (lua_CFunction) &lua_wrapper_scaleBillboard);
+  lua_register(luaState, "RotateBillboard", (lua_CFunction) &lua_wrapper_rotateBillboard);
+  lua_register(luaState, "TurnBillboard", (lua_CFunction) &lua_wrapper_turnBillboard);
+  lua_register(luaState, "SetBillboardEmissive", (lua_CFunction) &lua_wrapper_setBillboardEmissive);
+  lua_register(luaState, "HideBillboard", (lua_CFunction) &lua_wrapper_hideBillboard);
+  lua_register(luaState, "RenderWorld", (lua_CFunction) &lua_wrapper_renderWorld);
   lua_register(luaState, "SetViewport", (lua_CFunction) &lua_wrapper_setViewport);
   lua_register(luaState, "FreeAll3D", (lua_CFunction) &lua_wrapper_freeAll3D);
   lua_pushinteger(luaState, LIGHT3D_TYPE_POINT);
@@ -1520,6 +1605,7 @@ void updateJumpData(JumpData* jumpData) {
                           "CumulatedTaskNumber="+String(jumpData->taskNumber + jumpData->cycleNumber * jumpData->totalTaskNumber)+"\n"+\
                           "TaskNumber="+String(taskNumber)+"\n"+\
                           "TotalTaskNumber="+String(jumpData->totalTaskNumber)+"\n"+\
+                          "TaskType="+String(PROFILE_TASK_TYPE_TRAMPOLINE)+"\n"+\
                           "CurrentRepetition="+String(jumpData->jumpCount)+"\n"+\
                           "CurrentBonusRepetition="+String(jumpData->bonusJumpCount)+"\n"+\
                           "CurrentlyJumping="+String(jumpData->currentlyJumping ? "true" : "false")+"\n"+\

@@ -257,19 +257,20 @@ sx, sy, s = Mode7WorldToScreen(wx, wy, camX, camY, camH, yaw, zoom, horizon, sta
 ## 3D Engine (Blitz3D-inspired)
 
 The 3D engine ([`engine3d.cpp`](../../T-HMI-PEPmonitor/src/hardware/engine3d.cpp)) is driven by
-**meshes**, **textures**, **entities**, **cameras** and **lights** — all referenced by integer
-handles like the 2D sprite handles. Handles are globally unique per kind: pivots, cameras and
-lights are entities and share the entity handle space; mesh and texture handles occupy their own
-ranges, so a handle only works with the functions of the family that returned it. A mesh is
+**meshes**, **textures**, **entities**, **cameras**, **lights**, **planes** and **billboards** — all
+referenced by integer handles like the 2D sprite handles. Handles are globally unique per kind:
+pivots, cameras, lights and planes are entities and share the entity handle space; mesh, texture and
+billboard handles occupy their own ranges, so a handle only works with the functions of the family
+that returned it. A mesh is
 object data, not a scene object: `CreateEntity` instantiates a visible entity from it, and
 several entities may share one mesh. Creation functions return `-1` on failure; the `Free*`
-functions return a boolean. A frame is rendered by calling `UpdateWorld()` and then `DrawWorld()`.
+functions return a boolean. Each frame is rendered by calling `RenderWorld()`.
 The engine is internally pipelined and split over both cores; that is invisible to Lua and never
 changes the rendered result.
 
 Fixed capacities ([`engine3d.hpp`](../../T-HMI-PEPmonitor/src/hardware/engine3d.hpp)): **32
-meshes**, **64 textures**, **128 entities** (pivots, cameras and lights included), **8 lights**,
-**4 cameras**.
+meshes**, **64 textures**, **128 entities** (pivots, cameras, lights and planes included),
+**8 lights**, **4 cameras**, **64 billboards**, **16 planes**.
 
 Coordinate system: `+x` right, `+y` up, `+z` forward (into the scene). All rotations are in
 degrees: `pitch` turns about the x-axis (positive looks up), `yaw` about the y-axis (positive
@@ -303,8 +304,9 @@ Creates a procedural sphere centered at the origin.
 
 **Returns:** mesh handle (int), or `-1` on failure.
 
-### `CreatePlane(width, height)`
-Creates a flat quad in the XZ plane with normal `+y`, centered at the origin.
+### `CreateQuad(width, height)`
+Creates a flat finite quad in the XZ plane with normal `+y`, centered at the origin. For an infinite
+ground or cloud layer use `CreatePlane` instead.
 
 | Param    | Type  | Description                    |
 |----------|-------|--------------------------------|
@@ -329,6 +331,18 @@ Base color of every instance of the mesh.
 |--------------|-------|---------------------------------|
 | `meshHandle` | int   | Mesh handle                     |
 | `r`, `g`, `b`| int   | 0..255 per channel, default 255 |
+
+**Returns:** nothing.
+
+### `SetMeshEmissive(meshHandle, r, g, b)`
+Self-illumination added to the light the mesh receives, so its instances never render dark.
+`0,0,0` (default) means the mesh is lit only by ambient and lights. Emission adds to incoming
+light and is capped at 1.0 per channel, so a surface can never be brighter than its base color.
+
+| Param        | Type  | Description                     |
+|--------------|-------|---------------------------------|
+| `meshHandle` | int   | Mesh handle                     |
+| `r`, `g`, `b`| int   | 0..255 per channel, default 0   |
 
 **Returns:** nothing.
 
@@ -383,6 +397,36 @@ has its own transform and color.
 ### `CreatePivot()`
 Creates an invisible transform node to parent entities to. Pivots render nothing but carry the
 full entity transform set, so turning a pivot orbits everything linked to it.
+
+**Returns:** entity handle (int), or `-1` on failure.
+
+### `CreatePlane(textureHandle = -1, keyColor = -1, lit = 1, verts = 48)`
+Creates an infinite ground or cloud layer as an **entity**: `MoveEntity`, `PositionEntity`,
+`RotateEntity`, `TurnEntity`, `ScaleEntity`, `EntityColor`, `EntityEmissive`, `HideEntity`,
+`EntityOrder` and `FreeEntity` all work on it. The plane has no mesh and no size — it always covers
+the whole view, and the engine re-tessellates it every frame around the camera: a hub at the
+camera's position on the plane, then rings of quads out to the far plane, so the detail is dense
+under the camera and coarse at the horizon. `verts` is the vertex budget that bounds those rings
+(16 wedges each, 1..8 rings, so 33..145 vertices).
+
+`ScaleEntity`'s `sx` and `sz` are the **texture tile size in world units**: the texture repeats once
+every `sx` units along the plane's local x and every `sz` units along its local z, anchored to the
+entity, so moving or rotating the plane moves the texture with it. `sy` does nothing: the plane has
+no thickness.
+
+The plane is **one-sided**: its front is the local `+y` side, and the camera sees nothing when it is
+on the other side. A cloud layer seen from below is therefore a plane placed above the camera and
+rotated `180` degrees of pitch. `keyColor` is an RGB565 texel value rendered fully transparent
+(`-1` for no keying) and, like billboards, a keyed plane paints after the opaque geometry at its
+depth, so what is behind it shows through the keyed texels. `lit = 0` shades from ambient and
+emissive only; `lit = 1` also takes the scene lights, whose falloff is evaluated per vertex.
+
+| Param            | Type  | Default | Description                                  |
+|------------------|-------|---------|----------------------------------------------|
+| `textureHandle`  | int   | `-1`    | Texture to tile; `-1` = flat entity color     |
+| `keyColor`       | int   | `-1`    | RGB565 texel made transparent; `-1` = none    |
+| `lit`            | int   | `1`     | `0` = ambient + emissive only                 |
+| `verts`          | int   | `48`    | Vertex budget that bounds the LOD rings       |
 
 **Returns:** entity handle (int), or `-1` on failure.
 
@@ -459,6 +503,16 @@ Per-instance tint, multiplied with the mesh color.
 |----------------|-------|---------------------------------|
 | `entityHandle` | int   | Entity handle                   |
 | `r`, `g`, `b`  | int   | 0..255 per channel              |
+
+**Returns:** nothing.
+
+### `EntityEmissive(entityHandle, r, g, b)`
+Per-instance emission; overrides the mesh's emissive. `-1` per channel falls back to the mesh's value.
+
+| Param          | Type  | Description                          |
+|----------------|-------|--------------------------------------|
+| `entityHandle` | int   | Entity handle                        |
+| `r`, `g`, `b`  | int   | 0..255 per channel, or `-1` to inherit the mesh |
 
 **Returns:** nothing.
 
@@ -634,15 +688,118 @@ Spot light cone angles in degrees: full brightness inside `innerAngle`, falling 
 
 **Returns:** nothing.
 
-### `UpdateWorld()`
-Transforms, culls, lights and depth-sorts every entity's faces into the draw list. Must run
-before `DrawWorld()` each frame.
+### `SetLightColor(lightHandle, r, g, b)`
+Change a light's colour after creation (0-255 per channel). Takes effect on the next
+`RenderWorld()`.
+
+| Param         | Type | Description    |
+|---------------|------|----------------|
+| `lightHandle` | int  | Light handle   |
+| `r`, `g`, `b` | int  | Color channels |
 
 **Returns:** nothing.
 
-### `DrawWorld()`
-Rasterizes the sorted draw list into the game display (fills the current 3D viewport; pixels not
-covered by geometry are blanked, so each frame starts clean).
+### `SetLightRange(lightHandle, range)`
+Change a light's distance attenuation radius. `range` 0 means infinite range.
+
+| Param         | Type  | Description        |
+|---------------|-------|--------------------|
+| `lightHandle` | int   | Light handle       |
+| `range`       | float | Attenuation radius |
+
+**Returns:** nothing.
+
+### `CreateBillboard(textureHandle, keyColor = -1, lit = 1)`
+Creates one of the 64 camera-facing quads, the particle/effect layer of the engine: a billboard is
+always normal-to the camera, so `RotateBillboard`/`TurnBillboard` spin the image in the screen
+plane only. `keyColor` is the texel color that becomes fully transparent — passed as a 24-bit color
+and reduced to the RGB565 value the texture can hold; `-1` (the default) keys nothing. `lit` decides
+whether dynamic lights shade the texture: an unlit billboard is shaded by ambient plus its own
+emission only. Billboards draw after the opaque geometry at their depth, so their keyed pixels let
+whatever is behind them show through.
+
+| Param           | Type  | Default | Description                                  |
+|-----------------|-------|---------|----------------------------------------------|
+| `textureHandle` | int   | —       | Texture to draw, from `LoadTexture`          |
+| `keyColor`      | int   | `-1`    | Texel color made transparent; `-1` = no key   |
+| `lit`           | int   | `1`     | `0` = ambient + emissive only                |
+
+**Returns:** billboard handle (int), or `-1` on failure. Billboards have their own handle range.
+
+### `FreeBillboard(billboardHandle)`
+Removes a billboard.
+
+| Param             | Type | Description        |
+|-------------------|------|--------------------|
+| `billboardHandle` | int  | Handle to free     |
+
+**Returns:** `true` if the handle was in use.
+
+### `PositionBillboard(billboardHandle, x, y, z)`
+World position of the quad's centre.
+
+| Param             | Type  | Description        |
+|-------------------|-------|--------------------|
+| `billboardHandle` | int   | Billboard handle   |
+| `x`, `y`, `z`     | float | World coordinates  |
+
+**Returns:** nothing.
+
+### `ScaleBillboard(billboardHandle, sx, sy)`
+Size in world units. A billboard is a flat quad, so there is no depth scale.
+
+| Param             | Type  | Description                       |
+|-------------------|-------|-----------------------------------|
+| `billboardHandle` | int   | Billboard handle                  |
+| `sx`, `sy`        | float | Full width and height, default 1x1 |
+
+**Returns:** nothing.
+
+### `RotateBillboard(billboardHandle, angle)`
+Absolute spin in degrees, measured in the screen plane (positive is counter-clockwise on screen).
+
+| Param             | Type  | Description              |
+|-------------------|-------|--------------------------|
+| `billboardHandle` | int   | Billboard handle         |
+| `angle`           | float | Screen-plane angle       |
+
+**Returns:** nothing.
+
+### `TurnBillboard(billboardHandle, deltaAngle)`
+Relative spin in degrees, in the screen plane.
+
+| Param             | Type  | Description              |
+|-------------------|-------|--------------------------|
+| `billboardHandle` | int   | Billboard handle         |
+| `deltaAngle`      | float | Screen-plane angle       |
+
+**Returns:** nothing.
+
+### `SetBillboardEmissive(billboardHandle, r, g, b)`
+Additive self-light, 0-255 per channel, default `0,0,0`. The quad is shaded by `ambient + emissive +
+lights` (clamped to full brightness); with `lit = 0` the lights term never appears.
+
+| Param             | Type | Description                     |
+|-------------------|------|---------------------------------|
+| `billboardHandle` | int  | Billboard handle                |
+| `r`, `g`, `b`     | int  | 0..255 per channel, default 0   |
+
+**Returns:** nothing.
+
+### `HideBillboard(billboardHandle, hidden)`
+Keeps the billboard out of the draw list without freeing it.
+
+| Param             | Type | Description                     |
+|-------------------|------|---------------------------------|
+| `billboardHandle` | int  | Billboard handle                |
+| `hidden`          | int  | Non-zero to hide                |
+
+**Returns:** nothing.
+
+### `RenderWorld()`
+Runs one frame of the 3D engine: transforms, culls, lights and depth-sorts every entity's faces and
+billboards into the draw list, then rasterizes that list into the game display (fills the current 3D
+viewport; pixels not covered by geometry are blanked, so each frame starts clean).
 
 **Returns:** nothing.
 
@@ -660,8 +817,8 @@ Sets the screen region the 3D engine renders into. At game start the viewport de
 **Returns:** nothing.
 
 ### `FreeAll3D()`
-Frees every mesh, texture, entity, camera and light. Safe to call at any point; used by the host
-when a game ends.
+Frees every mesh, texture, entity, camera, light and billboard. Safe to call at any point; used by
+the host when a game ends.
 
 **Returns:** nothing.
 

@@ -5,6 +5,7 @@
 #include <FS.h>
 #include <SPI.h>
 #include <SD.h>
+#include <vector>
 #include "systemconfig.h"
 #include "constants.h"
 
@@ -16,6 +17,21 @@
 
 #define WIN_SCREEN_PATH "gfx/win"
 #define GAMES_ROOT_DIR "/games"
+
+#define GAME_SCRIPT_PATH_COUNT 7
+
+// One SD visit per game: the ini is read once and the script paths are stat'ed once,
+// then everything the selection screen needs comes from RAM.
+struct GameCacheEntry {
+  String gamePath;
+  GameConfig config;
+  bool gameIniExists;
+  uint32_t gameTaskTypes;
+};
+
+void invalidateGameCache();
+void buildGameCache(String* errorMessage);
+const GameCacheEntry* getCachedGame(String gamePath, String* errorMessage);
 
 void initSD(String* errorMessage);
 void checkForPrefsReset();

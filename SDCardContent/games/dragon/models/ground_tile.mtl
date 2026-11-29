@@ -1,0 +1,7 @@
+# ground tile auto-textures itself via the first map_Kd found here.
+# The engine resolves map_Kd relative to this .mtl's directory and '..' is not a
+# valid FatFs name on the device, so the bitmap is copied next to this file
+# (models/ground.bmp) instead of pointing at ../gfx/ground.bmp.
+newmtl ground
+Kd 1.0 1.0 1.0
+map_Kd ground.bmp

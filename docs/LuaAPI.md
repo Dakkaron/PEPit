@@ -15,12 +15,11 @@ DrawString(str, x, y)
 The 3D engine is inspired by the Blitz3D function reference. All 3D objects
 (models, textures, entities, cameras, lights) are referenced by integer
 handles, just like the 2D sprite handles. Handles are globally unique across
-the kinds: pivots, cameras and lights are entities and share the entity
-handle space, while mesh and texture handles live in their own ranges, so a
+the kinds: pivots, cameras, lights and planes are entities and share the entity
+handle space, while mesh, texture and billboard handles live in their own ranges, so a
 handle can only be used with the family of functions it came from. A handle
-of -1 means the creation failed. A new frame is rendered by calling
-`UpdateWorld()` followed by `DrawWorld()`, which draws into the game display
-sprite.
+of -1 means the creation failed. Each frame is rendered by calling
+`RenderWorld()`, which draws into the game display sprite.
 
 Coordinate system: `+x` right, `+y` up, `+z` forward (into the scene).
 Camera and entity rotations are in degrees: `pitch` turns about the x-axis
@@ -35,9 +34,11 @@ LoadMesh(path)                     -- mesh handle; a mtllib material file is
                                    -- BMP texture is applied when available
 CreateCube()                       -- mesh handle, 50-unit Blitz3D-style cube, -25..25 on all axes
 CreateSphere(radius, segments)     -- mesh handle, segments defaults to 12
-CreatePlane(width, height)         -- mesh handle, flat XZ plane, normal +y
+CreateQuad(width, height)          -- mesh handle, flat finite XZ quad, normal +y
 FreeMesh(meshHandle)
 SetMeshColor(meshHandle, r, g, b)  -- 0..255 per channel, default 255,255,255
+SetMeshEmissive(meshHandle, r, g, b)  -- additive self-light, default 0,0,0; an emissive
+                                       -- mesh never renders dark, capped at its base color
 SetMeshTexture(meshHandle, textureHandle)  -- textureHandle -1 disables texture
 SetMeshFlipped(meshHandle, flipped)        -- flip winding for mirrored models
 
@@ -45,10 +46,20 @@ SetMeshFlipped(meshHandle, flipped)        -- flip winding for mirrored models
 LoadTexture(path)                  -- texture handle
 FreeTexture(textureHandle)
 
--- Entities: instances of a mesh in the world, plus pivots, cameras and
--- lights, which are entities too and accept every transform below.
+-- Entities: instances of a mesh in the world, plus pivots, cameras, lights and
+-- planes, which are entities too and accept every transform below.
 CreateEntity(meshHandle)           -- entity handle; several entities may share one mesh
 CreatePivot()                      -- entity handle, an invisible transform node to parent others to
+-- Infinite ground/cloud layers: an entity whose mesh the engine generates every
+-- frame as a ring grid around the camera, dense under the camera and coarse at
+-- the horizon. It is one-sided (front = local +y), so a cloud layer seen from
+-- below sits above the camera rotated 180 degrees of pitch. ScaleEntity's sx and
+-- sz are the texture tile size in world units; sy is unused. keyColor is the
+-- RGB565 texel rendered fully transparent; lit = 0 shades from ambient and
+-- emissive only. verts bounds the tessellation (16 wedges per LOD ring).
+CreatePlane(textureHandle, keyColor, lit, verts)  -- entity handle; textureHandle -1
+                                    -- = flat entity color, keyColor -1 = no keying,
+                                    -- lit defaults to 1, verts defaults to 48
 FreeEntity(entityHandle)
 MoveEntity(entityHandle, x, y, z)  -- translate along the entity's own rotated axes
 PositionEntity(entityHandle, x, y, z)
@@ -56,6 +67,8 @@ RotateEntity(entityHandle, pitch, yaw, roll)   -- absolute angles
 TurnEntity(entityHandle, pitch, yaw, roll)     -- relative angles
 ScaleEntity(entityHandle, sx, sy, sz)
 EntityColor(entityHandle, r, g, b)             -- multiplied with the mesh color
+EntityEmissive(entityHandle, r, g, b)          -- per-instance self-light, overrides the
+                                               -- mesh's; -1 per channel inherits the mesh
 SetEntityTexture(entityHandle, textureHandle)  -- per-entity texture override;
                                                -- -1 falls back to the mesh's
                                                -- texture; lets entities sharing
@@ -88,15 +101,33 @@ CreateLight(r, g, b, x, y, z, range, lightType)  -- entity handle
 FreeLight(lightHandle)
 SetLightDirection(lightHandle, dx, dy, dz)   -- aim the entity at a direction vector
 SetLightCone(lightHandle, innerAngle, outerAngle) -- spot cone in degrees
+SetLightColor(lightHandle, r, g, b)     -- change a light's colour after creation
+SetLightRange(lightHandle, range)       -- change reach; range 0 = infinite
+
+-- Billboards: camera-facing quads for particles and effects, 64 slots. Their
+-- normal always faces the camera, so Rotate/Turn spin the image in the screen
+-- plane; keyColor is the texel that becomes fully transparent, and lit = 0
+-- shades with ambient + emissive only. They draw after opaque geometry at the
+-- same depth, so keyed pixels show what is behind them.
+CreateBillboard(textureHandle, keyColor, lit)  -- billboard handle; keyColor -1 =
+                                               -- no keying, lit defaults to 1
+FreeBillboard(billboardHandle)
+PositionBillboard(billboardHandle, x, y, z)
+ScaleBillboard(billboardHandle, sx, sy)        -- no depth scale: the quad is flat
+RotateBillboard(billboardHandle, angle)        -- absolute screen-plane spin, + = CCW on screen
+TurnBillboard(billboardHandle, deltaAngle)
+SetBillboardEmissive(billboardHandle, r, g, b)
+HideBillboard(billboardHandle, hidden)
 
 -- Rendering
-UpdateWorld()                      -- transforms, culls, lights and sorts all faces
-DrawWorld()                        -- rasterizes the sorted faces onto the display
+RenderWorld()                      -- one frame: transforms, culls, lights and
+                                   -- sorts all faces, then rasterizes them
+                                   -- onto the display
 SetViewport(x, y, w, h)            -- 3D render region; defaults to (0, 21, 320, 168),
                                    -- the screen area not covered by the system UI bars
 
 -- Housekeeping
-FreeAll3D()                        -- frees every mesh, texture, entity, camera and light
+FreeAll3D()                        -- frees every mesh, texture, entity, camera, light, billboard
 ```
 
 Example:
@@ -112,8 +143,7 @@ lamp = CreateLight(255, 240, 215, 90, 120, -80, 450, POINTLIGHT)
 
 function drawFrame()
   TurnEntity(cube, 0, 1, 0)
-  UpdateWorld()
-  DrawWorld()
+  RenderWorld()
 end
 ```
 

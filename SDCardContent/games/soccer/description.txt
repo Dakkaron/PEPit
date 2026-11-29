@@ -1,0 +1,9 @@
+# Elfmeter
+
+*mittelschwer*
+
+Gewinne das Elfmeterschießen!
+
+Steuerung:
+- Mit dem Joystick oder Touchscreen zielen
+- Korrektes Inhalieren/Exhalieren schießt den Ball

@@ -4,7 +4,7 @@
 #include "constants.h"
 
 uint32_t runProfileSelection();
-void runGameSelection(uint32_t requiredTaskTypes);
+void runGameSelection(uint32_t requiredTaskTypes, bool showGameDescription);
 void handlePhysioTask();
 void displayPhysioRotateScreen();
 

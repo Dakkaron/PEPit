@@ -1,0 +1,13 @@
+# Feuer und Gold
+
+*einfach*
+
+Nach vielen Jahrhunderten Schlaf ist der Drache vom Eisenberg wieder erwacht. Die Hallen unter dem Berg sind leer und dunkel. Das Gold wurde geplündert und das Feuer der Fackeln ist lange erloschen.
+
+Entzünde mit deinem Feueratem die Fackeln und öffne die Schatztruhen.
+
+Dein Atem trifft nur was direkt vor dir liegt. Für jede Fackel und jede Truhe gibt es Gold.
+
+Steuerung:
+- Mit dem Joystick oder den Touch-Tasten durch die Landschaft laufen
+- Korrektes Inhalieren/Exhalieren entfacht den Feueratem vor dem Drachen

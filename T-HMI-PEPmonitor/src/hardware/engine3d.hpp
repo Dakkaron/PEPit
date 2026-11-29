@@ -6,29 +6,33 @@
 
 /*
  * Handles are globally unique per kind: pivots, cameras and lights are
- * entities sharing the entity handle space; mesh and texture handles occupy
- * their own ranges, so a handle only works with the function family it came
- * from. A mesh is object data; CreateEntity instantiates a visible entity.
+ * entities sharing the entity handle space; mesh, texture and billboard handles
+ * occupy their own ranges, so a handle only works with the function family it
+ * came from. A mesh is object data; CreateEntity instantiates a visible entity.
  */
 #define MESH3D_LIMIT 32
 #define TEXTURE3D_LIMIT 64
 #define ENTITY3D_LIMIT 128
 #define LIGHT3D_LIMIT 8
 #define CAMERA3D_LIMIT 4
+#define BILLBOARD3D_LIMIT 64
+#define PLANE3D_LIMIT 16
 
 #define ENTITY3D_HANDLE_BASE 0
 #define MESH3D_HANDLE_BASE ENTITY3D_LIMIT
 #define TEXTURE3D_HANDLE_BASE (ENTITY3D_LIMIT + MESH3D_LIMIT)
+#define BILLBOARD3D_HANDLE_BASE (ENTITY3D_LIMIT + MESH3D_LIMIT + TEXTURE3D_LIMIT)
 
 #define MESH3D_MAX_VERTICES 24576
 #define MESH3D_MAX_FACES 8192
 #define WORLD3D_MAX_TRIANGLES 8192
 
-// Entity kinds; returned handles are entity handles for pivot/camera/light.
+// Entity kinds; returned handles are entity handles for pivot/camera/light/plane.
 #define ENTITY3D_KIND_MESH 0
 #define ENTITY3D_KIND_PIVOT 1
 #define ENTITY3D_KIND_LIGHT 2
 #define ENTITY3D_KIND_CAMERA 3
+#define ENTITY3D_KIND_PLANE 4
 
 #define LIGHT3D_TYPE_POINT 1
 #define LIGHT3D_TYPE_SPOT 2
@@ -44,6 +48,8 @@ int16_t createMesh3DPlane(float width, float height);
 bool freeMesh3D(int16_t handle);
 bool getMeshStats3D(int16_t handle, uint16_t* vertexCount, uint16_t* faceCount);
 void setMeshColor3D(int16_t handle, uint8_t r, uint8_t g, uint8_t b);
+// Self-illumination added to the light term, so a surface never goes dark.
+void setMeshEmissive3D(int16_t handle, uint8_t r, uint8_t g, uint8_t b);
 void setMeshTexture3D(int16_t meshHandle, int16_t textureHandle);
 void setMeshFlipped3D(int16_t handle, bool flipped);
 
@@ -61,6 +67,8 @@ void rotateEntity3D(int16_t handle, float pitch, float yaw, float roll);
 void turnEntity3D(int16_t handle, float pitch, float yaw, float roll);
 void scaleEntity3D(int16_t handle, float sx, float sy, float sz);
 void entityColor3D(int16_t handle, uint8_t r, uint8_t g, uint8_t b);
+// Per-entity emissive; -1 per channel inherits the mesh's emissive.
+void entityEmissive3D(int16_t handle, int16_t r, int16_t g, int16_t b);
 // Texture override for one entity; -1 falls back to the mesh's texture.
 // Lets entities that share a mesh render with different textures.
 void setEntityTexture3D(int16_t handle, int16_t textureHandle);
@@ -84,9 +92,47 @@ int16_t createLight3D(uint8_t r, uint8_t g, uint8_t b, float x, float y, float z
 bool freeLight3D(int16_t handle);
 void setLightDirection3D(int16_t handle, float dx, float dy, float dz);
 void setLightCone3D(int16_t handle, float innerAngleDeg, float outerAngleDeg);
+void setLightColor3D(int16_t handle, uint8_t r, uint8_t g, uint8_t b);
+void setLightRange3D(int16_t handle, float range);
 
+/*
+ * Billboards: camera-facing quads (two triangles), so Rotate/Turn spin the quad
+ * in the screen plane only. keyColor is an RGB565 texel value that renders fully
+ * transparent, -1 for no keying; lit=false shades from ambient + emission only,
+ * and lights that do apply use the camera-facing normal.
+ */
+int16_t createBillboard3D(int16_t textureHandle, int32_t keyColor, bool lit);
+bool freeBillboard3D(int16_t handle);
+void positionBillboard3D(int16_t handle, float x, float y, float z);
+void scaleBillboard3D(int16_t handle, float sx, float sy);
+void rotateBillboard3D(int16_t handle, float angleDeg);  // absolute, positive turns counter-clockwise on screen
+void turnBillboard3D(int16_t handle, float deltaDeg);
+void setBillboardEmissive3D(int16_t handle, uint8_t r, uint8_t g, uint8_t b);
+void hideBillboard3D(int16_t handle, bool hidden);
+
+/*
+ * Infinite ground/cloud planes are entities, so every transform above applies.
+ * The mesh is generated per frame as a ring grid around the camera's projection
+ * onto the plane: vertex density is highest under the camera and drops off to
+ * the far plane, within the vertex budget given here (the engine builds a hub
+ * plus rings + 1 rings of 16 vertices, with rings = budget / 16 - 1 clamped to
+ * 1..8, so the cost tracks the budget).
+ * keyColor is an RGB565 texel rendered fully transparent, -1 for no keying;
+ * lit=false shades from ambient + emission only. ScaleEntity sets the texture
+ * tile size in world units along the plane's local x/z axes. The plane is
+ * one-sided, so rotate it 180 degrees to view it from the other side.
+ */
+int16_t createPlane3D(int16_t textureHandle, int32_t keyColor, bool lit, int32_t vertexBudget);
+
+/*
+ * renderWorld3D is the frame: the sorted draw list updateWorld3D builds is a
+ * snapshot of the camera/viewport that only drawWorld3D can consume, so callers
+ * get the pair as one command. The passes stay separate for the perf counters
+ * and the host tests, which measure and drive them apart.
+ */
 void updateWorld3D(DISPLAY_T* display);
 void drawWorld3D(DISPLAY_T* display);
+void renderWorld3D(DISPLAY_T* display);
 
 typedef struct {
   int32_t updateUs;

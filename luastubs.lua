@@ -93,15 +93,17 @@ DIRECTIONALLIGHT = 4
 function LoadMesh(path) end
 function CreateCube() end
 function CreateSphere(radius, segments) end
-function CreatePlane(width, height) end
+function CreateQuad(width, height) end
 function FreeMesh(meshHandle) end
 function SetMeshColor(meshHandle, r, g, b) end
+function SetMeshEmissive(meshHandle, r, g, b) end
 function LoadTexture(path) end
 function FreeTexture(textureHandle) end
 function SetMeshTexture(meshHandle, textureHandle) end
 function SetMeshFlipped(meshHandle, flipped) end
 function CreateEntity(meshHandle) end
 function CreatePivot() end
+function CreatePlane(textureHandle, keyColor, lit, verts) return 0; end
 function MoveEntity(entityHandle, x, y, z) end
 function FreeEntity(entityHandle) end
 function PositionEntity(entityHandle, x, y, z) end
@@ -109,6 +111,7 @@ function RotateEntity(entityHandle, pitch, yaw, roll) end
 function TurnEntity(entityHandle, pitch, yaw, roll) end
 function ScaleEntity(entityHandle, sx, sy, sz) end
 function EntityColor(entityHandle, r, g, b) end
+function EntityEmissive(entityHandle, r, g, b) end
 function SetEntityTexture(entityHandle, textureHandle) end
 function HideEntity(entityHandle, hidden) end
 function LinkEntity(childHandle, parentHandle) end
@@ -125,8 +128,17 @@ function CreateLight(r, g, b, x, y, z, range, lightType) end
 function FreeLight(lightHandle) end
 function SetLightDirection(lightHandle, dx, dy, dz) end
 function SetLightCone(lightHandle, innerAngle, outerAngle) end
-function UpdateWorld() end
-function DrawWorld() end
+function SetLightColor(lightHandle, r, g, b) end
+function SetLightRange(lightHandle, range) end
+function CreateBillboard(textureHandle, keyColor, lit) return 0; end
+function FreeBillboard(billboardHandle) return false; end
+function PositionBillboard(billboardHandle, x, y, z) end
+function ScaleBillboard(billboardHandle, sx, sy) end
+function RotateBillboard(billboardHandle, angle) end
+function TurnBillboard(billboardHandle, deltaAngle) end
+function SetBillboardEmissive(billboardHandle, r, g, b) end
+function HideBillboard(billboardHandle, hidden) end
+function RenderWorld() end
 function SetViewport(x, y, w, h) end
 function FreeAll3D() end
 
