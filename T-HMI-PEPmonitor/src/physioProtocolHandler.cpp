@@ -43,7 +43,14 @@ void runGameSelection(uint32_t requiredTaskTypes) {
   if (numberOfGames == 0) {
     checkFailWithMessage("No fitting game found!");
   } else {
-    gamePath = getGamePath(displayGameSelection(&spr, numberOfGames, requiredTaskTypes, &errorMessage), requiredTaskTypes, &errorMessage);
+    while (true) {
+      int16_t gameId = displayGameSelection(&spr, numberOfGames, requiredTaskTypes, &errorMessage);
+      gamePath = getGamePath(gameId, requiredTaskTypes, &errorMessage);
+      checkFailWithMessage(errorMessage);
+      if (gameId == HIDDEN_GAME_ID || displayGameDescription(&spr, gamePath)) {
+        break;
+      }
+    }
   }
   checkFailWithMessage(errorMessage);
   Serial.print("Game path: ");

@@ -13,6 +13,25 @@ uint8_t getWifiStatus() {
   return wifiStatus;
 }
 
+String getWifiIpAddress() {
+#ifdef PEPIT_COMPAT
+  return "";
+#else
+  if (wifiStatus != WIFI_CONNECTION_OK) {
+    return "";
+  }
+  IPAddress ip = WiFi.localIP();
+  String result;
+  for (uint8_t i=0;i<4;i++) {
+    if (i>0) {
+      result += ".";
+    }
+    result += String(ip[i]);
+  }
+  return result;
+#endif
+}
+
 uint8_t startWifi() {
   String ssid = "";
   String password = "";

@@ -4,6 +4,7 @@
 #include <SPI.h>
 #include <SD.h>
 #include <algorithm>
+#include <vector>
 #include "hardware/touchHandler.h"
 #include "hardware/sdHandler.h"
 #include "hardware/serialHandler.h"
@@ -12,6 +13,7 @@
 #include "updateHandler.h"
 #include "systemStateHandler.h"
 #include "hardware/wifiHandler.h"
+#include "systemconfig.h"
 #include "joystickHandler.h"
 #include "hardware/engine3d.hpp"
 
@@ -1011,12 +1013,16 @@ boolean updateJoystickSelection(int32_t* selection, uint32_t maxSelection) {
 }
 
 void freeSelectionMetadata() {
-  for (int32_t i = 0; i < selectionNumberOfSlots; i++) {
-    free(selectionImagePaths[i]);
-    free(selectionNames[i]);
+  if (selectionImagePaths != nullptr) {
+    for (int32_t i = 0; i < selectionNumberOfSlots; i++) free(selectionImagePaths[i]);
+    free(selectionImagePaths);
+    selectionImagePaths = nullptr;
   }
-  free(selectionImagePaths);
-  free(selectionNames);
+  if (selectionNames != nullptr) {
+    for (int32_t i = 0; i < selectionNumberOfSlots; i++) free(selectionNames[i]);
+    free(selectionNames);
+    selectionNames = nullptr;
+  }
 }
 
 int16_t displayGameSelection(DISPLAY_T* display, uint16_t nr, uint32_t requiredTaskTypes, String* errorMessage) {
@@ -1028,7 +1034,7 @@ int16_t displayGameSelection(DISPLAY_T* display, uint16_t nr, uint32_t requiredT
   uint32_t numberOfClicksOnBattery = 0;
   boolean touched = false;
 
-  if (selectionMode == SELECTION_MODE_PROFILE) {
+  if (selectionMode == SELECTION_MODE_PROFILE || selectionNames == nullptr) {
     selectionMode = SELECTION_MODE_GAME;
     freeSelectionMetadata();
     selectionImagePaths = (char**)malloc(nr * sizeof(char*));
@@ -1092,6 +1098,277 @@ int16_t displayGameSelection(DISPLAY_T* display, uint16_t nr, uint32_t requiredT
       startNr = _max(0, (int32_t)startNr-8);
     } else if (selection == NEXT_PAGE_SELECTION_ID) {
       startNr = _min((int32_t)((nr-1) & 0xFFF8), (int32_t)startNr+8); //round to nearest full page
+    }
+  }
+}
+
+struct DescSegment {
+  String text;
+  uint16_t color;
+  bool spaceAfter;
+};
+
+struct DescLine {
+  std::vector<DescSegment> segments;
+  bool bullet;
+  int32_t indent;
+  uint8_t fontsize;
+};
+
+#define DESCRIPTION_MARGIN_LEFT 8
+#define DESCRIPTION_TEXT_TOP 32
+#define DESCRIPTION_TEXT_BOTTOM 186
+#define DESCRIPTION_SCROLLBAR_X 314
+#define DESCRIPTION_BLOCK_INDENT 16
+#define DESCRIPTION_MAX_LINE_WIDTH 302
+#define DESCRIPTION_BUTTON_Y 194
+#define DESCRIPTION_BUTTON_HEIGHT 40
+#define DESCRIPTION_BUTTON_TEXT_SIZE 2
+// CC_DATUM centers GFXFF on the font baseline, and MYFONT5x7 has no ascender height
+// (glyph_ab = 0), so vertical centering needs the half glyph height as an offset.
+#define DESCRIPTION_BUTTON_GLYPH_HALF_HEIGHT 7
+#define DESCRIPTION_CANCEL_X 10
+#define DESCRIPTION_CANCEL_WIDTH 145
+#define DESCRIPTION_PLAY_X 165
+#define DESCRIPTION_PLAY_WIDTH 145
+
+// A char that is last in a string is measured as its glyph width instead of its
+// xAdvance, which makes a trailing space measure 0. Measuring with a sentinel
+// char keeps wrap widths equal to the advances used while drawing.
+static int32_t descriptionWidth(DISPLAY_T* display, String text) {
+  return display->textWidth((text + "x").c_str()) - display->textWidth("x");
+}
+
+static void addDescriptionSegment(std::vector<DescLine>* lines, DescLine* currentLine,
+                                  String text, uint16_t color, int32_t* usedWidth,
+                                  DISPLAY_T* display) {
+  if (text.isEmpty()) return;
+  int32_t width = descriptionWidth(display, text);
+  int32_t availableWidth = DESCRIPTION_MAX_LINE_WIDTH - currentLine->indent;
+  if (!currentLine->segments.empty() && *usedWidth + width > availableWidth) {
+    lines->push_back(*currentLine);
+    currentLine->segments.clear();
+    currentLine->bullet = false;
+    *usedWidth = 0;
+  }
+  DescSegment segment;
+  segment.text = text;
+  segment.color = color;
+  segment.spaceAfter = false;
+  currentLine->segments.push_back(segment);
+  *usedWidth += width;
+}
+
+static void buildDescriptionLines(DISPLAY_T* display, char* buffer, std::vector<DescLine>* lines) {
+  char* p = buffer;
+  while (p != nullptr && *p != '\0') {
+    char* lineEnd = strchr(p, '\n');
+    if (lineEnd) *lineEnd = '\0';
+
+    uint8_t fontsize = 1;
+    bool bullet = false;
+    if (*p == '#') {
+      fontsize = 2;
+      p++;
+    }
+    if (*p == '-') {
+      bullet = true;
+      p++;
+    }
+    int32_t indent = (bullet || (p[0] == ' ' && p[1] == ' ')) ? DESCRIPTION_BLOCK_INDENT : 0;
+    while (*p == ' ' || *p == '\t') p++;
+
+    display->setFreeFont(MYFONT5x7);
+    display->setTextSize(fontsize);
+    DescLine currentLine;
+    currentLine.bullet = bullet;
+    currentLine.indent = indent;
+    currentLine.fontsize = fontsize;
+    int32_t usedWidth = 0;
+    bool inStar = false;
+
+    while (*p != '\0') {
+      int32_t length = 0;
+      while (p[length] != '\0' && p[length] != ' ' && p[length] != '*') length++;
+      if (length > 0) {
+        addDescriptionSegment(lines, &currentLine, String(p).substring(0, length),
+                              inStar ? TFT_YELLOW : TFT_WHITE, &usedWidth, display);
+        p += length;
+      }
+      if (*p == ' ') {
+        if (!currentLine.segments.empty()) currentLine.segments.back().spaceAfter = true;
+        usedWidth += descriptionWidth(display, " ");
+        p++;
+      } else if (*p == '*') {
+        inStar = !inStar;
+        p++;
+      }
+    }
+    lines->push_back(currentLine);
+    if (lineEnd == nullptr) break;
+    p = lineEnd + 1;
+  }
+}
+
+static void drawDescriptionButton(DISPLAY_T* display, String text, int32_t x, int32_t y, int32_t w, int32_t h, bool focused) {
+  display->fillRect(x, y, w, h, focused ? TFT_YELLOW : COLOR_BUTTON_PRIMARY_FRAME);
+  display->fillRect(x + 2, y + 2, w - 4, h - 4, COLOR_BUTTON_PRIMARY);
+  uint8_t datumBak = display->getTextDatum();
+  display->setTextColor(COLOR_BUTTON_PRIMARY_TEXT);
+  display->setFreeFont(MYFONT5x7);
+  display->setTextSize(DESCRIPTION_BUTTON_TEXT_SIZE);
+  display->setTextDatum(CC_DATUM);
+  // With CC_DATUM, GFXFF glyphs hang below the datum, so lift it by half the glyph height.
+  display->drawString(text, x + w/2, y + h/2 - DESCRIPTION_BUTTON_GLYPH_HALF_HEIGHT);
+  display->setTextDatum(datumBak);
+}
+
+// Returns true when the game should be started, false when the user cancelled.
+bool displayGameDescription(DISPLAY_T* display, String gamePath) {
+  String localError;
+  GameConfig gameConfig;
+  readGameConfig(gamePath, &gameConfig, &localError);
+
+  std::vector<DescLine> lines;
+  char* buffer = readFileToNewPSBuffer((gamePath + "description.txt").c_str());
+  if (buffer != nullptr) {
+    buildDescriptionLines(display, buffer, &lines);
+    free(buffer);
+  }
+  if (lines.empty()) {
+    DescLine line;
+    line.bullet = false;
+    line.indent = 0;
+    line.fontsize = 2;
+    DescSegment segment;
+    segment.text = gameConfig.name.isEmpty() ? gamePath : gameConfig.name;
+    segment.color = TFT_WHITE;
+    segment.spaceAfter = false;
+    line.segments.push_back(segment);
+    lines.push_back(line);
+  }
+
+  std::vector<int32_t> lineHeights;
+  int32_t totalHeight = 0;
+  display->setFreeFont(MYFONT5x7);
+  for (uint32_t i = 0; i < lines.size(); i++) {
+    display->setTextSize(lines[i].fontsize);
+    int32_t height = display->fontHeight(GFXFF);
+    lineHeights.push_back(height);
+    totalHeight += height;
+  }
+  int32_t visibleHeight = DESCRIPTION_TEXT_BOTTOM - DESCRIPTION_TEXT_TOP;
+  bool scrollable = totalHeight > visibleHeight;
+  int32_t maxFirstLine = scrollable ? (int32_t)lines.size() - 1 : 0;
+
+  int32_t firstLine = 0;
+  int32_t dragRemainder = 0;
+  int32_t lastTouchY = -1;
+  bool touchPressed = false;
+  int32_t focusedButton = isJoystickPresent() ? 1 : -1;
+  boolean joystickClickUnlocked = false;
+  boolean joystickMoved = false;
+  uint32_t lastScrollMs = millis();
+
+  uint8_t textDatumBak = display->getTextDatum();
+
+  while (true) {
+    handleSerial();
+
+    if (isJoystickPresent()) {
+      float x;
+      float y;
+      getJoystickXY(&x, &y);
+      if (!joystickMoved && fabs(x) > 0.2) {
+        focusedButton = x > 0 ? 1 : 0;
+        joystickMoved = true;
+      }
+      if (scrollable && fabs(y) > 0.2 && millis()-lastScrollMs > 250) {
+        firstLine += y > 0 ? 1 : -1;
+        firstLine = _min(_max(firstLine, 0), maxFirstLine);
+        lastScrollMs = millis();
+      }
+      if (joystickMoved && fabs(x) <= 0.2 && fabs(y) <= 0.2) {
+        joystickMoved = false;
+      }
+      if (!getJoystickButton()) {
+        joystickClickUnlocked = true;
+      } else if (joystickClickUnlocked) {
+        joystickClickUnlocked = false;
+        display->setTextDatum(textDatumBak);
+        return focusedButton == 1;
+      }
+    }
+
+    if (touch.pressed()) {
+      int32_t tx = touch.X();
+      int32_t ty = touch.Y();
+      if (isTouchInZone(DESCRIPTION_CANCEL_X, DESCRIPTION_BUTTON_Y, DESCRIPTION_CANCEL_WIDTH, DESCRIPTION_BUTTON_HEIGHT)) {
+        display->setTextDatum(textDatumBak);
+        return false;
+      }
+      if (isTouchInZone(DESCRIPTION_PLAY_X, DESCRIPTION_BUTTON_Y, DESCRIPTION_PLAY_WIDTH, DESCRIPTION_BUTTON_HEIGHT)) {
+        display->setTextDatum(textDatumBak);
+        return true;
+      }
+      if (scrollable && ty >= DESCRIPTION_TEXT_TOP && ty < DESCRIPTION_TEXT_BOTTOM) {
+        if (touchPressed && lastTouchY >= 0) {
+          dragRemainder += lastTouchY - ty;
+          while (dragRemainder >= lineHeights[firstLine] && firstLine < maxFirstLine) {
+            dragRemainder -= lineHeights[firstLine];
+            firstLine++;
+          }
+          while (firstLine > 0 && dragRemainder <= -lineHeights[firstLine-1]) {
+            firstLine--;
+            dragRemainder += lineHeights[firstLine];
+          }
+        }
+        touchPressed = true;
+        lastTouchY = ty;
+      }
+    } else {
+      touchPressed = false;
+      lastTouchY = -1;
+      dragRemainder = 0;
+    }
+
+    display->fillSprite(TFT_BLACK);
+    display->setTextDatum(TL_DATUM);
+
+    int32_t y = DESCRIPTION_TEXT_TOP;
+    for (int32_t i = firstLine; i < (int32_t)lines.size() && y < DESCRIPTION_TEXT_BOTTOM; i++) {
+      display->setTextSize(lines[i].fontsize);
+      int32_t x = DESCRIPTION_MARGIN_LEFT;
+      if (lines[i].bullet) {
+        display->fillCircle(x + 2, y + lineHeights[i]/2, 2, TFT_WHITE);
+      }
+      x += lines[i].indent;
+      for (const DescSegment& segment : lines[i].segments) {
+        display->setTextColor(segment.color);
+        display->drawString(segment.text.c_str(), x, y);
+        x += descriptionWidth(display, segment.text);
+        if (segment.spaceAfter) x += descriptionWidth(display, " ");
+      }
+      y += lineHeights[i];
+    }
+
+    if (scrollable) {
+      int32_t scrolledHeight = 0;
+      for (int32_t i = 0; i < firstLine; i++) scrolledHeight += lineHeights[i];
+      int32_t thumbHeight = _max(8, visibleHeight*visibleHeight/totalHeight);
+      int32_t thumbY = DESCRIPTION_TEXT_TOP + (visibleHeight - thumbHeight)*scrolledHeight/totalHeight;
+      display->fillRect(DESCRIPTION_SCROLLBAR_X, thumbY, 5, thumbHeight, TFT_WHITE);
+    }
+
+    display->setTextSize(1);
+    display->setTextColor(TFT_WHITE);
+    drawDescriptionButton(display, "Zurück", DESCRIPTION_CANCEL_X, DESCRIPTION_BUTTON_Y, DESCRIPTION_CANCEL_WIDTH, DESCRIPTION_BUTTON_HEIGHT, focusedButton == 0);
+    drawDescriptionButton(display, "Spielen", DESCRIPTION_PLAY_X, DESCRIPTION_BUTTON_Y, DESCRIPTION_PLAY_WIDTH, DESCRIPTION_BUTTON_HEIGHT, focusedButton == 1);
+
+    doSystemTasks();
+    display->pushSpriteFast(0, 0);
+    if (millis() > GAME_SELECTION_POWEROFF_TIMEOUT) {
+      power_off();
     }
   }
 }
@@ -1248,24 +1525,43 @@ void drawSystemStats() {
   }
   spr.setTextDatum(TL_DATUM);
   spr.setTextSize(1);
-  spr.drawString(String(1000L/_max(1,ms-lastMs)), 64, 11); //FPS counter
   static String shownTimeString = "";
-  static bool wasShowingTime = false;
-  if ((millis()>>12)&0x01) { // switch between battery voltage and time every 4 seconds
-    wasShowingTime = false;
-    spr.drawString(String(batteryVoltage/1000) + "." + leftPad(String((batteryVoltage/10)%100), 2, "0") + "V", 64, 1); // Battery voltage
-  } else {
-    // getFormattedTime churns Strings and rewrites the prefs-backed datetime;
-    // fetching once per 4-second time window instead of every frame keeps the
-    // HUD from taxing the game frame.
-    if (!wasShowingTime) {
+  static String shownIpString = "";
+  static uint32_t shownPage = 0;
+  // Pages are battery, time and (with the dev server on) the IP address. Strings are
+  // fetched only on a page change: getFormattedTime churns Strings and rewrites the
+  // prefs-backed datetime, so fetching per frame would tax the game frame.
+  uint32_t page = systemConfig.devServer ? ((millis()>>12)%3) : ((millis()>>12)&0x01);
+  if (page != shownPage) {
+    shownPage = page;
+    if (page == 1) {
       String timeString;
       String dateString;
       String errorMessage;
       getFormattedTime(&dateString, &timeString, &errorMessage);
       shownTimeString = timeString;
+    } else if (page == 2) {
+      shownIpString = getWifiIpAddress();
     }
-    wasShowingTime = true;
+  }
+  if (page == 2) {
+    int32_t secondDot = shownIpString.indexOf(".", shownIpString.indexOf(".")+1);
+    if (secondDot < 1) {
+      if (!((millis()>>9)&0x01)) { // blink 2x per second while the address is unknown
+        spr.drawString("IP", 64, 1);
+        spr.drawString("N/A", 64, 11);
+      }
+    } else {
+      spr.drawString(shownIpString.substring(0, secondDot), 64, 1);
+      spr.drawString(shownIpString.substring(secondDot+1), 64, 11);
+    }
+    lastMs = ms;
+    return;
+  }
+  spr.drawString(String(1000L/_max(1,ms-lastMs)), 64, 11); //FPS counter
+  if (page == 0) {
+    spr.drawString(String(batteryVoltage/1000) + "." + leftPad(String((batteryVoltage/10)%100), 2, "0") + "V", 64, 1); // Battery voltage
+  } else {
     if (shownTimeString.equals("N/A")) {
       if (!((millis()>>9)&0x01)) { // blink 2x per second
         spr.drawString("00:00", 64, 1); // Clock

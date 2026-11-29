@@ -1568,6 +1568,94 @@ TEST_CASE("engine3d: CreatePlane builds an infinite LOD ground and culls it from
     resetWorld3D();
 }
 
+TEST_CASE("engine3d: plane quads always paint before scene quads", "[engine3d]") {
+    resetWorld3D();
+    ambientLight3D(255, 255, 255);
+    int16_t cam = createCamera3D();
+    REQUIRE(cam >= 0);
+    positionCamera3D(cam, 0, 100, -150);
+    rotateCamera3D(cam, -34, 0, 0);
+    cameraRange3D(cam, 20, 780);
+
+    int16_t plane = createPlane3D(-1, -1, true, 48);
+    REQUIRE(plane >= 0);
+    positionEntity3D(plane, 0, -100, 0);
+    scaleEntity3D(plane, 64, 1, 64);
+
+    int16_t cube = createEntity3D(createMesh3DCube());
+    REQUIRE(cube >= 0);
+    scaleEntity3D(cube, 2, 1.2, 0.2);            // 200 wide, 120 tall, 20 deep
+    positionEntity3D(cube, 0, -40, 150);         // stands on the plane, 310 in front of the camera
+    entityColor3D(cube, 0, 255, 255);            // cyan: no plane or light blend can produce it
+
+    Display3D d;
+    hideEntity3D(plane, true);
+    d.render();
+    int cyanOnly = 0;
+    for (int y = 72; y < 104; y++)
+        for (int x = 130; x < 190; x++) {
+            int r, g, b;
+            Display3D::rgb(d.pixel(x, y), r, g, b);
+            if (g > 120 && b > 120 && r < 60) cyanOnly++;
+        }
+    CHECK(cyanOnly == 32 * 60);
+
+    /* The LOD hub quad sits under the camera: its depth average (~10) is far
+     * nearer than the wall (~310). A shared painter's sort would paint it last,
+     * covering the wall; the reserved high bucket band paints planes first. */
+    hideEntity3D(plane, false);
+    d.render();
+    int cyan = 0;
+    for (int y = 72; y < 104; y++)
+        for (int x = 130; x < 190; x++) {
+            int r, g, b;
+            Display3D::rgb(d.pixel(x, y), r, g, b);
+            if (g > 120 && b > 120 && r < 60) cyan++;
+        }
+    CHECK(cyan == cyanOnly);
+
+    resetWorld3D();
+}
+
+TEST_CASE("engine3d: a lit textured plane shows its tiling, not just the entity color", "[engine3d]") {
+    std::filesystem::path root = makeSdRoot("engine3d_plane_texture");
+    writeSdFile(root, "models/check.bmp", makeBmp24(64, 64, [](int x, int y, uint8_t* r, uint8_t* g, uint8_t* b) {
+        if (((x / 32) + (y / 32)) % 2) { *r = 200; *g = 25; *b = 25; }
+        else { *r = 25; *g = 190; *b = 25; }
+    }));
+    resetWorld3D();
+    ambientLight3D(255, 255, 255);
+    int16_t cam = createCamera3D();
+    REQUIRE(cam >= 0);
+    positionCamera3D(cam, 0, 100, -150);
+    rotateCamera3D(cam, -34, 0, 0);
+    cameraRange3D(cam, 20, 780);
+
+    int16_t tex = loadTexture3D(String("/models/check.bmp"));
+    REQUIRE(tex >= 0);
+    int16_t plane = createPlane3D(tex, -1, true, 48);
+    REQUIRE(plane >= 0);
+    positionEntity3D(plane, 0, -100, 0);
+    scaleEntity3D(plane, 64, 1, 64);
+
+    Display3D d;
+    d.render();
+    int red = 0, green = 0;
+    for (int y = 140; y < 235; y++) {
+        for (int x = 5; x < 315; x++) {
+            int r, g, b;
+            Display3D::rgb(d.pixel(x, y), r, g, b);
+            if (r > 60 && r > g * 2) red++;
+            else if (g > 60 && g > r * 2) green++;
+        }
+    }
+    CHECK(d.litPixels() > 25000);
+    CHECK(red > 2000);
+    CHECK(green > 2000);
+
+    resetWorld3D();
+}
+
 TEST_CASE("engine3d: a plane's vertex budget bounds its tessellation", "[engine3d]") {
     setWorld3DDebug3D(true);
     Display3D d;
