@@ -103,9 +103,6 @@ function SetMeshTexture(meshHandle, textureHandle) end
 function SetMeshFlipped(meshHandle, flipped) end
 function CreateEntity(meshHandle) end
 function CreatePivot() end
--- Infinite LOD plane (ground or cloud layer): returns an entity handle, so the
--- Entity* transform functions drive it. textureHandle -1 = flat entity color,
--- keyColor -1 = no keying, lit defaults to 1, verts bounds the tessellation.
 function CreatePlane(textureHandle, keyColor, lit, verts) return 0; end
 function MoveEntity(entityHandle, x, y, z) end
 function FreeEntity(entityHandle) end
