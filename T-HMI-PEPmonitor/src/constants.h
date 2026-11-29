@@ -2,7 +2,7 @@
 #define __CONSTANTS_H__
 #include <Arduino.h>
 
-#define VERSION "10.7"
+#define VERSION "v11.0"
 
 //#define INIT_MODE
 #ifdef INIT_MODE
