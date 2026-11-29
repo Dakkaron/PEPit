@@ -346,6 +346,8 @@ if flashT >= 0 then
     math.floor(AMBIENT_BASE_R + (FLASH_R - AMBIENT_BASE_R) * f),
     math.floor(AMBIENT_BASE_G + (FLASH_G - AMBIENT_BASE_G) * f),
     math.floor(AMBIENT_BASE_B + (FLASH_B - AMBIENT_BASE_B) * f))
+else
+  AmbientLight(AMBIENT_BASE_R, AMBIENT_BASE_G, AMBIENT_BASE_B)
 end
 
 PositionCamera(cam, px, CAM_H, pz - CAM_BACK)
