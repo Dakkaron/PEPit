@@ -501,9 +501,11 @@ static void normalizeNormals3D(Mesh3D* m, const uint8_t* hasNrm) {
   }
 }
 
-static bool buildMeshScratch3D(Mesh3D* m) {
+// xfEntityPass3D culls on these bounds, so they must be measured from filled
+// vertices: called on a half-built mesh they read the allocator's raw bytes.
+static void computeMeshBounds3D(Mesh3D* m) {
   uint16_t vc = m->vertexCount;
-  if (vc == 0) return false;
+  if (vc == 0 || !m->vtx) return;
   float minX = 1e30f, minY = 1e30f, minZ = 1e30f;
   float maxX = -1e30f, maxY = -1e30f, maxZ = -1e30f;
   for (uint16_t vi = 0; vi < vc; vi++) {
@@ -528,6 +530,11 @@ static bool buildMeshScratch3D(Mesh3D* m) {
     if (d2 > radius) radius = d2;
   }
   m->boundsRadius = sqrtf(radius);
+}
+
+static bool buildMeshScratch3D(Mesh3D* m) {
+  uint16_t vc = m->vertexCount;
+  if (vc == 0) return false;
   m->vs = (ViewVertex3D*)heap_caps_aligned_alloc(64, viewVertsSpan3D(vc), MALLOC_CAP_SPIRAM);
   if (!m->vs) return false;
   return true;
@@ -904,6 +911,7 @@ int16_t loadMesh3D(String path) {
   }
   normalizeNormals3D(m, needSmoothedNormals ? ctx.hasNrm : nullptr);
   free(ctx.hasNrm);
+  computeMeshBounds3D(m);
   if (!buildMeshScratch3D(m)) {
     Serial.println("engine3d: failed to allocate scratch buffers for model " + path);
     freeMeshArrays3D(m);
@@ -1092,6 +1100,7 @@ int16_t createMesh3DCube() {
     m->faces[fi*2] = {base, (uint16_t)(base+1), (uint16_t)(base+2)};
     m->faces[fi*2+1] = {base, (uint16_t)(base+2), (uint16_t)(base+3)};
   }
+  computeMeshBounds3D(m);
   return (int16_t)(MESH3D_HANDLE_BASE + slot);
 }
 
@@ -1141,6 +1150,7 @@ int16_t createMesh3DSphere(float radius, uint8_t segments) {
       m->faces[faceIdx++] = {p0, p2, p3};
     }
   }
+  computeMeshBounds3D(m);
   return (int16_t)(MESH3D_HANDLE_BASE + slot);
 }
 
@@ -1165,6 +1175,7 @@ int16_t createMesh3DPlane(float width, float height) {
   }
   m->faces[0] = {0, 1, 2};
   m->faces[1] = {0, 2, 3};
+  computeMeshBounds3D(m);
   return (int16_t)(MESH3D_HANDLE_BASE + slot);
 }
 
