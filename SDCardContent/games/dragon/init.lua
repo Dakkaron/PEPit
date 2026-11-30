@@ -41,6 +41,8 @@ FLAME_PART_WALK = 0.55
 FLAME_PART_DRIFT = 12
 TORCH_FLAME_N = 3
 START_CLEAR2 = 10000
+DEMO_TORCH_X = 40
+DEMO_TORCH_Z = -45
 TAIL_PIV_Y = 16 * DRAGON_SCALE
 TAIL_PIV_Z = -24 * DRAGON_SCALE
 HIP_X = 17 * DRAGON_SCALE
@@ -625,6 +627,14 @@ for i = 1, TORCH_POOL do
   torchShown[i] = 0
 end
 chestShown = 0
+
+demoTorch = {cx = math.floor(DEMO_TORCH_X / CELL), cz = math.floor(DEMO_TORCH_Z / CELL), x = DEMO_TORCH_X, z = DEMO_TORCH_Z, kind = 1, lit = true, opened = false, slot = 0, shown = 0, seen = 0}
+recs[cellKey(demoTorch.cx, demoTorch.cz)] = demoTorch
+recCount = recCount + 1
+if recCount > recMax then
+  recMax = recCount
+end
+SerialPrintln(string.format("dragon cell: cx=%d cz=%d kind=%d x=%.2f z=%.2f lit=1", demoTorch.cx, demoTorch.cz, demoTorch.kind, demoTorch.x, demoTorch.z))
 
 function byD2(a, b)
   local da = a.d2 or ((a.x - px) * (a.x - px) + (a.z - pz) * (a.z - pz))
