@@ -51,6 +51,8 @@ void runGameSelection(uint32_t requiredTaskTypes, bool showGameDescription) {
         break;
       }
     }
+    freeGameSelectionResources();
+    invalidateGameCache();
   }
   checkFailWithMessage(errorMessage);
   Serial.print("Game path: ");

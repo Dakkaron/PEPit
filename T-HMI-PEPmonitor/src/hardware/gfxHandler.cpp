@@ -798,7 +798,14 @@ void printShaded(DISPLAY_T* display, String text, uint8_t shadeStrength, uint16_
   display->print(text);
 }
 
-#define MENU_SPRITE_COUNT_LIMIT 13
+// Slots are keyed by content id, not by page position, so paging between pages
+// does not invalidate the cached sprite.
+#define MENU_SPRITE_COUNT_LIMIT 29
+#define MENU_GAME_SPRITE_BASE 0
+#define MENU_GAME_SPRITE_COUNT 16
+#define MENU_PROFILE_SPRITE_BASE 16
+#define MENU_PROFILE_SPRITE_COUNT 8
+#define MENU_ICON_SPRITE_BASE 24
 static String menuSpritePaths[MENU_SPRITE_COUNT_LIMIT];
 static TFT_eSprite* menuSprites = nullptr;
 
@@ -881,7 +888,7 @@ static void drawProfileSelectionPage(DISPLAY_T* display, uint16_t startNr, uint1
         } else {
           display->fillRect(20 + c*(cWidth + 10), 30+r*(cHeight+10), cWidth, cHeight, TFT_BLUE);
         }
-        refreshAndDrawMenuSprite(display, pageSlot, selectionImagePaths[profileId], 20 + c*(cWidth + 10) + cWidth/2, 30+r*(cHeight+10) + cHeight/2);
+        refreshAndDrawMenuSprite(display, MENU_PROFILE_SPRITE_BASE + (profileId % MENU_PROFILE_SPRITE_COUNT), selectionImagePaths[profileId], 20 + c*(cWidth + 10) + cWidth/2, 30+r*(cHeight+10) + cHeight/2);
         uint8_t textDatumBackup = display->getTextDatum();
         display->setTextDatum(BC_DATUM);
         display->setTextSize(1);
@@ -890,23 +897,23 @@ static void drawProfileSelectionPage(DISPLAY_T* display, uint16_t startNr, uint1
       }
     }
   }
-  refreshAndDrawMenuSprite(display, 8, "/gfx/progressionmenu.bmp", SCREEN_WIDTH - 16, 16);
-  refreshAndDrawMenuSprite(display, 9, "/gfx/executionlist.bmp", SCREEN_WIDTH - 64, 16);
+  refreshAndDrawMenuSprite(display, MENU_ICON_SPRITE_BASE, "/gfx/progressionmenu.bmp", SCREEN_WIDTH - 16, 16);
+  refreshAndDrawMenuSprite(display, MENU_ICON_SPRITE_BASE + 1, "/gfx/executionlist.bmp", SCREEN_WIDTH - 64, 16);
   if (systemUpdateAvailableStatus == FIRMWARE_UPDATE_AVAILABLE) {
     display->setTextDatum(BR_DATUM);
     display->setTextSize(1);
     display->drawString("System-Update verfügbar", SCREEN_WIDTH - 35, SCREEN_HEIGHT - 1, GFXFF);
-    refreshAndDrawMenuSprite(display, 10, "/gfx/systemupdate.bmp", SCREEN_WIDTH - 16, SCREEN_HEIGHT - 16);
+    refreshAndDrawMenuSprite(display, MENU_ICON_SPRITE_BASE + 2, "/gfx/systemupdate.bmp", SCREEN_WIDTH - 16, SCREEN_HEIGHT - 16);
   } else if (systemUpdateAvailableStatus == FIRMWARE_UPDATE_CHECK_RUNNING) {
     display->setTextDatum(BR_DATUM);
     display->setTextSize(1);
     display->drawString("Suche System-Update...", SCREEN_WIDTH - 35, SCREEN_HEIGHT - 1, GFXFF);
   }
   if (drawLeftArrow) {
-    refreshAndDrawMenuSprite(display, 11, "/gfx/arrow_left.bmp", 16, SCREEN_HEIGHT/2 + 16);
+    refreshAndDrawMenuSprite(display, MENU_ICON_SPRITE_BASE + 3, "/gfx/arrow_left.bmp", 16, SCREEN_HEIGHT/2 + 16);
   }
   if (drawRightArrow) {
-    refreshAndDrawMenuSprite(display, 12, "/gfx/arrow_right.bmp", SCREEN_WIDTH - 16, SCREEN_HEIGHT/2 + 16);
+    refreshAndDrawMenuSprite(display, MENU_ICON_SPRITE_BASE + 4, "/gfx/arrow_right.bmp", SCREEN_WIDTH - 16, SCREEN_HEIGHT/2 + 16);
   }
 }
 
@@ -928,17 +935,17 @@ static void drawGameSelectionPage(DISPLAY_T* display, uint16_t startNr, uint16_t
         } else {
           display->fillRect(20 + c*(cWidth + 10), 30+r*(cHeight+10), cWidth, cHeight, TFT_BLUE);
         }
-        refreshAndDrawMenuSprite(display, c + r*columns, selectionImagePaths[gameId], 20 + c*(cWidth + 10) + cWidth/2, 30+r*(cHeight+10) + cHeight/2);
+        refreshAndDrawMenuSprite(display, MENU_GAME_SPRITE_BASE + (gameId % MENU_GAME_SPRITE_COUNT), selectionImagePaths[gameId], 20 + c*(cWidth + 10) + cWidth/2, 30+r*(cHeight+10) + cHeight/2);
         drawStringWordWrapped(display, selectionNames[gameId], 13, 20 + c*(cWidth + 10) + cWidth/2, 30+r*(cHeight+10) + cHeight - 3);
       }
     }
   }
   display->setTextDatum(TL_DATUM);
   if (drawLeftArrow) {
-    refreshAndDrawMenuSprite(display, 11, "/gfx/arrow_left.bmp", 16, SCREEN_HEIGHT/2+16);
+    refreshAndDrawMenuSprite(display, MENU_ICON_SPRITE_BASE + 3, "/gfx/arrow_left.bmp", 16, SCREEN_HEIGHT/2+16);
   }
   if (drawRightArrow) {
-    refreshAndDrawMenuSprite(display, 12, "/gfx/arrow_right.bmp", SCREEN_WIDTH - 16, SCREEN_HEIGHT/2+16);
+    refreshAndDrawMenuSprite(display, MENU_ICON_SPRITE_BASE + 4, "/gfx/arrow_right.bmp", SCREEN_WIDTH - 16, SCREEN_HEIGHT/2+16);
   }
 }
 
@@ -1025,6 +1032,27 @@ void freeSelectionMetadata() {
   }
 }
 
+// Once the selection is final the menu is never drawn again before the reboot,
+// so the logo sprites and the metadata can be handed back to the heap.
+// The icon slots stay cached: they are reused by the progression menu screens.
+static void freeMenuSpriteSlots(uint32_t base, uint32_t count) {
+  if (menuSprites == nullptr) {
+    return;
+  }
+  for (uint32_t slot = base; slot < base + count; slot++) {
+    if (menuSprites[slot].created()) {
+      menuSprites[slot].deleteSprite();
+    }
+    menuSpritePaths[slot] = "";
+  }
+}
+
+void freeGameSelectionResources() {
+  freeMenuSpriteSlots(MENU_GAME_SPRITE_BASE, MENU_GAME_SPRITE_COUNT);
+  freeMenuSpriteSlots(MENU_PROFILE_SPRITE_BASE, MENU_PROFILE_SPRITE_COUNT);
+  freeSelectionMetadata();
+}
+
 int16_t displayGameSelection(DISPLAY_T* display, uint16_t nr, uint32_t requiredTaskTypes, String* errorMessage) {
   uint16_t startNr = 0;
   uint32_t ms = millis();
@@ -1034,22 +1062,21 @@ int16_t displayGameSelection(DISPLAY_T* display, uint16_t nr, uint32_t requiredT
   uint32_t numberOfClicksOnBattery = 0;
   boolean touched = false;
 
-  if (selectionMode == SELECTION_MODE_PROFILE || selectionNames == nullptr) {
+  if (selectionMode != SELECTION_MODE_GAME || selectionNames == nullptr || selectionNumberOfSlots != nr) {
     selectionMode = SELECTION_MODE_GAME;
     freeSelectionMetadata();
-    selectionImagePaths = (char**)malloc(nr * sizeof(char*));
-    selectionNames = (char**)malloc(nr * sizeof(char*));
+    selectionImagePaths = (char**)calloc(nr, sizeof(char*));
+    selectionNames = (char**)calloc(nr, sizeof(char*));
     selectionNumberOfSlots = nr;
     for (int32_t gameId = 0; gameId < nr; gameId++) {
-      GameConfig gameConfig;
-      String ignoreErrors;
       String gamePath = getGamePath(gameId, requiredTaskTypes, errorMessage);
-      readGameConfig(gamePath, &gameConfig, &ignoreErrors);
+      const GameCacheEntry* cachedGame = getCachedGame(gamePath, errorMessage);
+      String gameName = cachedGame != nullptr ? cachedGame->config.name : "";
       String gameLogoPath = gamePath + "logo.bmp";
       selectionImagePaths[gameId] = (char*)malloc((gameLogoPath.length()+1) * sizeof(char));
       strcpy(selectionImagePaths[gameId], gameLogoPath.c_str());
-      selectionNames[gameId] = (char*)malloc((gameConfig.name.length()+1) * sizeof(char));
-      strcpy(selectionNames[gameId], gameConfig.name.c_str());
+      selectionNames[gameId] = (char*)malloc((gameName.length()+1) * sizeof(char));
+      strcpy(selectionNames[gameId], gameName.c_str());
     }
   }
 
@@ -1068,12 +1095,10 @@ int16_t displayGameSelection(DISPLAY_T* display, uint16_t nr, uint32_t requiredT
     }
     if (joystickClickUnlocked && joystickSelected) {
       tft.fillScreen(TFT_BLACK);
-      freeSelectionMetadata();
       return joystickSelection;
     }
     int16_t selection = checkSelectionPageSelection(startNr, _min(nr - startNr, 8), startNr>0, (nr-startNr)>8, false, false, false);
     if (selection != -1 && selection<nr) {
-      freeSelectionMetadata();
       return selection;
     }
     display->fillSprite(TFT_BLACK);
@@ -1381,10 +1406,11 @@ int16_t displayProfileSelection(DISPLAY_T* display, uint16_t nr, String* errorMe
 
   uint8_t systemupdateAvailableStatus = getSystemUpdateAvailableStatus();
 
-  if (selectionMode == SELECTION_MODE_NO_SELECTION) {
+  if (selectionMode != SELECTION_MODE_PROFILE || selectionNames == nullptr || selectionNumberOfSlots != nr) {
     selectionMode = SELECTION_MODE_PROFILE;
-    selectionImagePaths = (char**)malloc(nr * sizeof(char*));
-    selectionNames = (char**)malloc(nr * sizeof(char*));
+    freeSelectionMetadata();
+    selectionImagePaths = (char**)calloc(nr, sizeof(char*));
+    selectionNames = (char**)calloc(nr, sizeof(char*));
     selectionNumberOfSlots = nr;
     for (int32_t profileId = 0; profileId < nr; profileId++) {
       ProfileData profileData;
