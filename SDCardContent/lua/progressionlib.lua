@@ -143,6 +143,7 @@ function ProgInit(catalog)
   ProgNavMoved = false
   ProgJoyWas = false
   ProgLock = false
+  ProgArmed = false
 end
 
 function ProgSave()
@@ -276,7 +277,7 @@ function ProgRegister(id, x, y, w, h, act)
   table.insert(ProgItems, { id = id, x = x, y = y, w = w, h = h, act = act })
   local touched = IsTouchInZone(x, y, w, h)
   if touched then
-    if not ProgTouch[id] and not ProgLock then
+    if ProgArmed and not ProgTouch[id] and not ProgLock then
       ProgTouch[id] = true
       act()
     end
@@ -509,7 +510,9 @@ function ProgDraw()
   ProgItems = {}
   FillRect(0, 0, 320, 240, C_BG)
   ProgTick()
-  if not IsTouchInZone(0, 0, 320, 240) then ProgLock = false end
+  local anyTouch = IsTouchInZone(0, 0, 320, 240)
+  if not anyTouch then ProgLock = false end
+  if not anyTouch and not GetJoystickButton() then ProgArmed = true end
 
   local tabs = ProgCatalog.tabs or {}
   if not ProgConfirm then
@@ -630,7 +633,7 @@ function ProgDraw()
     if it then
       DrawRect(it.x - 2, it.y - 2, it.w + 4, it.h + 4, C_TEXT)
       local joyBtn = GetJoystickButton()
-      if joyBtn and not ProgJoyWas then
+      if joyBtn and not ProgJoyWas and ProgArmed then
         it.act()
       end
       ProgJoyWas = joyBtn
