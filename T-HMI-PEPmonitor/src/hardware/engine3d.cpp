@@ -201,7 +201,8 @@ static Plane3D planes3D[PLANE3D_LIMIT];
 
 // Wedges per LOD ring; a power of two so the wedge index wraps with a mask.
 #define PLANE3D_WEDGES 16
-#define PLANE3D_MAX_RINGS 8
+// Ring budget is int8_t on Plane3D; 32 keeps headroom for dense-ground games.
+#define PLANE3D_MAX_RINGS 32
 
 // Scratch/vtx allocations round up to whole 64-byte cache lines so every
 // split msync leg on them is line-exact.
