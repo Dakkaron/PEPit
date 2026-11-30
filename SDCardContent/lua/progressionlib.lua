@@ -122,6 +122,14 @@ function ProgInit(catalog)
     ProgState.bits[g.id] = PrefsGetInt(ProgKey("unl_" .. g.id), g.defaultUnlocked or 1)
     ProgState.sel[g.id] = PrefsGetInt(ProgKey("sel_" .. g.id), 1)
   end
+  ProgSprUp = nil
+  ProgSprDown = nil
+  if ProgCatalog.scrollSprites then
+    local up = LoadSprite(ProgCatalog.scrollSprites.up, 0, 0xF81F)
+    if up >= 0 then ProgSprUp = up end
+    local down = LoadSprite(ProgCatalog.scrollSprites.down, 0, 0xF81F)
+    if down >= 0 then ProgSprDown = down end
+  end
   ProgTab = 0
   ProgSel = 0
   ProgOff = 0
@@ -302,14 +310,18 @@ function ProgDrawConfirm()
     name = t.name
     action = "Stufe " .. lvl .. " -> " .. (lvl + 1)
     cost = ProgPrice(t)
-    if t.effect then desc = t.effect(lvl + 1) end
+    if t.desc then
+      desc = t.desc(lvl + 1)
+    elseif t.effect then
+      desc = t.effect(lvl + 1)
+    end
   else
     local g = ProgConfirmGroup
     local item = g.items[ProgConfirmIdx]
     name = item.name
     action = "freischalten"
     cost = item.cost
-    desc = item.info
+    desc = item.desc or item.info
   end
   SetTextColor(C_TEXT)
   SetTextSize(2)
@@ -449,18 +461,26 @@ end
 function ProgDrawScroll(count)
   if count > VISIBLE then
     if ProgOff > 0 then
-      FillRect(SC_X, SC_UP_Y, SC_W, SC_W, C_DIM)
-      DrawLine(SC_X + 16, SC_UP_Y + 6, SC_X + 8, SC_UP_Y + 18, C_TEXT)
-      DrawLine(SC_X + 16, SC_UP_Y + 6, SC_X + 24, SC_UP_Y + 18, C_TEXT)
+      if ProgSprUp then
+        DrawSprite(ProgSprUp, SC_X, SC_UP_Y)
+      else
+        FillRect(SC_X, SC_UP_Y, SC_W, SC_W, C_DIM)
+        DrawLine(SC_X + 16, SC_UP_Y + 6, SC_X + 8, SC_UP_Y + 18, C_TEXT)
+        DrawLine(SC_X + 16, SC_UP_Y + 6, SC_X + 24, SC_UP_Y + 18, C_TEXT)
+      end
       ProgRegister("up", SC_X, SC_UP_Y, SC_W, SC_W, function()
         ProgOff = ProgOff - 1
         if ProgOff < 0 then ProgOff = 0 end
       end)
     end
     if ProgOff < count - VISIBLE then
-      FillRect(SC_X, SC_DOWN_Y, SC_W, SC_W, C_DIM)
-      DrawLine(SC_X + 8, SC_DOWN_Y + 14, SC_X + 16, SC_DOWN_Y + 26, C_TEXT)
-      DrawLine(SC_X + 24, SC_DOWN_Y + 14, SC_X + 16, SC_DOWN_Y + 26, C_TEXT)
+      if ProgSprDown then
+        DrawSprite(ProgSprDown, SC_X, SC_DOWN_Y)
+      else
+        FillRect(SC_X, SC_DOWN_Y, SC_W, SC_W, C_DIM)
+        DrawLine(SC_X + 8, SC_DOWN_Y + 14, SC_X + 16, SC_DOWN_Y + 26, C_TEXT)
+        DrawLine(SC_X + 24, SC_DOWN_Y + 14, SC_X + 16, SC_DOWN_Y + 26, C_TEXT)
+      end
       ProgRegister("down", SC_X, SC_DOWN_Y, SC_W, SC_W, function()
         ProgOff = ProgOff + 1
         if ProgOff > count - VISIBLE then ProgOff = count - VISIBLE end
