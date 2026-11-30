@@ -1933,9 +1933,13 @@ static uint32_t gapFill3D(uint16_t* buf, const uint32_t* mask) {
   return filled;
 }
 
+void quiesceWorld3DBlit3D();
+
 static bool ensureMask3D(int32_t w, int32_t h) {
   int16_t words = (int16_t)((w + 31) >> 5);
   if (w3dMaskValid3D && w3dMaskWords3D == words && w3dMaskRows3D == h) return true;
+  // Reallocating frees the masks a still-running gap fill is reading.
+  quiesceWorld3DBlit3D();
   for (int i = 0; i < 2; i++) {
     heap_caps_free(w3dMask3D[i]);
     w3dMask3D[i] = nullptr;
@@ -2145,6 +2149,10 @@ void blitWorld3DFrame3D(DISPLAY_T* display) {
     }
     w3dPushNew3D = (uint16_t*)display->frameBuffer(drawn);
     display->frameBuffer(drawn == 2 ? 1 : 2); // next frame draws into the other buffer
+    // Only a mask-armed frame hands over a gap fill: a gap hand-off left over
+    // from an earlier frame names a buffer that display may have freed since.
+    w3dGapBuf3D = nullptr;
+    w3dGapMask3D = nullptr;
     if (w3dMaskActive3D && display == w3dMaskDisplay3D
         && display->width() == w3dMaskWidth3D && display->height() == w3dMaskRows3D
         && w3dMaskFrameId3D == drawn) {
