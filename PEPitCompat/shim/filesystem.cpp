@@ -585,6 +585,11 @@ size_t File::println(uint32_t num) {
     return n;
 }
 
+bool File::setBufferSize(size_t size) {
+    if (isDir_ || !fp_) return false;
+    return setvbuf(fp_, nullptr, _IOFBF, size) == 0;
+}
+
 bool File::available() {
     if (isDir_) return dir_ != nullptr;  // Directory is "available" while open
     if (!fp_) return false;

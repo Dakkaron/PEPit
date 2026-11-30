@@ -57,6 +57,9 @@ public:
     size_t println(int num);                           // Print integer + newline
     size_t println(uint32_t num);                      // Print unsigned int + newline
     
+    // Buffering
+    bool setBufferSize(size_t size);                   // Size of the stdio buffer backing read/write
+
     // File position and status
     bool available();                                  // More data available to read?
     void seek(uint32_t pos);                           // Seek to absolute position

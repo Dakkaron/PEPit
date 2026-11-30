@@ -211,6 +211,11 @@ void downloadFile(String url, String filename, String* errorMessage, THandlerFun
   const size_t FILE_SIZE = httpClient.getSize();
   uint8_t* fileBuffer = (uint8_t*)heap_caps_malloc(FILE_DOWNLOAD_CHUNK_SIZE+1, MALLOC_CAP_SPIRAM);
   File file = SD_MMC.open(filename, FILE_WRITE, true);
+  // File writes go through a stdio buffer whose size FatFS reports as its block size
+  // (CONFIG_FATFS_VFS_FSTAT_BLKSIZE = 0 -> newlib BLKSIZ = 128 B). Left at the default every
+  // 10 KB chunk here hits the card as ~80 128-byte window writes; 4 KB makes the card see the
+  // chunks as they were built.
+  file.setBufferSize(4096);
   Serial.println("Starting download");
   while (downloadedDataSize < FILE_SIZE) {
     size_t availableDataSize = stream->available();
