@@ -546,7 +546,7 @@ end
 
 groundEnt = -1
 if CreatePlane then
-  groundEnt = CreatePlane(texGround, -1, 1, 80)
+  groundEnt = CreatePlane(texGround, -1, 1, 144)
 end
 if groundEnt >= 0 then
   entityCount = entityCount + 1
