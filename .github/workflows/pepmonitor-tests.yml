@@ -53,9 +53,15 @@ jobs:
             done
           ) > /tmp/pepit_watchdog.log 2>&1 &
           WD=$!
-          ctest --test-dir build --output-on-failure
+          ctest --test-dir build --output-on-failure \
+            --output-junit build/test-report.xml | tee /tmp/pepit_ctest.log
           RC=$?
           kill $WD 2>/dev/null
+          # ctest hides child output on success: echo the Catch2 totals so
+          # every run states how many tests and assertions actually ran.
+          echo "=== test totals ==="
+          grep -E "tests passed|All tests passed|assertions" \
+            build/Testing/Temporary/LastTest.log /tmp/pepit_ctest.log 2>/dev/null | tail -5
           if [ -s /tmp/pepit_watchdog.log ]; then
             echo "=== watchdog captured (suite stalled) ==="
             cat /tmp/pepit_watchdog.log
