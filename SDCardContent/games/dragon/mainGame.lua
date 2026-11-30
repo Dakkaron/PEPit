@@ -207,6 +207,7 @@ end
 
 updateCells()
 pruneCells()
+updateRubble()
 snapGrid()
 updateTorches()
 updateChest()

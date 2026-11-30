@@ -1,7 +1,7 @@
 DEBUG = false
 
 GROUND_SNAP = 64
-MESH_TOTAL = 11
+MESH_TOTAL = 13
 CAM_H = 115
 CAM_BACK = 150
 CAM_PITCH = -34
@@ -135,6 +135,13 @@ HIT_CHEST1 = 30
 CHEST_TOP = 20
 CHEST_YAW = 180
 CHEST_SY = 0.75
+RUBBLE_CELL = 44
+RUBBLE_P = 0.60
+RUBBLE_POOL = 10
+RUBBLE_SCAN = 4
+RUBBLE_PRUNE = 350
+RUBBLE_ENTER = 8
+RUBBLE_KEEP = 100
 GOLD_Y = 0
 REWARD_TORCH = 2
 REWARD_CHEST = 15
@@ -395,6 +402,8 @@ torchMesh = loadModel("torch", 1)
 chestClosedMesh = loadModel("chest_closed", 1)
 chestOpenMesh = loadModel("chest_open", 1)
 goldMesh = loadModel("gold_pile", 3)
+rubbleAMesh = loadModel("rubble_a", 3)
+rubbleBMesh = loadModel("rubble_b", 3)
 
 texSkin = loadTex("gfx/skin.bmp")
 texWood = loadTex("gfx/wood.bmp")
@@ -611,6 +620,24 @@ for s = 1, TORCH_POOL do
     SetLightDirection(torchLight[s], 0, -1, 0)
     HideEntity(torchLight[s], 1)
   end
+end
+rubbleEnt = {}
+rubbleShown = {}
+rubbleVariant = {}
+for s = 1, RUBBLE_POOL do
+  local v = 1
+  if s * 2 > RUBBLE_POOL then
+    v = 2
+  end
+  rubbleVariant[s] = v
+  local m = rubbleAMesh
+  if v == 2 then
+    m = rubbleBMesh
+  end
+  rubbleEnt[s] = newEnt(m)
+  HideEntity(rubbleEnt[s], 1)
+  EntityColor(rubbleEnt[s], 138 + (s * 13) % 34, 136 + (s * 7) % 30, 128 + (s * 17) % 26)
+  rubbleShown[s] = 0
 end
 chestClosedEnt = newEnt(chestClosedMesh)
 chestOpenEnt = newEnt(chestOpenMesh)
@@ -886,6 +913,99 @@ function updateChest()
         HideEntity(chestClosedEnt, 0)
         HideEntity(chestOpenEnt, 1)
         HideEntity(goldEnt, 1)
+      end
+    end
+  end
+end
+
+rubbleRecs = {}
+rubbleCount = 0
+rubbleCand = {}
+
+function makeRubble(cx, cz)
+  local rec = {cx = cx, cz = cz, x = 0, z = 0, kind = 0, yaw = 0, sc = 1, shown = 0, slot = 0}
+  if rand01(cx, cz, 5) < RUBBLE_P then
+    rec.x = (cx + 0.15 + 0.7 * rand01(cx, cz, 6)) * RUBBLE_CELL
+    rec.z = (cz + 0.15 + 0.7 * rand01(cx, cz, 7)) * RUBBLE_CELL
+    if rand01(cx, cz, 8) < 0.5 then
+      rec.kind = 1
+    else
+      rec.kind = 2
+    end
+    rec.yaw = rand01(cx, cz, 9) * 360 - 180
+    rec.sc = 0.8 + 0.5 * rand01(cx, cz, 10)
+    local near = recs[cellKey(math.floor(rec.x / CELL), math.floor(rec.z / CELL))]
+    if near and near.kind > 0 then
+      local dx = near.x - rec.x
+      local dz = near.z - rec.z
+      if dx * dx + dz * dz < 961 then
+        rec.kind = 0
+      end
+    end
+  end
+  rubbleRecs[cellKey(cx, cz)] = rec
+  rubbleCount = rubbleCount + 1
+  return rec
+end
+
+function updateRubble()
+  local c0x = math.floor(px / RUBBLE_CELL)
+  local c0z = math.floor(pz / RUBBLE_CELL)
+  for cz = c0z - RUBBLE_SCAN, c0z + RUBBLE_SCAN do
+    for cx = c0x - RUBBLE_SCAN, c0x + RUBBLE_SCAN do
+      local k = cellKey(cx, cz)
+      if not rubbleRecs[k] then
+        makeRubble(cx, cz)
+      end
+    end
+  end
+  local pr2 = RUBBLE_PRUNE * RUBBLE_PRUNE
+  for key, rec in pairs(rubbleRecs) do
+    local dx = (rec.cx + 0.5) * RUBBLE_CELL - px
+    local dz = (rec.cz + 0.5) * RUBBLE_CELL - pz
+    if dx * dx + dz * dz > pr2 then
+      rubbleRecs[key] = nil
+    end
+  end
+  local n = 0
+  for _, rec in pairs(rubbleRecs) do
+    if rec.kind > 0 and rec.shown == 0 and inFrustum(rec.x, 3, rec.z, -RUBBLE_ENTER) then
+      local dz = rec.z - pz
+      rec.d2 = (rec.x - px) * (rec.x - px) + dz * dz
+      n = n + 1
+      rubbleCand[n] = rec
+    end
+  end
+  if n > 1 then
+    table.sort(rubbleCand, byD2, 1, n)
+  end
+  for i = 1, RUBBLE_POOL do
+    local rec = rubbleShown[i]
+    if rec ~= 0 and not inFrustum(rec.x, 3, rec.z, RUBBLE_KEEP) then
+      rec.shown = 0
+      rec.slot = 0
+      rubbleShown[i] = 0
+      HideEntity(rubbleEnt[i], 1)
+    end
+  end
+  for i = 1, n do
+    local rec = rubbleCand[i]
+    if rec.shown == 0 then
+      local slot = 0
+      for s = 1, RUBBLE_POOL do
+        if rubbleShown[s] == 0 and rubbleVariant[s] == rec.kind then
+          slot = s
+          break
+        end
+      end
+      if slot > 0 then
+        rubbleShown[slot] = rec
+        rec.slot = slot
+        rec.shown = 1
+        PositionEntity(rubbleEnt[slot], rec.x, 0, rec.z)
+        RotateEntity(rubbleEnt[slot], 0, rec.yaw, 0)
+        ScaleEntity(rubbleEnt[slot], rec.sc, rec.sc, rec.sc)
+        HideEntity(rubbleEnt[slot], 0)
       end
     end
   end
