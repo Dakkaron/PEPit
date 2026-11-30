@@ -15,7 +15,7 @@
 
 #include "Arduino.h"  // String class (shim)
 #include "SD_MMC.h"   // SD_MMC shim
-#include "sdHandler.h" // invalidateGameCache
+#include "sdHandler.h" // invalidateFileCaches
 
 namespace pepit_test {
 
@@ -37,7 +37,7 @@ inline std::filesystem::path makeSdRoot(const std::string& name) {
     // games/files would silently change counts and readdir order.
     SD_MMC.setFactorySeeding(false);
     SD_MMC.begin(nullptr, false);
-    invalidateGameCache();
+    invalidateFileCaches();
     return dir;
 }
 

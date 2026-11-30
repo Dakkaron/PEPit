@@ -80,7 +80,8 @@ static uint32_t read32(fs::File &f) {
 
 static void parseBitmapLine(File* bmpFS, uint8_t* lineBuffer, uint16_t bytesPerPixel, uint16_t w, bool hasAlpha, uint16_t padding, uint16_t maskingColor, bool enableDitherTransparency, bool oddRow) {
   uint8_t r, g, b, a;
-  memset(lineBuffer, 0, w * bytesPerPixel);
+  // No zeroing here: the conversion loop below writes a value for every one of the
+  // w pixels, and the trailing bmp row padding is never read back.
   bmpFS->read(lineBuffer, w * bytesPerPixel);
   uint8_t*  bptr = lineBuffer;
   uint16_t* tptr = (uint16_t*)lineBuffer;

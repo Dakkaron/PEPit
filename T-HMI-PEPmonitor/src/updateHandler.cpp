@@ -225,6 +225,8 @@ void checkForAndRunUpdateFromSD(String* errorMessage, bool writeProfilesAndSyste
   } else {
     unpackTARAppUpdate(errorMessage, writeProfilesAndSystemconfig);
   }
+  // The unpack overwrites profiles.ini and the game directories in place.
+  invalidateFileCaches();
   if (errorMessage->length() > 0) {
     return;
   }

@@ -2,6 +2,7 @@
 #include "serialHandler.h"
 #include "prefsHandler.h"
 #include "powerHandler.h"
+#include "sdHandler.h"
 
 static uint8_t* blockBuffer = nullptr;
 
@@ -198,6 +199,7 @@ void handleUploadFileBlocksMode(Transport& t) {
 
   SD_MMC.rename(path + ".tmp", path);
   t.println("Renamed tmp file to final file");
+  invalidateFileCaches();
 }
 
 void handleUploadFileModeMedium(Transport& t) {
@@ -253,6 +255,7 @@ void handleUploadFileModeMedium(Transport& t) {
   file.close();
   t.println();
   t.println("Done writing file");
+  invalidateFileCaches();
 }
 
 void handleUploadFileModeSlow(Transport& t) {
@@ -292,6 +295,7 @@ void handleUploadFileModeSlow(Transport& t) {
   file.close();
   t.println();
   t.println("Done writing file");
+  invalidateFileCaches();
 }
 
 void handlePrintVersion(Transport& t) {
@@ -325,6 +329,7 @@ void handleRmdir(Transport& t) {
   if (!SD_MMC.rmdir(path)) {
     t.println("Error: could not delete directory!");
   }
+  invalidateFileCaches();
 }
 
 void handleRm(Transport& t) {
@@ -333,6 +338,7 @@ void handleRm(Transport& t) {
   if (!SD_MMC.remove(path)) {
     t.println("Error: could not delete file!");
   }
+  invalidateFileCaches();
 }
 
 void handleCommands(Transport& t, CommandReader& commandReader) {

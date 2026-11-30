@@ -69,6 +69,8 @@ public:
     // Directory operations
     bool isDirectory();                                // Check if this is a directory
     File openNextFile();                               // Get next entry in directory
+    String getNextFileName();                          // Next entry path without opening the entry
+    String getNextFileName(bool* isDir);               // ... reporting whether it is a directory
     
     // Close file/directory
     void close();

@@ -709,6 +709,38 @@ File File::openNextFile() {
     return openNextFile();  // Entry couldn't be opened, try next
 }
 
+// getNextFileName only walks readdir, so it costs no per-entry stat/open like
+// openNextFile does. That matches the ESP32 VFS behaviour the firmware relies on.
+String File::getNextFileName() {
+    return getNextFileName(nullptr);
+}
+
+String File::getNextFileName(bool* isDir) {
+    if (!dir_) return String("");
+
+    struct dirent* entry = readdir(dir_);
+    while (entry && (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)) {
+        entry = readdir(dir_);
+    }
+    if (!entry) return String("");
+
+    bool entryIsDir;
+    if (entry->d_type != DT_UNKNOWN) {
+        entryIsDir = entry->d_type == DT_DIR;
+    } else {
+        struct stat st;
+        std::string probe = (!resolvedPath_.empty() ? resolvedPath_ : virtualPath_) + "/" + entry->d_name;
+        entryIsDir = stat(probe.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+    }
+    if (isDir) *isDir = entryIsDir;
+
+    // The ESP32 implementation only inserts a separator when the directory path
+    // does not already end in one, so entry paths must compare the same way.
+    std::string separator = virtualPath_.empty() ? std::string("/") : (virtualPath_.back() == '/' ? std::string("") : std::string("/"));
+    std::string virtualPath = virtualPath_ + separator + entry->d_name;
+    return String(virtualPath.c_str());
+}
+
 void File::close() {
     if (fp_) { fclose(fp_); fp_ = nullptr; }
     if (dir_) { closedir(dir_); dir_ = nullptr; }

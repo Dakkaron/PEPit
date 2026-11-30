@@ -278,6 +278,33 @@ TEST_CASE("getIniSection: nonexistent file sets an open error", "[ini]") {
     REQUIRE(err.indexOf("Failed to open INI file") != -1);
 }
 
+TEST_CASE("getIniSection: profiles.ini is served from the RAM cache until it is invalidated", "[ini]") {
+    auto root = makeSdRoot("getini-profilecache");
+    writeSdFile(root, "profiles.ini", "[profile_0]\nname=First\n");
+
+    char buffer[1024];
+    String err;
+
+    memset(buffer, 0, sizeof(buffer));
+    getIniSection(PROFILE_DATA_INI_PATH, "[profile_0]", buffer, sizeof(buffer), &err);
+    REQUIRE(err.isEmpty());
+    REQUIRE(std::string(buffer) == "name=First\n");
+
+    // Simulates the Konfigurator rewriting the file underneath the cache: the
+    // stale image keeps being served until a handler invalidates it.
+    writeSdFile(root, "profiles.ini", "[profile_0]\nname=Second\n");
+    memset(buffer, 0, sizeof(buffer));
+    getIniSection(PROFILE_DATA_INI_PATH, "[profile_0]", buffer, sizeof(buffer), &err);
+    REQUIRE(err.isEmpty());
+    REQUIRE(std::string(buffer) == "name=First\n");
+
+    invalidateFileCaches();
+    memset(buffer, 0, sizeof(buffer));
+    getIniSection(PROFILE_DATA_INI_PATH, "[profile_0]", buffer, sizeof(buffer), &err);
+    REQUIRE(err.isEmpty());
+    REQUIRE(std::string(buffer) == "name=Second\n");
+}
+
 // NOTE — known sharp edges deliberately NOT exercised here (undefined
 // behavior on the device, so a test would crash the suite instead of
 // pinning behavior):

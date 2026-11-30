@@ -61,6 +61,17 @@ const char* SCRIPT_INI_INCOMPLETE =
     "pepLongScriptPath=scripts/long.lua\n"
     "isHidden=false\n";
 
+const char* SCRIPT_INI_MISSING_FILES =
+    "[game]\n"
+    "name=Missing Script Game\n"
+    "template=lua\n"
+    "prefsNamespace=scriptmissing\n"
+    "pepShortScriptPath=scripts/short.lua\n"
+    "pepLongScriptPath=scripts/Long.lua\n"
+    "pepEqualScriptPath=scripts/equal.lua\n"
+    "trampolineScriptPath=scripts/trampoline.lua\n"
+    "isHidden=false\n";
+
 auto buildGameTree() {
     auto root = makeSdRoot("gametree");
     // SD_MMC.begin() seeds factory data, which includes the factory monster
@@ -106,6 +117,35 @@ TEST_CASE("gameSupportsTaskTypesAndIsNotHidden: script game gains a type per exi
     REQUIRE(gameSupportsTaskTypesAndIsNotHidden("/games/partialGame/",
             REQUIRED_TASK_TYPE_SHORTBLOWS | REQUIRED_TASK_TYPE_LONGBLOWS, &err) == true);
     REQUIRE(gameSupportsTaskTypesAndIsNotHidden("/games/partialGame/", ALL4, &err) == false);
+}
+
+TEST_CASE("gameSupportsTaskTypesAndIsNotHidden: a declared script path only counts if the file is on the card", "[game]") {
+    auto root = makeSdRoot("gametree-missing");
+    std::filesystem::remove_all(root / "games" / "monster");
+    writeSdFile(root, "games/missingGame/gameconfig.ini", SCRIPT_INI_MISSING_FILES);
+    writeSdFile(root, "games/missingGame/scripts/short.lua", "-- short\n");
+    writeSdFile(root, "games/missingGame/scripts/long.lua", "-- long, stored in lower case\n");
+
+    String err;
+    REQUIRE(gameSupportsTaskTypesAndIsNotHidden("/games/missingGame/",
+            REQUIRED_TASK_TYPE_SHORTBLOWS | REQUIRED_TASK_TYPE_LONGBLOWS, &err) == true);
+    // equal.lua and trampoline.lua are declared but absent: no type without the script.
+    REQUIRE(gameSupportsTaskTypesAndIsNotHidden("/games/missingGame/", ALL4, &err) == false);
+    REQUIRE(gameSupportsTaskTypesAndIsNotHidden("/games/missingGame/",
+            REQUIRED_TASK_TYPE_SHORTBLOWS | REQUIRED_TASK_TYPE_EQUALBLOWS, &err) == false);
+    REQUIRE(gameSupportsTaskTypesAndIsNotHidden("/games/missingGame/",
+            REQUIRED_TASK_TYPE_SHORTBLOWS | REQUIRED_TASK_TYPE_TRAMPOLINE, &err) == false);
+}
+
+TEST_CASE("gameSupportsTaskTypesAndIsNotHidden: a game without the script directory supports nothing", "[game]") {
+    auto root = makeSdRoot("gametree-nodir");
+    std::filesystem::remove_all(root / "games" / "monster");
+    writeSdFile(root, "games/noDirGame/gameconfig.ini", SCRIPT_INI);
+
+    String err;
+    REQUIRE(getNumberOfGames(&err, REQUIRED_TASK_TYPE_SHORTBLOWS) == 0);
+    REQUIRE(gameSupportsTaskTypesAndIsNotHidden("/games/noDirGame/",
+            REQUIRED_TASK_TYPE_SHORTBLOWS, &err) == false);
 }
 
 TEST_CASE("gameSupportsTaskTypesAndIsNotHidden: a hidden game never qualifies, even if it supports everything", "[game]") {

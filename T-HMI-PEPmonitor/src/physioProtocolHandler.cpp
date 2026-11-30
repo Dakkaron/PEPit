@@ -52,7 +52,7 @@ void runGameSelection(uint32_t requiredTaskTypes, bool showGameDescription) {
       }
     }
     freeGameSelectionResources();
-    invalidateGameCache();
+    releaseSelectionCaches();
   }
   checkFailWithMessage(errorMessage);
   Serial.print("Game path: ");
@@ -128,6 +128,7 @@ uint32_t runProfileSelection() {
     }
     checkFailWithMessage(errorMessage);
     readProfileData(selectedProfileId, &profileData, &errorMessage);
+    releaseProfileIniCache();
     for (uint32_t i=0;i<profileData.tasks;i++) {
       if (profileData.taskType[i] == PROFILE_TASK_TYPE_SHORTBLOWS) {
         requiredTaskTypes |= REQUIRED_TASK_TYPE_SHORTBLOWS;
