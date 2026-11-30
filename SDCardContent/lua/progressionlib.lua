@@ -7,30 +7,89 @@ local C_DIM = 0x2222
 local C_TAB = 0x5FC0
 local C_ACTIVE = 0xFFE0
 local C_OWNED = 0x7BEF
+local C_PANEL = 0x94B2
+local C_GOLD = 0xF64B
 
-local HEAD_X = 110
+local TAB_X = 124
+local TAB_Y = 2
+local TAB_H = 28
+local TAB_GAP = 4
+local TAB_R = 316
 local ROW_X = 10
 local ROW_W = 220
-local ROW_H = 40
-local ROW_STEP = 44
-local ROW_TOP = 100
+local ROW_H = 60
+local ROW_STEP = 64
+local ROW_TOP = 35
 local VISIBLE = 3
-local TAB_Y = 70
-local TAB_H = 26
-local TAB_W = 68
-local STAT_ROWS = 14
-local STAT_STEP = 10
+local MONEY_R = 316
+local MONEY_W = 84
+local SC_X = 275
+local SC_UP_Y = 100
+local SC_DOWN_Y = 150
+local SC_W = 32
+local PANEL_X = 30
+local PANEL_Y = 30
+local PANEL_W = 260
+local PANEL_H = 160
+local PANEL_TEXT_X = 40
+local PANEL_TEXT_R = 280
+local DONE_X = 240
+local DONE_Y = 200
+local DONE_W = 80
+local DONE_H = 40
+
+local ADV1 = {
+  [32] = 3, [33] = 3, [34] = 4, [38] = 6, [39] = 3, [40] = 3, [41] = 3, [42] = 6,
+  [43] = 6, [44] = 3, [45] = 6, [46] = 3, [47] = 6, [58] = 3, [59] = 3, [60] = 5,
+  [61] = 6, [62] = 5, [63] = 6, [64] = 6, [91] = 4, [92] = 6, [93] = 4, [94] = 6,
+  [95] = 6, [96] = 4, [123] = 4, [124] = 2, [125] = 4, [126] = 5, [49] = 4,
+  [105] = 2, [108] = 2, [109] = 6, [118] = 6, [119] = 6, [120] = 6,
+}
+local ADV2 = { [132] = 6, [150] = 6, [156] = 6, [159] = 4, [164] = 5, [182] = 5, [188] = 5 }
+
+function ProgTextW(text, size)
+  local w = 0
+  local i = 1
+  local n = #text
+  while i <= n do
+    local b = text:byte(i)
+    if b == 195 then
+      w = w + (ADV2[text:byte(i + 1) or 0] or 6)
+      i = i + 2
+    elseif b == 226 then
+      w = w + 6
+      i = i + 3
+    elseif b < 32 then
+      i = i + 1
+    else
+      local a = ADV1[b]
+      if not a then
+        if b >= 48 and b <= 57 then a = 6
+        elseif b >= 65 and b <= 90 then a = 6
+        elseif b >= 97 and b <= 122 then a = 5
+        else a = 6 end
+      end
+      w = w + a
+      i = i + 1
+    end
+  end
+  return w * (size or 1)
+end
+
+function ProgCenter(text, cx, y, size)
+  DrawString(text, cx - math.floor(ProgTextW(text, size) / 2), y)
+end
 
 function ProgNum(n)
   n = math.floor(n + 0.5)
-  if n < 1000 then return tostring(n) end
-  local scales = { { 1000000000000000, "Bill." }, { 1000000000000, "Bio." }, { 100000000000000, "Mrd." }, { 1000000000000, "Mio." }, { 1000000, "Tsd." } }
+  if n < 10000 then return tostring(n) end
+  local scales = { { 1000000000000, "Bill." }, { 1000000000, "Mrd." }, { 1000000, "Mio." }, { 1000, "Tsd." } }
   for i = 1, #scales do
     local d = scales[i][1]
     if n >= d then
       local v = n / d
       local s
-      if v < 10 then
+      if v < 100 then
         s = string.format("%.1f", v)
       else
         s = string.format("%.0f", v)
@@ -49,7 +108,11 @@ function ProgInit(catalog)
   ProgCatalog = catalog
   if not ProgCatalog.prefix then ProgCatalog.prefix = "prog_" end
   ProgState = { balance = 0, lvl = {}, bits = {}, sel = {} }
-  ProgState.balance = tonumber(PrefsGetString(ProgKey("balance"), "0")) or 0
+  if ProgCatalog.balancePref then
+    ProgState.balance = PrefsGetInt(ProgCatalog.balancePref, 0)
+  else
+    ProgState.balance = tonumber(PrefsGetString(ProgKey("balance"), "0")) or 0
+  end
   for i = 1, #ProgCatalog.tracks do
     local t = ProgCatalog.tracks[i]
     ProgState.lvl[t.id] = PrefsGetInt(ProgKey("lvl_" .. t.id), 0)
@@ -75,7 +138,11 @@ function ProgInit(catalog)
 end
 
 function ProgSave()
-  PrefsSetString(ProgKey("balance"), string.format("%d", math.floor(ProgState.balance)))
+  if ProgCatalog.balancePref then
+    PrefsSetInt(ProgCatalog.balancePref, math.floor(ProgState.balance))
+  else
+    PrefsSetString(ProgKey("balance"), string.format("%d", math.floor(ProgState.balance)))
+  end
   for i = 1, #ProgCatalog.tracks do
     local t = ProgCatalog.tracks[i]
     PrefsSetInt(ProgKey("lvl_" .. t.id), ProgState.lvl[t.id])
@@ -210,15 +277,12 @@ function ProgRegister(id, x, y, w, h, act)
   end
 end
 
-function ProgConfirmText(name, cost, verb)
-  return "Willst du " .. name .. "\n" .. verb .. "\n\n" .. ProgNum(cost) .. " " .. ProgCatalog.currency .. " kosten?\n \nKontostand: " .. ProgNum(ProgBalance())
-end
-
 function ProgOpenConfirm(kind, obj, idx)
   ProgConfirm = true
   ProgLock = true
   ProgConfirmKind = kind
   ProgConfirmIdx = idx
+  ProgSel = 1
   if kind == 1 then
     ProgConfirmTrack = obj
   else
@@ -227,28 +291,47 @@ function ProgOpenConfirm(kind, obj, idx)
 end
 
 function ProgDrawConfirm()
-  FillRect(HEAD_X, 40, 320 - HEAD_X - 2, 152, C_TAB)
+  FillRect(PANEL_X, PANEL_Y, PANEL_W, PANEL_H, C_PANEL)
+  local name
+  local action
+  local desc
+  local cost
+  if ProgConfirmKind == 1 then
+    local t = ProgConfirmTrack
+    local lvl = ProgLevel(t.id)
+    name = t.name
+    action = "Stufe " .. lvl .. " -> " .. (lvl + 1)
+    cost = ProgPrice(t)
+    if t.effect then desc = t.effect(lvl + 1) end
+  else
+    local g = ProgConfirmGroup
+    local item = g.items[ProgConfirmIdx]
+    name = item.name
+    action = "freischalten"
+    cost = item.cost
+    desc = item.info
+  end
   SetTextColor(C_TEXT)
   SetTextSize(2)
   SetTextDatum(0)
-  local name
-  local cost
-  local verb
-  if ProgConfirmKind == 1 then
-    name = ProgConfirmTrack.name
-    cost = ProgPrice(ProgConfirmTrack)
-    verb = "auf Stufe " .. (ProgLevel(ProgConfirmTrack.id) + 1) .. " zu kaufen"
-  else
-    name = ProgConfirmGroup.name .. " " .. ProgConfirmGroup.items[ProgConfirmIdx].name
-    cost = ProgConfirmGroup.items[ProgConfirmIdx].cost
-    verb = "freizuschalten"
-  end
-  DrawString(ProgConfirmText(name, cost, verb), HEAD_X + 6, 46)
-  FillRect(HEAD_X + 6, 152, 90, 38, C_FIELD)
-  DrawString("Ja", HEAD_X + 40, 164)
-  FillRect(216, 152, 90, 38, C_FIELD)
-  DrawString("Nein", 250, 164)
-  ProgRegister("yes", HEAD_X + 6, 152, 90, 38, function()
+  DrawString(name, PANEL_TEXT_X, 36)
+  DrawString(action, PANEL_TEXT_X, 54)
+  SetTextSize(1)
+  if desc then DrawString(desc, PANEL_TEXT_X, 76) end
+  SetTextSize(2)
+  DrawString("Kosten:", PANEL_TEXT_X, 96)
+  SetTextDatum(2)
+  DrawString(ProgNum(cost), PANEL_TEXT_R, 96)
+  SetTextDatum(0)
+  DrawString("Danach:", PANEL_TEXT_X, 114)
+  SetTextDatum(2)
+  DrawString(ProgNum(ProgBalance() - cost), PANEL_TEXT_R, 114)
+  SetTextDatum(0)
+  FillRect(40, 145, 100, 40, C_FIELD)
+  ProgCenter("Ja", 90, 157, 2)
+  FillRect(180, 145, 100, 40, C_FIELD)
+  ProgCenter("Nein", 230, 157, 2)
+  ProgRegister("yes", 40, 145, 100, 40, function()
     if ProgConfirmKind == 1 then
       ProgBuyTrack(ProgConfirmTrack)
     else
@@ -257,7 +340,7 @@ function ProgDrawConfirm()
     ProgConfirm = false
     ProgLock = true
   end)
-  ProgRegister("no", 216, 152, 90, 38, function()
+  ProgRegister("no", 180, 145, 100, 40, function()
     ProgConfirm = false
     ProgLock = true
   end)
@@ -269,16 +352,14 @@ function ProgDrawTrackRow(track, idx, x, y)
   local locked = not ProgReq(track, lvl)
   local price = ProgPrice(track)
   local canbuy = (not maxed) and (not locked) and ProgBalance() >= price
-  if locked then
+  if maxed then
+    FillRect(x, y, ROW_W, ROW_H, C_DIM)
+  elseif locked or not canbuy then
     FillRect(x, y, ROW_W, ROW_H, C_LOCK)
-  elseif maxed then
-    FillRect(x, y, ROW_W, ROW_H, C_DIM)
-  elseif canbuy then
-    FillRect(x, y, ROW_W, ROW_H, C_FIELD)
   else
-    FillRect(x, y, ROW_W, ROW_H, C_DIM)
+    FillRect(x, y, ROW_W, ROW_H, C_FIELD)
   end
-  local left = x + 4
+  local left = x + 8
   if track.icon then
     track.icon(x + 4, y + 4, idx)
     left = x + 32
@@ -286,26 +367,22 @@ function ProgDrawTrackRow(track, idx, x, y)
   SetTextColor(C_TEXT)
   SetTextSize(2)
   SetTextDatum(0)
-  DrawString(track.name .. " " .. lvl .. "/" .. track.max, left, y + 3)
-  SetTextSize(1)
+  DrawString(track.name .. " " .. lvl .. "/" .. track.max, left, y + 2)
+  SetTextSize(2)
   if locked then
     SetTextColor(C_ACTIVE)
-    DrawString("Braucht " .. ProgReqText(track), left, y + 25)
-  else
-    SetTextColor(C_TEXT)
-    if track.effect then DrawString(track.effect(lvl), left, y + 25) end
+    DrawString("Braucht " .. ProgReqText(track), left, y + 24)
+  elseif track.effect then
+    DrawString(track.effect(lvl), left, y + 24)
   end
   SetTextSize(2)
   SetTextDatum(2)
   if maxed then
     SetTextColor(C_OK)
-    DrawString("max", x + ROW_W - 4, y + 3)
-  elseif locked then
-    SetTextColor(C_ACTIVE)
-    DrawString("", x + ROW_W - 4, y + 3)
+    DrawString("max", x + ROW_W - 4, y + 44)
   else
-    SetTextColor(canbuy and C_OK or C_ACTIVE)
-    DrawString(ProgNum(price), x + ROW_W - 4, y + 3)
+    if canbuy then SetTextColor(C_GOLD) end
+    DrawString(ProgNum(price), x + ROW_W - 4, y + 44)
   end
   SetTextDatum(0)
   if not maxed and not locked then
@@ -329,7 +406,7 @@ function ProgDrawGroupRow(group, idx, x, y)
   else
     FillRect(x, y, ROW_W, ROW_H, C_LOCK)
   end
-  local left = x + 4
+  local left = x + 8
   if group.icon then
     group.icon(x + 4, y + 4, item)
     left = x + 32
@@ -337,23 +414,23 @@ function ProgDrawGroupRow(group, idx, x, y)
   SetTextColor(C_TEXT)
   SetTextSize(2)
   SetTextDatum(0)
-  DrawString(item.name, left, y + 3)
-  SetTextSize(1)
+  DrawString(item.name, left, y + 2)
+  SetTextSize(2)
   if ok then
-    SetTextColor(C_TEXT)
-    if item.info then DrawString(item.info, left, y + 25) end
+    if item.info then DrawString(item.info, left, y + 24) end
   else
     SetTextColor(C_ACTIVE)
-    DrawString("Braucht " .. ProgReqText(item), left, y + 25)
+    DrawString("Braucht " .. ProgReqText(item), left, y + 24)
   end
   SetTextSize(2)
   SetTextDatum(2)
   if active then
-    DrawString("Aktiv", x + ROW_W - 4, y + 3)
+    SetTextColor(C_BG)
+    DrawString("Aktiv", x + ROW_W - 4, y + 44)
   elseif unlocked then
-    DrawString("Im Besitz", x + ROW_W - 4, y + 3)
+    DrawString("Im Besitz", x + ROW_W - 4, y + 44)
   else
-    DrawString(ProgNum(item.cost), x + ROW_W - 4, y + 3)
+    DrawString(ProgNum(item.cost), x + ROW_W - 4, y + 44)
   end
   SetTextDatum(0)
   if unlocked then
@@ -372,19 +449,19 @@ end
 function ProgDrawScroll(count)
   if count > VISIBLE then
     if ProgOff > 0 then
-      FillRect(275, 100, 32, 32, C_DIM)
-      DrawLine(291, 106, 283, 118, C_TEXT)
-      DrawLine(291, 106, 299, 118, C_TEXT)
-      ProgRegister("up", 275, 100, 32, 32, function()
+      FillRect(SC_X, SC_UP_Y, SC_W, SC_W, C_DIM)
+      DrawLine(SC_X + 16, SC_UP_Y + 6, SC_X + 8, SC_UP_Y + 18, C_TEXT)
+      DrawLine(SC_X + 16, SC_UP_Y + 6, SC_X + 24, SC_UP_Y + 18, C_TEXT)
+      ProgRegister("up", SC_X, SC_UP_Y, SC_W, SC_W, function()
         ProgOff = ProgOff - 1
         if ProgOff < 0 then ProgOff = 0 end
       end)
     end
     if ProgOff < count - VISIBLE then
-      FillRect(275, 150, 32, 32, C_DIM)
-      DrawLine(283, 158, 291, 170, C_TEXT)
-      DrawLine(299, 158, 291, 170, C_TEXT)
-      ProgRegister("down", 275, 150, 32, 32, function()
+      FillRect(SC_X, SC_DOWN_Y, SC_W, SC_W, C_DIM)
+      DrawLine(SC_X + 8, SC_DOWN_Y + 14, SC_X + 16, SC_DOWN_Y + 26, C_TEXT)
+      DrawLine(SC_X + 24, SC_DOWN_Y + 14, SC_X + 16, SC_DOWN_Y + 26, C_TEXT)
+      ProgRegister("down", SC_X, SC_DOWN_Y, SC_W, SC_W, function()
         ProgOff = ProgOff + 1
         if ProgOff > count - VISIBLE then ProgOff = count - VISIBLE end
       end)
@@ -414,33 +491,48 @@ function ProgDraw()
   ProgTick()
   if not IsTouchInZone(0, 0, 320, 240) then ProgLock = false end
 
-  SetTextColor(C_TEXT)
-  SetTextSize(3)
-  SetTextDatum(0)
-  DrawString(ProgCatalog.title or "Menü", HEAD_X, 4)
-  SetTextColor(C_OK)
-  SetTextSize(2)
-  DrawString(ProgCatalog.currency, HEAD_X, 32)
-  DrawString(ProgNum(ProgBalance()), HEAD_X, 50)
-  SetTextColor(C_TEXT)
-
-  local tab = ProgCatalog.tabs[ProgTab + 1]
-
+  local tabs = ProgCatalog.tabs or {}
   if not ProgConfirm then
-    for i = 1, #ProgCatalog.tabs do
-      local x = HEAD_X + (i - 1) * TAB_W
-      FillRect(x, TAB_Y, TAB_W - 4, TAB_H, ProgTab == (i - 1) and C_TAB or C_FIELD)
+    if #tabs == 0 then
       SetTextColor(C_TEXT)
-      SetTextSize(1)
+      SetTextSize(2)
       SetTextDatum(0)
-      DrawString(ProgCatalog.tabs[i].name, x + 4, TAB_Y + 9)
-      ProgRegister("tab_" .. i, x, TAB_Y, TAB_W - 4, TAB_H, function()
-        ProgTab = i - 1
-        ProgOff = 0
-        ProgSel = 0
-      end)
+      DrawString(ProgCatalog.title or "Menü", TAB_X, 6)
+    else
+      local tabW = math.floor((TAB_R - TAB_X + 1 - TAB_GAP * (#tabs - 1)) / #tabs)
+      for i = 1, #tabs do
+        local x = TAB_X + (i - 1) * (tabW + TAB_GAP)
+        FillRect(x, TAB_Y, tabW, TAB_H, ProgTab == (i - 1) and C_TAB or C_FIELD)
+        local name = tabs[i].name
+        local size = 2
+        if ProgTextW(name, 2) > tabW - 8 then size = 1 end
+        SetTextColor(C_TEXT)
+        SetTextSize(size)
+        ProgCenter(name, x + tabW / 2, TAB_Y + 6, size)
+        ProgRegister("tab_" .. i, x, TAB_Y, tabW, TAB_H, function()
+          ProgTab = i - 1
+          ProgOff = 0
+          ProgSel = 0
+        end)
+      end
     end
   end
+
+  if not ProgConfirm then
+    SetTextColor(C_TAB)
+    SetTextSize(1)
+    SetTextDatum(2)
+    DrawString(ProgCatalog.currency or "", MONEY_R, 36)
+    local balText = ProgNum(ProgBalance())
+    local balSize = 2
+    if ProgTextW(balText, 2) > MONEY_W then balSize = 1 end
+    SetTextColor(C_GOLD)
+    SetTextSize(balSize)
+    DrawString(balText, MONEY_R, 50)
+    SetTextDatum(0)
+  end
+
+  local tab = tabs[ProgTab + 1] or { kind = "none" }
 
   if ProgConfirm then
     ProgDrawConfirm()
@@ -450,7 +542,11 @@ function ProgDraw()
       idxs = {}
       for i = 1, #ProgCatalog.tracks do table.insert(idxs, i) end
     end
-    if ProgOff > #idxs - VISIBLE then ProgOff = #idxs - VISIBLE end
+    if #idxs > VISIBLE then
+      if ProgOff > #idxs - VISIBLE then ProgOff = #idxs - VISIBLE end
+    else
+      ProgOff = 0
+    end
     for i = 1, math.min(VISIBLE, #idxs) do
       ProgDrawTrackRow(ProgCatalog.tracks[idxs[ProgOff + i]], ProgOff + i, ROW_X, ROW_TOP + (i - 1) * ROW_STEP)
     end
@@ -458,7 +554,11 @@ function ProgDraw()
   elseif tab.kind == "group" then
     local g = ProgGroup(tab.group)
     if g then
-      if ProgOff > #g.items - VISIBLE then ProgOff = #g.items - VISIBLE end
+      if #g.items > VISIBLE then
+        if ProgOff > #g.items - VISIBLE then ProgOff = #g.items - VISIBLE end
+      else
+        ProgOff = 0
+      end
       for i = 1, math.min(VISIBLE, #g.items) do
         ProgDrawGroupRow(g, ProgOff + i, ROW_X, ROW_TOP + (i - 1) * ROW_STEP)
       end
@@ -469,19 +569,19 @@ function ProgDraw()
     SetTextSize(1)
     SetTextDatum(0)
     local rows = tab.rows()
-    for i = 1, math.min(STAT_ROWS, #rows) do
-      DrawString(rows[i], ROW_X, ROW_TOP + (i - 1) * STAT_STEP)
+    for i = 1, math.min(14, #rows) do
+      DrawString(rows[i], ROW_X, ROW_TOP + (i - 1) * 10)
     end
   elseif tab.kind == "custom" then
     tab.render()
   end
 
-  FillRect(240, 200, 80, 40, C_FIELD)
+  FillRect(DONE_X, DONE_Y, DONE_W, DONE_H, C_FIELD)
   SetTextColor(C_TEXT)
   SetTextSize(2)
   SetTextDatum(0)
-  DrawString("Fertig", 255, 215)
-  ProgRegister("done", 240, 200, 80, 40, function()
+  ProgCenter("Fertig", DONE_X + DONE_W / 2, DONE_Y + 12, 2)
+  ProgRegister("done", DONE_X, DONE_Y, DONE_W, DONE_H, function()
     ProgConfirm = false
     ProgSave()
     CloseProgressionMenu()
