@@ -628,10 +628,10 @@ for s = 1, TORCH_POOL do
 end
 RUBBLE_VAR_MESH = {rubbleAMesh, rubbleBMesh, rubbleCMesh, rubbleDMesh}
 RUBBLE_COL = {
-  {132, 142, 168},
-  {206, 202, 190},
-  {170, 180, 206},
-  {234, 228, 202},
+  {90, 120, 215},
+  {245, 190, 120},
+  {105, 225, 240},
+  {252, 245, 225},
 }
 RUBBLE_SLOT_VAR = {1, 1, 1, 1, 1, 2, 2, 2, 2, 3, 4, 4}
 
