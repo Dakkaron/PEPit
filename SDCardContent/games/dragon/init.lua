@@ -121,9 +121,7 @@ TORCH_FLAME_HW = {1.00, 0.62, 0.44}
 TORCH_FLAME_HH = {1.00, 0.66, 0.55}
 TORCH_BOWL_Y = 25
 TORCH_HIT_TOP = 22
-TORCH_SPOT_H = 120
-TORCH_SPOT_INNER = 34
-TORCH_SPOT_OUTER = 39
+TORCH_LIGHT_Y = 26
 TORCH_LIGHT_R = LIGHT_R
 TORCH_LIGHT_G = LIGHT_G
 TORCH_LIGHT_B = LIGHT_B
@@ -618,11 +616,9 @@ for s = 1, TORCH_POOL do
       end
     end
   end
-  torchLight[s] = CreateLight(TORCH_LIGHT_R, TORCH_LIGHT_G, TORCH_LIGHT_B, 0, TORCH_SPOT_H, 0, TORCH_RANGE, SPOTLIGHT)
+  torchLight[s] = CreateLight(TORCH_LIGHT_R, TORCH_LIGHT_G, TORCH_LIGHT_B, 0, TORCH_LIGHT_Y, 0, TORCH_RANGE, POINTLIGHT)
   if torchLight[s] >= 0 then
     entityCount = entityCount + 1
-    SetLightCone(torchLight[s], TORCH_SPOT_INNER, TORCH_SPOT_OUTER)
-    SetLightDirection(torchLight[s], 0, -1, 0)
     HideEntity(torchLight[s], 1)
   end
 end
@@ -745,7 +741,7 @@ function showTorchSlot(s, rec)
       end
     end
     if torchLight[s] >= 0 then
-      PositionEntity(torchLight[s], rec.x, TORCH_SPOT_H, rec.z)
+      PositionEntity(torchLight[s], rec.x, TORCH_LIGHT_Y, rec.z)
       SetLightRange(torchLight[s], TORCH_RANGE)
       HideEntity(torchLight[s], 0)
     end
