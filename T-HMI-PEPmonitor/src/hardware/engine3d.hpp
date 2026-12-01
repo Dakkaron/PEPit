@@ -38,6 +38,16 @@
 #define LIGHT3D_TYPE_SPOT 2
 #define LIGHT3D_TYPE_DIRECTIONAL 4
 
+// World shading modes (see SetShadingMode):
+//  VERTEX   today's pipeline: light is evaluated per vertex/quad center.
+//  HYBRID   light per quad (attenuation/cone), normals per texel from a normal
+//           map; fixed-point per-pixel dot. Needs a diffuse + normal texture.
+//  PERPIXEL full per-pixel lighting: position, distance, cone and normal per
+//           texel, fixed-point. Textured meshes and planes only.
+#define SHADING3D_VERTEX 0
+#define SHADING3D_HYBRID 1
+#define SHADING3D_PERPIXEL 2
+
 void initWorld3D();
 void resetWorld3D();
 
@@ -52,6 +62,11 @@ void setMeshColor3D(int16_t handle, uint8_t r, uint8_t g, uint8_t b);
 void setMeshEmissive3D(int16_t handle, uint8_t r, uint8_t g, uint8_t b);
 void setMeshTexture3D(int16_t meshHandle, int16_t textureHandle);
 void setMeshFlipped3D(int16_t handle, bool flipped);
+// Normal map for a mesh: RGB565 texels encode tangent-space normals biased
+// (R - 15, G - 31, B - 15) with unit scale 16/32/16, B highest = surface
+// outward, so the flat normal (0,0,1) is the texel (15,31,31). Same
+// dimensions as the mesh's diffuse texture are required.
+void setMeshNormalTexture3D(int16_t meshHandle, int16_t textureHandle);
 
 int16_t loadTexture3D(String path);
 bool freeTexture3D(int16_t handle);
@@ -95,6 +110,14 @@ void setLightCone3D(int16_t handle, float innerAngleDeg, float outerAngleDeg);
 void setLightColor3D(int16_t handle, uint8_t r, uint8_t g, uint8_t b);
 void setLightRange3D(int16_t handle, float range);
 
+// World default shading (see SHADING3D_* above). HYBRID/PERPIXEL apply to
+// textured mesh entities and lit textured planes; everything else stays on
+// the vertex pipeline.
+void setShadingMode3D(int mode);
+int getShadingMode3D();
+// Per-entity shading override; -1 reverts to the world default.
+void setEntityShadingMode3D(int16_t handle, int mode);
+
 /*
  * Billboards: camera-facing quads (two triangles), so Rotate/Turn spin the quad
  * in the screen plane only. keyColor is an RGB565 texel value that renders fully
@@ -123,6 +146,10 @@ void hideBillboard3D(int16_t handle, bool hidden);
  * one-sided, so rotate it 180 degrees to view it from the other side.
  */
 int16_t createPlane3D(int16_t textureHandle, int32_t keyColor, bool lit, int32_t vertexBudget);
+// Normal map for a plane (encoding as in setMeshNormalTexture3D): the tangent
+// basis is the plane's own axes, u along local +x, v along local +z, and the
+// map's +B channel points along the plane normal (local +y).
+void setPlaneNormalTexture3D(int16_t planeHandle, int16_t textureHandle);
 
 /*
  * renderWorld3D is the frame: the sorted draw list updateWorld3D builds is a

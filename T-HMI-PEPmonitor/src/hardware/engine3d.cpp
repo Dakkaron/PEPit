@@ -42,9 +42,8 @@ typedef struct {
   float x, y, z;
   float iz;          // 1/viewZ, reused by the face loop for texture coords
   int32_t sx, sy;    // Q8 screen projection, valid only when z >= near plane
+  // 32-byte records: two per 64-byte PSRAM cache line, no write straddles.
   uint32_t color;    // 0x00RRGGBB
-  // 28-byte records straddle 64-byte PSRAM cache lines, so every write miss
-  // fetches the line before updating it; padding to 32 removes that read.
   uint32_t pad;
 } ViewVertex3D;
 
@@ -69,6 +68,7 @@ typedef struct {
   Vector3D boundsCenter;
   float boundsRadius;
   ViewVertex3D* vs; // per-frame transform scratch
+  int16_t normalTextureIndex; // raw textures3D index, -1 = none
 } Mesh3D;
 
 typedef struct {
@@ -98,6 +98,7 @@ typedef struct {
   int32_t keyColor;      // RGB565 texel that becomes transparent, -1 = no keying
   int8_t lit;
   int8_t rings;          // LOD bands the creation vertex budget bought
+  int16_t normalTextureIndex; // raw textures3D index, -1 = none
 } Plane3D;
 
 typedef struct {
@@ -114,6 +115,7 @@ typedef struct {
   int8_t kind;         // ENTITY3D_KIND_*
   int16_t compIndex;   // lights3D/cameras3D slot for light/camera entities
   int16_t textureIndex; // raw textures3D override, -1 = use the mesh's texture
+  int8_t shading;      // SHADING3D_* override, -1 = use the world default
 } Entity3D;
 
 typedef struct {
@@ -132,6 +134,16 @@ typedef struct {
   float vx, vy, vz;
   float bx, by, bz;
   float tx, ty, tz;     // direction towards the light (directional lights)
+  // Fixed-point mirrors refreshed with the view caches, consumed by the
+  // per-pixel shading paths (raster modes 4/5). Q5 positions are clamped to
+  // +-4095.97 world units and ranges to 1181.25 units so that every product
+  // downstream stays inside 32 bits.
+  int32_t rQ, gQ, bQ;            // 0..255
+  int32_t vxQ5, vyQ5, vzQ5;
+  int32_t rangeQ5, rangeSqQ10;   // range<=0 (infinite) clamps to the Q5 range cap
+  int32_t invRangeQ15;
+  int32_t bwxQ10, bwyQ10, bwzQ10; // view-space beam dir (local +z), Q10 signed
+  int32_t cosInnerQ10, cosOuterQ10, cosInvDeltaQ10;
 } Light3D;
 
 typedef struct {
@@ -149,7 +161,17 @@ typedef struct {
   uint32_t flatColor;
   int32_t keyColor;       // RGB565 texel skipped as transparent, -1 = no keying
   uint8_t vertexCount;    // 4 only after near plane clipping
-  uint8_t mode;           // 0 flat, 1 gouraud, 2 gouraud+texture, 3 texture uniform light
+  uint8_t mode;           // 0 flat, 1 gouraud, 2 gouraud+texture, 3 texture uniform light,
+                          // 4 texture+hybrid normal map, 5 texture+full per-pixel lights
+  // Shading 4/5 payloads (unused in modes 0-3).
+  const uint16_t* normPix;  // normal map pixels, null = constant quad normal
+  int32_t hyb[3][3];        // shading 4: per channel, tangent-space direction
+                            // weighted light sums (color*att*dir), units Q6
+  int16_t hybAmb[3];        // shading 4/5: ambient+emissive in light units 0..255
+  int16_t nrmQ10[3];        // shading 5 constant view normal (Q10) when no normal map
+  int16_t tbasQ10[3][3];    // shading 5 view tangent basis [T,B,N][axis] Q10
+  float wpos[4][3];         // shading 5: view position * iz (perspective attr)
+  uint8_t lightMask;        // shading 4/5: light slots that can reach this quad
 } TriDraw3D;
 
 /*
@@ -217,6 +239,7 @@ static TriDraw3D* drawList3D = nullptr;
 static int16_t* bucketHeads3D = nullptr;
 static int32_t drawCount3D = 0;
 static float ambient3D[3] = {0.5f, 0.5f, 0.5f};
+static int8_t shadingMode3D = SHADING3D_VERTEX; // world default; -1 on an entity inherits it
 static bool world3DReady = false;
 static bool w3d3DFrameActive3D = false; // enables the core 0 gap fill (see blit section)
 // Slot 0 starts as an implicit camera so meshes render before the game makes
@@ -448,6 +471,70 @@ static inline float fastInvSqrt3D(float x) {
   return y;
 }
 
+/*
+ * Fixed-point core for the per-pixel shading paths (raster modes 4/5).
+ * Q5 view positions (1 unit = 32, clamped +-131071) keep squared distances
+ * under 2^32 once the per-axis range early-out has rejected |d| > rangeQ5,
+ * so the whole per-pixel light loop stays in integer adds/muls/shifts.
+ * Integer forms are the prerequisite for an Xtensa MAC16/accx span-batch
+ * kernel; that asm lives under __XTENSA__ gates and the scalar C below is
+ * the reference both the device and the PEPitCompat host tests run.
+ */
+#define W3D_Q5_CLAMP 131071
+#define W3D_PIX_RANGE_Q5 37800 // 1181.25 units: 3 * this^2 < 2^32
+
+static inline int32_t w3dClampQ5(float v) {
+  float s = v * 32.0f;
+  if (s > (float)W3D_Q5_CLAMP) return W3D_Q5_CLAMP;
+  if (s < -(float)W3D_Q5_CLAMP) return -W3D_Q5_CLAMP;
+  return (int32_t)s;
+}
+
+static inline int32_t w3dQ10(float v) {
+  int32_t q = (int32_t)(v * 1024.0f + (v >= 0.0f ? 0.5f : -0.5f));
+  if (q > 1024) return 1024;
+  if (q < -1024) return -1024;
+  return q;
+}
+
+// Seed tables for 2^24/sqrt(x): E covers the 6-bit mantissa m in [64,128)
+// with x = m * 2^even, O covers x = 2m * 2^even-1 (mantissa 2m in [128,256)).
+static const uint16_t w3dRsE[64] = {
+  8192,8129,8067,8006,7947,7890,7833,7778,
+  7723,7670,7618,7567,7517,7469,7420,7373,
+  7327,7282,7237,7194,7151,7108,7067,7026,
+  6986,6947,6908,6870,6833,6796,6760,6724,
+  6689,6654,6620,6587,6554,6521,6489,6457,
+  6426,6396,6365,6336,6306,6277,6249,6220,
+  6193,6165,6138,6111,6085,6059,6033,6008,
+  5983,5958,5933,5909,5885,5862,5838,5815
+};
+static const uint16_t w3dRsO[64] = {
+  5793,5748,5704,5661,5620,5579,5539,5500,
+  5461,5424,5387,5351,5316,5281,5247,5214,
+  5181,5149,5118,5087,5056,5026,4997,4968,
+  4940,4912,4885,4858,4831,4805,4780,4754,
+  4730,4705,4681,4657,4634,4611,4588,4566,
+  4544,4522,4501,4480,4459,4439,4418,4398,
+  4379,4359,4340,4321,4303,4284,4266,4248,
+  4230,4213,4196,4178,4162,4145,4128,4112
+};
+
+// 2^24/sqrt(x) for 64 <= x < 2^31, table seed plus one Newton step. Worst
+// relative error 0.2% (integer quantisation at the band end, x ~ 2^30).
+// Callers must guarantee x < rangeSqQ10 <= W3D_PIX_RANGE_Q5^2, which bounds
+// every product below; x < 64 is clamped so dist keeps a 0.25 unit floor.
+static inline uint32_t w3dRsqrtQ24(uint32_t x) {
+  if (x < 64u) x = 64u;
+  uint32_t k = (uint32_t)(31 - __builtin_clz(x)) - 6u;
+  uint32_t m = x >> k; // [64,128)
+  uint32_t half = k >> 1;
+  uint32_t y = ((k & 1u) == 0u) ? (uint32_t)w3dRsE[m - 64] : (uint32_t)w3dRsO[m - 64];
+  y = (half >= 8u) ? (y >> (half - 8u)) : (y << (8u - half));
+  uint32_t t = (uint32_t)(((uint64_t)x * y * y) >> 40);
+  return (y * (768u - t)) >> 9;
+}
+
 static void freeMeshArrays3D(Mesh3D* m) {
   if (m->vtx) free(m->vtx);
   if (m->uvQ) free(m->uvQ);
@@ -463,6 +550,7 @@ static int16_t allocMeshSlot3D() {
       memset(m, 0, sizeof(Mesh3D));
       m->inUse = true;
       m->textureIndex = -1;
+      m->normalTextureIndex = -1;
       m->color[0] = 255; m->color[1] = 255; m->color[2] = 255;
       return i;
     }
@@ -982,10 +1070,18 @@ bool freeTexture3D(int16_t handle) {
     if (meshes3D[mi].inUse && meshes3D[mi].textureIndex == idx) {
       meshes3D[mi].textureIndex = -1;
     }
+    if (meshes3D[mi].inUse && meshes3D[mi].normalTextureIndex == idx) {
+      meshes3D[mi].normalTextureIndex = -1;
+    }
   }
   for (int16_t ei = 0; ei < ENTITY3D_LIMIT; ei++) {
     if (entities3D[ei].inUse && entities3D[ei].textureIndex == idx) {
       entities3D[ei].textureIndex = -1;
+    }
+  }
+  for (int16_t pi = 0; pi < PLANE3D_LIMIT; pi++) {
+    if (planes3D[pi].inUse && planes3D[pi].normalTextureIndex == idx) {
+      planes3D[pi].normalTextureIndex = -1;
     }
   }
   return true;
@@ -1047,6 +1143,47 @@ void setMeshFlipped3D(int16_t handle, bool flipped) {
   Mesh3D* m = meshFromHandle3D(handle);
   if (!m) return;
   m->flipped = flipped ? 1 : 0;
+}
+
+void setMeshNormalTexture3D(int16_t meshHandle, int16_t textureHandle) {
+  Mesh3D* m = meshFromHandle3D(meshHandle);
+  if (!m) return;
+  if (textureHandle == -1) {
+    m->normalTextureIndex = -1;
+    return;
+  }
+  if (textureHandle < TEXTURE3D_HANDLE_BASE || textureHandle >= TEXTURE3D_HANDLE_BASE + TEXTURE3D_LIMIT) return;
+  int16_t idx = textureHandle - TEXTURE3D_HANDLE_BASE;
+  if (!textures3D[idx].inUse) return;
+  /* The rasterizer walks the diffuse and normal maps with one shared index,
+   * so the normal map must have the diffuse map's exact dimensions. */
+  int16_t dti = m->textureIndex;
+  if (dti >= 0 && dti < TEXTURE3D_LIMIT && textures3D[dti].inUse &&
+      (textures3D[dti].w != textures3D[idx].w || textures3D[dti].h != textures3D[idx].h)) {
+    Serial.println("engine3d: normal map must match the diffuse texture size!");
+    return;
+  }
+  m->normalTextureIndex = idx;
+}
+
+void setPlaneNormalTexture3D(int16_t planeHandle, int16_t textureHandle) {
+  Entity3D* e = entityFromHandle3D(planeHandle);
+  if (!e || e->kind != ENTITY3D_KIND_PLANE || e->compIndex < 0) return;
+  Plane3D* pl = &planes3D[e->compIndex];
+  if (textureHandle == -1) {
+    pl->normalTextureIndex = -1;
+    return;
+  }
+  if (textureHandle < TEXTURE3D_HANDLE_BASE || textureHandle >= TEXTURE3D_HANDLE_BASE + TEXTURE3D_LIMIT) return;
+  int16_t idx = textureHandle - TEXTURE3D_HANDLE_BASE;
+  if (!textures3D[idx].inUse) return;
+  int16_t dti = pl->textureIndex;
+  if (dti >= 0 && dti < TEXTURE3D_LIMIT && textures3D[dti].inUse &&
+      (textures3D[dti].w != textures3D[idx].w || textures3D[dti].h != textures3D[idx].h)) {
+    Serial.println("engine3d: normal map must match the diffuse texture size!");
+    return;
+  }
+  pl->normalTextureIndex = idx;
 }
 
 static bool setupPrimitiveMesh3D(Mesh3D* m, uint16_t vc, uint16_t fc) {
@@ -1192,6 +1329,7 @@ static int16_t allocEntitySlot3D() {
     e->parentIndex = -1;
     e->compIndex = -1;
     e->textureIndex = -1;
+    e->shading = -1;
     e->emissive[0] = -1; e->emissive[1] = -1; e->emissive[2] = -1;
     e->sx = 1.0f; e->sy = 1.0f; e->sz = 1.0f;
     e->color[0] = 255; e->color[1] = 255; e->color[2] = 255;
@@ -1429,6 +1567,26 @@ void ambientLight3D(uint8_t r, uint8_t g, uint8_t b) {
   ambient3D[2] = (float)b / 255.0f;
 }
 
+void setShadingMode3D(int mode) {
+  if (mode < SHADING3D_VERTEX || mode > SHADING3D_PERPIXEL) return;
+  shadingMode3D = (int8_t)mode;
+}
+
+int getShadingMode3D() {
+  return (int)shadingMode3D;
+}
+
+void setEntityShadingMode3D(int16_t handle, int mode) {
+  Entity3D* e = entityFromHandle3D(handle);
+  if (!e) return;
+  if (mode == -1) {
+    e->shading = -1;
+    return;
+  }
+  if (mode < SHADING3D_VERTEX || mode > SHADING3D_PERPIXEL) return;
+  e->shading = (int8_t)mode;
+}
+
 static void lightSetCone3D(Light3D* l, float innerDeg, float outerDeg) {
   if (innerDeg < 0.1f) innerDeg = 0.1f;
   if (outerDeg <= innerDeg + 0.1f) outerDeg = innerDeg + 0.1f;
@@ -1651,6 +1809,7 @@ int16_t createPlane3D(int16_t textureHandle, int32_t keyColor, bool lit, int32_t
   pl->keyColor = keyColor < 0 ? -1 :
       (keyColor > 0xFFFF ? (int32_t)rgbTo5653D((uint32_t)keyColor) : keyColor);
   pl->lit = lit ? 1 : 0;
+  pl->normalTextureIndex = -1;
   int32_t rings = vertexBudget / PLANE3D_WEDGES - 1;
   if (rings < 1) rings = 1;
   else if (rings > PLANE3D_MAX_RINGS) rings = PLANE3D_MAX_RINGS;
@@ -2237,6 +2396,142 @@ static inline bool xfCacheInvalidate3D(void* addr, size_t len, const char* what)
 
 // Writes into the entity's scratch slice; the culled bit lets the face loop
 // skip exactly like the sequential fused loop did.
+/*
+ * Hybrid shading (mode 4) replaces the per-pixel light sum with one linear
+ * term per channel: hyb[c][k] = sum over lights of color_c * attenuation *
+ * (lightDir . basis_k), in light units Q6. A per-pixel tangent-space normal
+ * n decoded at Q4 scale then gives light = (hyb[c] . n) >> 10 units. The
+ * direction, attenuation, and cone factor of each light are sampled at the
+ * quad center; only the surface normal varies per pixel.
+ */
+static void hybridQuadTerms3D(const XfFrameCtx3D* ctx, const float* ctr,
+    const float* basis /* [T,B,N] rows */, int32_t hyb[3][3]) {
+  float acc[3][3] = {{0}};
+  for (int8_t la = 0; la < ctx->activeLightCount; la++) {
+    const Light3D* l = &lights3D[ctx->activeLights[la]];
+    float dx, dy, dz, attw;
+    if (l->type == LIGHT3D_TYPE_DIRECTIONAL) {
+      dx = l->tx; dy = l->ty; dz = l->tz;
+      attw = 1.0f;
+    } else {
+      float ldx = l->vx - ctr[0], ldy = l->vy - ctr[1], ldz = l->vz - ctr[2];
+      float d2 = ldx*ldx + ldy*ldy + ldz*ldz;
+      if (d2 >= l->rangeSq) continue;
+      float inv = (d2 < 1e-6f) ? 1000.0f : fastInvSqrt3D(d2);
+      attw = 1.0f - d2 * inv * l->invRange;
+      if (attw <= 0.0f) continue;
+      dx = ldx * inv; dy = ldy * inv; dz = ldz * inv;
+      if (l->type == LIGHT3D_TYPE_SPOT) {
+        float ca = -(dx*l->bx + dy*l->by + dz*l->bz);
+        if (ca <= l->cosOuter) continue;
+        if (ca < l->cosInner) {
+          float ct = (ca - l->cosOuter) * l->cosInvDelta;
+          attw *= ct * ct * (3.0f - 2.0f * ct);
+          if (attw <= 0.0f) continue;
+        }
+      }
+    }
+    float db0 = dx*basis[0] + dy*basis[1] + dz*basis[2];
+    float db1 = dx*basis[3] + dy*basis[4] + dz*basis[5];
+    float db2 = dx*basis[6] + dy*basis[7] + dz*basis[8];
+    /* Colors enter as light units 0..255 to match hybAmb and the >>10 decode. */
+    float cr = l->r * 255.0f, cg = l->g * 255.0f, cb = l->b * 255.0f;
+    acc[0][0] += cr * attw * db0; acc[0][1] += cr * attw * db1; acc[0][2] += cr * attw * db2;
+    acc[1][0] += cg * attw * db0; acc[1][1] += cg * attw * db1; acc[1][2] += cg * attw * db2;
+    acc[2][0] += cb * attw * db0; acc[2][1] += cb * attw * db1; acc[2][2] += cb * attw * db2;
+  }
+  for (int c = 0; c < 3; c++)
+    for (int k = 0; k < 3; k++) {
+      float q = acc[c][k] * 64.0f;
+      hyb[c][k] = (int32_t)(q + (q >= 0.0f ? 0.5f : -0.5f));
+    }
+}
+
+/*
+ * Light slots that can possibly reach a quad: the per-pixel loop iterates
+ * this mask instead of the active light list, so far lights cost nothing per
+ * pixel. d2 > 2*(rangeSq + radiusSq) implies dist > range + radius (Cauchy),
+ * which rejects with two float multiplies and no sqrt.
+ */
+static uint8_t quadLightMask3D(const XfFrameCtx3D* ctx, const float* ctr, float radSq) {
+  uint8_t mask = 0;
+  for (int8_t la = 0; la < ctx->activeLightCount; la++) {
+    const Light3D* l = &lights3D[ctx->activeLights[la]];
+    if (l->type == LIGHT3D_TYPE_DIRECTIONAL) { mask |= 1u << ctx->activeLights[la]; continue; }
+    float dx = l->vx - ctr[0], dy = l->vy - ctr[1], dz = l->vz - ctr[2];
+    float d2 = dx*dx + dy*dy + dz*dz;
+    if (d2 > 2.0f * (l->rangeSq + radSq)) continue;
+    mask |= 1u << ctx->activeLights[la];
+  }
+  return mask;
+}
+
+static inline float quadRadiusSq3D(const float* ctr, const ViewVertex3D* vs, uint16_t a, uint16_t b, uint16_t c) {
+  float best = 0.0f;
+  const ViewVertex3D* p[3] = {&vs[a], &vs[b], &vs[c]};
+  for (int i = 0; i < 3; i++) {
+    float dx = p[i]->x - ctr[0], dy = p[i]->y - ctr[1], dz = p[i]->z - ctr[2];
+    float d2 = dx*dx + dy*dy + dz*dz;
+    if (d2 > best) best = d2;
+  }
+  return best;
+}
+
+static const Texture3D* matchedNormalTexture3D(int16_t idx, const Texture3D* diffuse) {
+  if (idx < 0 || idx >= TEXTURE3D_LIMIT) return nullptr;
+  const Texture3D* n = &textures3D[idx];
+  if (!n->inUse || !n->pixels) return nullptr;
+  if (!diffuse->pixels || n->w != diffuse->w || n->h != diffuse->h) return nullptr;
+  return n;
+}
+
+/* View-space tangent basis for a mesh face with a normal map: uv deltas pick
+ * the texture directions, the winding normal fixes orientation so the shading
+ * normal agrees with backface culling. Returns false for degenerate uv. */
+static bool faceTangentBasis3D(const ViewVertex3D* pa, const ViewVertex3D* pb, const ViewVertex3D* pc,
+    int32_t ua, int32_t va, int32_t ub, int32_t vb, int32_t uc, int32_t vc,
+    float nx, float ny, float nz, float out[3][3]) {
+  float invN = fastInvSqrt3D(nx*nx + ny*ny + nz*nz);
+  if (!(invN > 0.0f)) return false;
+  nx *= invN; ny *= invN; nz *= invN;
+  float du1 = (float)(ub - ua), dv1 = (float)(vb - va);
+  float du2 = (float)(uc - ua), dv2 = (float)(vc - va);
+  float det = du1 * dv2 - du2 * dv1;
+  if (det > -1e-6f && det < 1e-6f) return false;
+  float invDet = fastRecip3D(det);
+  float tx = ((pb->x - pa->x) * dv2 - (pc->x - pa->x) * dv1) * invDet;
+  float ty = ((pb->y - pa->y) * dv2 - (pc->y - pa->y) * dv1) * invDet;
+  float tz = ((pb->z - pa->z) * dv2 - (pc->z - pa->z) * dv1) * invDet;
+  float invT = fastInvSqrt3D(tx*tx + ty*ty + tz*tz);
+  if (!(invT > 0.0f)) return false;
+  tx *= invT; ty *= invT; tz *= invT;
+  float td = tx*nx + ty*ny + tz*nz;
+  tx -= nx * td; ty -= ny * td; tz -= nz * td;
+  invT = fastInvSqrt3D(tx*tx + ty*ty + tz*tz);
+  if (!(invT > 0.0f)) return false;
+  tx *= invT; ty *= invT; tz *= invT;
+  out[0][0] = tx; out[0][1] = ty; out[0][2] = tz;
+  out[1][0] = ny*tz - nz*ty; out[1][1] = nz*tx - nx*tz; out[1][2] = nx*ty - ny*tx; // N x T, right-handed
+  out[2][0] = nx; out[2][1] = ny; out[2][2] = nz;
+  return true;
+}
+
+static inline void quantizeBasisQ10(const float basis[3][3], int16_t out[3][3]) {
+  for (int r = 0; r < 3; r++) {
+    out[r][0] = (int16_t)w3dQ10(basis[r][0]);
+    out[r][1] = (int16_t)w3dQ10(basis[r][1]);
+    out[r][2] = (int16_t)w3dQ10(basis[r][2]);
+  }
+}
+
+/*
+ * Billboards are camera-facing quads, so all four corners share one viewZ and
+ * the perspective-correct uv path reduces to plain uv. The light term is
+ * evaluated once per billboard with the normal pointing back at the camera, and
+ * the key color is the RGB565 texel value left transparent. Billboards get a
+ * negative order bias because a keyed quad must land after the opaque geometry
+ * at its depth, otherwise it would be painted over by whatever shares its bucket.
+ */
 static uint32_t xfEntityPass3D(int16_t ei, const XfFrameCtx3D* ctx, uint64_t* culledBits, ViewVertex3D* vs) {
   Entity3D* e = &entities3D[ei];
   if (!e->inUse || e->hidden) return 0;
@@ -2283,6 +2578,21 @@ static uint32_t xfEntityPass3D(int16_t ei, const XfFrameCtx3D* ctx, uint64_t* cu
    * the S3 data cache, so separate loops would reload nearly every vertex. */
   const bool dynamicLighting = ctx->dynamicLighting;
   const float nearPlane = ctx->nearPlane;
+  /* Must match faceEntityPass3D's mode 4/5 selection exactly: those modes
+   * shade per-pixel and never read the vertex colors filled here. */
+  bool pixelShading = false;
+  {
+    const int8_t sm = e->shading >= 0 ? e->shading : shadingMode3D;
+    if (dynamicLighting && mesh->uvQ && sm >= SHADING3D_HYBRID) {
+      int16_t texIndex = e->textureIndex >= 0 ? e->textureIndex : mesh->textureIndex;
+      if (texIndex >= 0 && texIndex < TEXTURE3D_LIMIT && textures3D[texIndex].inUse &&
+          textures3D[texIndex].pixels &&
+          (sm == SHADING3D_PERPIXEL ||
+           matchedNormalTexture3D(mesh->normalTextureIndex, &textures3D[texIndex]))) {
+        pixelShading = true;
+      }
+    }
+  }
   for (uint16_t vi = 0; vi < vertexCount; vi++) {
     const MeshVertex3D* mv = &mesh->vtx[vi];
     const Vector3D* p = &mv->pos;
@@ -2296,7 +2606,7 @@ static uint32_t xfEntityPass3D(int16_t ei, const XfFrameCtx3D* ctx, uint64_t* cu
       v->iz = fastRecip3D(vpZ);
       projectClipPoint3D(&v->x, ctx->projScale * v->iz, ctx->vpCx, ctx->vpCy, &v->sx, &v->sy);
     }
-    if (dynamicLighting) {
+    if (dynamicLighting && !pixelShading) {
       const Vector3D* n = &mv->nrm;
       float nx = c[0]*n->x + c[1]*n->y + c[2]*n->z;
       float ny = c[3]*n->x + c[4]*n->y + c[5]*n->z;
@@ -2352,6 +2662,7 @@ static uint32_t xfEntityPass3D(int16_t ei, const XfFrameCtx3D* ctx, uint64_t* cu
 // Core 1 only: builds draw records from the xf scratch slice.
 static void faceEntityPass3D(int16_t ei, const XfFrameCtx3D* ctx, ViewVertex3D* vs, float* zLo, float* zHi) {
   Entity3D* e = &entities3D[ei];
+  if (getenv("W3DDBG")) printf("DBGentry ei=%d inUse=%d mesh=%d faces=%d\n", (int)ei, (int)e->inUse, (int)e->meshIndex, (int)drawCount3D);
   if (!e->inUse || e->hidden) return;
   if (e->meshIndex < 0 || e->meshIndex >= MESH3D_LIMIT || !meshes3D[e->meshIndex].inUse) return;
   Mesh3D* mesh = &meshes3D[e->meshIndex];
@@ -2384,6 +2695,21 @@ static void faceEntityPass3D(int16_t ei, const XfFrameCtx3D* ctx, ViewVertex3D* 
     tex = &textures3D[texIndex];
   }
   uint8_t mode = tex ? (dynamicLighting ? 2 : 3) : (dynamicLighting ? 1 : 0);
+  /* Per-entity shading overrides the world default; the pixel modes need a
+   * textured surface and live lights, and hybrid additionally needs a normal
+   * map of the diffuse texture's exact size. */
+  const int8_t sm = e->shading >= 0 ? e->shading : shadingMode3D;
+  const Texture3D* normTex = nullptr;
+  if (tex && tex->pixels && dynamicLighting && sm >= SHADING3D_HYBRID) {
+    normTex = matchedNormalTexture3D(mesh->normalTextureIndex, tex);
+    if (sm == SHADING3D_PERPIXEL) mode = 5;
+    else if (sm == SHADING3D_HYBRID && normTex) mode = 4;
+  }
+  const uint16_t* normPix = normTex ? normTex->pixels : nullptr;
+  int16_t ambU8[3];
+  ambU8[0] = (int16_t)clamp3DI((int32_t)(lightR * 255.0f + 0.5f), 0, 255);
+  ambU8[1] = (int16_t)clamp3DI((int32_t)(lightG * 255.0f + 0.5f), 0, 255);
+  ambU8[2] = (int16_t)clamp3DI((int32_t)(lightB * 255.0f + 0.5f), 0, 255);
 
   for (uint16_t fi = 0; fi < mesh->faceCount; fi++) {
     if (drawCount3D >= WORLD3D_MAX_TRIANGLES) break;
@@ -2428,6 +2754,36 @@ static void faceEntityPass3D(int16_t ei, const XfFrameCtx3D* ctx, ViewVertex3D* 
     int32_t uvB1 = uvQ ? uvQ[ib*2+1] : 0;
     int32_t uvC0 = uvQ ? uvQ[ic*2] : 0;
     int32_t uvC1 = uvQ ? uvQ[ic*2+1] : 0;
+    uint8_t faceMode = mode;
+    int32_t hyb[3][3] = {{0}};
+    int16_t tbasQ10[3][3] = {{0}};
+    int16_t nrmQ10[3] = {0};
+    uint8_t lightMask = 0;
+    const uint16_t* faceNormPix = nullptr;
+    if (faceMode >= 4) {
+      float ctr[3] = {(pa->x + pb->x + pc->x) * 0.3333333f,
+                      (pa->y + pb->y + pc->y) * 0.3333333f,
+                      (pa->z + pb->z + pc->z) * 0.3333333f};
+      lightMask = quadLightMask3D(ctx, ctr, quadRadiusSq3D(ctr, vs, ia, ib, ic));
+      if (!lightMask) {
+        faceMode = 3;
+      } else {
+        float basis[3][3] = {{0}};
+        bool haveBasis = normPix ? faceTangentBasis3D(pa, pb, pc,
+            uvA0, uvA1, uvB0, uvB1, uvC0, uvC1, nx, ny, nz, basis) : false;
+        if (haveBasis) {
+          faceNormPix = normPix;
+          quantizeBasisQ10(basis, tbasQ10);
+        } else {
+          float invN = fastInvSqrt3D(nx*nx + ny*ny + nz*nz);
+          basis[2][0] = nx * invN; basis[2][1] = ny * invN; basis[2][2] = nz * invN;
+          nrmQ10[0] = (int16_t)w3dQ10(basis[2][0]);
+          nrmQ10[1] = (int16_t)w3dQ10(basis[2][1]);
+          nrmQ10[2] = (int16_t)w3dQ10(basis[2][2]);
+        }
+        if (faceMode == 4) hybridQuadTerms3D(ctx, ctr, basis[0], hyb);
+      }
+    }
     float zAvg;
     if (za >= nearPlane && zb >= nearPlane && zc >= nearPlane) {
       d->vertexCount = 3;
@@ -2441,6 +2797,11 @@ static void faceEntityPass3D(int16_t ei, const XfFrameCtx3D* ctx, ViewVertex3D* 
       d->color[0] = colA;
       d->color[1] = colB;
       d->color[2] = colC;
+      if (faceMode >= 5) {
+        d->wpos[0][0] = pa->x * pa->iz; d->wpos[0][1] = pa->y * pa->iz;
+        d->wpos[1][0] = pb->x * pb->iz; d->wpos[1][1] = pb->y * pb->iz;
+        d->wpos[2][0] = pc->x * pc->iz; d->wpos[2][1] = pc->y * pc->iz;
+      }
       zAvg = (za + zb + zc) * 0.3333333f;
     } else {
       float clipPos[4][3];
@@ -2459,6 +2820,10 @@ static void faceEntityPass3D(int16_t ei, const XfFrameCtx3D* ctx, ViewVertex3D* 
         d->rv[ci] = clipV[ci] * izc;
         d->rz[ci] = izc;
         d->color[ci] = clipCol[ci];
+        if (faceMode >= 5) {
+          d->wpos[ci][0] = clipPos[ci][0] * izc;
+          d->wpos[ci][1] = clipPos[ci][1] * izc;
+        }
         zAvg += clipPos[ci][2];
       }
       zAvg *= (clipCount == 3) ? 0.3333333f : 0.25f;
@@ -2467,9 +2832,19 @@ static void faceEntityPass3D(int16_t ei, const XfFrameCtx3D* ctx, ViewVertex3D* 
     d->texW = tex ? tex->w : 0;
     d->texH = tex ? tex->h : 0;
     d->texMask = tex ? tex->mask : -1;
-    d->mode = mode;
+    d->mode = faceMode;
     d->flatColor = uniformColor;
     d->keyColor = -1;
+    if (faceMode >= 4) {
+      d->normPix = faceNormPix;
+      d->hybAmb[0] = ambU8[0]; d->hybAmb[1] = ambU8[1]; d->hybAmb[2] = ambU8[2];
+      d->lightMask = lightMask;
+      if (faceMode == 4) {
+        for (int c = 0; c < 3; c++) { d->hyb[c][0] = hyb[c][0]; d->hyb[c][1] = hyb[c][1]; d->hyb[c][2] = hyb[c][2]; }
+      } else {
+        for (int c = 0; c < 3; c++) { d->nrmQ10[c] = nrmQ10[c]; d->tbasQ10[c][0] = tbasQ10[c][0]; d->tbasQ10[c][1] = tbasQ10[c][1]; d->tbasQ10[c][2] = tbasQ10[c][2]; }
+      }
+    }
     d->zKey = zAvg;
     d->orderOff = e->order;
     d->zBand = 0;
@@ -2524,14 +2899,6 @@ static inline void lightAtPoint3D(const XfFrameCtx3D* ctx, float nx, float ny, f
   if (*lb > 1.0f) *lb = 1.0f; else if (*lb < 0.0f) *lb = 0.0f;
 }
 
-/*
- * Billboards are camera-facing quads, so all four corners share one viewZ and
- * the perspective-correct uv path reduces to plain uv. The light term is
- * evaluated once per billboard with the normal pointing back at the camera, and
- * the key color is the RGB565 texel value left transparent. Billboards get a
- * negative order bias because a keyed quad must land after the opaque geometry
- * at its depth, otherwise it would be painted over by whatever shares its bucket.
- */
 static void billboardPass3D(const XfFrameCtx3D* ctx, float* zLo, float* zHi) {
   static const int8_t cornerUV[4][2] = {{0,0},{1,0},{1,1},{0,1}};
   static const int8_t cornerTri[2][3] = {{0,1,2},{0,2,3}};
@@ -2624,6 +2991,12 @@ typedef struct {
   int32_t keyColor;
   int8_t mode;
   int8_t orderOff;
+  // Shading 4/5 payload, prepared once per plane per frame.
+  const uint16_t* normPix;  // null = constant plane normal
+  float tbas[3][3];         // view-space [T,B,N] rows from the plane rotation
+  int16_t tbasQ10[3][3];
+  int16_t nrmQ10[3];        // view-space plane normal, Q10
+  int16_t ambU8[3];         // ambient+emissive in light units 0..255
 } PlaneStyle3D;
 
 /* uv stays absolute in tile units so the texture never swims with the LOD grid,
@@ -2668,14 +3041,25 @@ static inline void planeBuildVert3D(const PlaneFrame3D* fr, float lu, float lv, 
 }
 
 static inline void planeFinishTri3D(const PlaneStyle3D* st, TriDraw3D* d, float zAvg,
-    float* zLo, float* zHi, float* zLoP, float* zHiP) {
+    float* zLo, float* zHi, float* zLoP, float* zHiP, uint8_t faceMode,
+    const int32_t hyb[3][3], uint8_t lightMask) {
   d->tex = st->tex ? st->tex->pixels : nullptr;
   d->texW = st->tex ? st->tex->w : 0;
   d->texH = st->tex ? st->tex->h : 0;
   d->texMask = st->tex ? st->tex->mask : -1;
-  d->mode = st->mode;
+  d->mode = faceMode;
   d->flatColor = st->flatColor;
   d->keyColor = st->keyColor;
+  if (faceMode >= 4) {
+    d->normPix = st->normPix;
+    d->hybAmb[0] = st->ambU8[0]; d->hybAmb[1] = st->ambU8[1]; d->hybAmb[2] = st->ambU8[2];
+    d->lightMask = lightMask;
+    if (faceMode == 4) {
+      for (int c = 0; c < 3; c++) { d->hyb[c][0] = hyb[c][0]; d->hyb[c][1] = hyb[c][1]; d->hyb[c][2] = hyb[c][2]; }
+    } else {
+      for (int c = 0; c < 3; c++) { d->nrmQ10[c] = st->nrmQ10[c]; d->tbasQ10[c][0] = st->tbasQ10[c][0]; d->tbasQ10[c][1] = st->tbasQ10[c][1]; d->tbasQ10[c][2] = st->tbasQ10[c][2]; }
+    }
+  }
   d->zKey = zAvg;
   d->orderOff = st->orderOff;
   d->zBand = 1;
@@ -2708,6 +3092,24 @@ static void planeFace3D(const XfFrameCtx3D* ctx, const PlaneStyle3D* st, const P
   float invN = (nv == 3) ? 0.3333333f : 0.25f;
   float meanU = sumU * invN, meanV = sumV * invN;
 
+  uint8_t faceMode = st->mode;
+  int32_t hyb[3][3] = {{0}};
+  uint8_t lightMask = 0;
+  if (faceMode >= 4) {
+    float ctr[3] = {(p0->x + p1->x + p2->x + (p3 ? p3->x : 0.0f)) * invN,
+                    (p0->y + p1->y + p2->y + (p3 ? p3->y : 0.0f)) * invN,
+                    (p0->z + p1->z + p2->z + (p3 ? p3->z : 0.0f)) * invN};
+    float radSq = 0.0f;
+    for (uint8_t k = 0; k < nv; k++) {
+      float dx = pts[k]->x - ctr[0], dy = pts[k]->y - ctr[1], dz = pts[k]->z - ctr[2];
+      float d2 = dx*dx + dy*dy + dz*dz;
+      if (d2 > radSq) radSq = d2;
+    }
+    lightMask = quadLightMask3D(ctx, ctr, radSq);
+    if (!lightMask) faceMode = 3;
+    else if (faceMode == 4) hybridQuadTerms3D(ctx, ctr, st->tbas[0], hyb);
+  }
+
   if (zmin >= nearPlane) {
     int32_t minx = p0->sx, maxx = p0->sx, miny = p0->sy, maxy = p0->sy;
     for (uint8_t k = 1; k < nv; k++) {
@@ -2726,9 +3128,13 @@ static void planeFace3D(const XfFrameCtx3D* ctx, const PlaneStyle3D* st, const P
       d->rv[k] = (float)planeUVQ3D(p->v, meanV) * p->iz;
       d->rz[k] = p->iz;
       d->color[k] = p->color;
+      if (faceMode >= 5) {
+        d->wpos[k][0] = p->x * p->iz;
+        d->wpos[k][1] = p->y * p->iz;
+      }
       zAvg += p->z;
     }
-    planeFinishTri3D(st, d, zAvg * invN, zLo, zHi, zLoP, zHiP);
+    planeFinishTri3D(st, d, zAvg * invN, zLo, zHi, zLoP, zHiP, faceMode, hyb, lightMask);
     return;
   }
 
@@ -2756,9 +3162,13 @@ static void planeFace3D(const XfFrameCtx3D* ctx, const PlaneStyle3D* st, const P
       d->rv[k] = clipV[k] * izc;
       d->rz[k] = izc;
       d->color[k] = clipCol[k];
+      if (faceMode >= 5) {
+        d->wpos[k][0] = clipPos[k][0] * izc;
+        d->wpos[k][1] = clipPos[k][1] * izc;
+      }
       zAvg += clipPos[k][2];
     }
-    planeFinishTri3D(st, d, zAvg * ((cc == 3) ? 0.3333333f : 0.25f), zLo, zHi, zLoP, zHiP);
+    planeFinishTri3D(st, d, zAvg * ((cc == 3) ? 0.3333333f : 0.25f), zLo, zHi, zLoP, zHiP, faceMode, hyb, lightMask);
     if (drawCount3D >= WORLD3D_MAX_TRIANGLES) return;
   }
 }
@@ -2814,6 +3224,14 @@ static void planePass3D(const XfFrameCtx3D* ctx, float* zLo, float* zHi, float* 
     const float lv = -(c[2]*ox + c[5]*oy + c[8]*oz);
 
     const bool lit = pl->lit != 0;
+    const int8_t sm = e->shading >= 0 ? e->shading : shadingMode3D;
+    const Texture3D* normTex = nullptr;
+    uint8_t pmode = tex ? (lit ? 2 : 3) : (lit ? 1 : 0);
+    if (tex && lit && ctx->activeLightCount > 0 && sm >= SHADING3D_HYBRID) {
+      normTex = matchedNormalTexture3D(pl->normalTextureIndex, tex);
+      if (sm == SHADING3D_PERPIXEL) pmode = 5;
+      else if (sm == SHADING3D_HYBRID && normTex) pmode = 4;
+    }
     PlaneFrame3D fr;
     fr.ctx = ctx;
     fr.c = c; fr.ox = ox; fr.oy = oy; fr.oz = oz;
@@ -2824,7 +3242,7 @@ static void planePass3D(const XfFrameCtx3D* ctx, float* zLo, float* zHi, float* 
     fr.invTileU = fastRecip3D(tileU);
     fr.invTileV = fastRecip3D(tileV);
     fr.projScale = ctx->projScale; fr.vpCx = ctx->vpCx; fr.vpCy = ctx->vpCy;
-    fr.lit = lit;
+    fr.lit = lit && pmode < 4;
     fr.base[0] = e->color[0]; fr.base[1] = e->color[1]; fr.base[2] = e->color[2];
     fr.lightBase[0] = ctx->ambient[0] + emissiveLight3D(e->emissive[0], 0);
     fr.lightBase[1] = ctx->ambient[1] + emissiveLight3D(e->emissive[1], 0);
@@ -2836,8 +3254,23 @@ static void planePass3D(const XfFrameCtx3D* ctx, float* zLo, float* zHi, float* 
     /* A keyed quad has to land after the opaque geometry that shares its depth,
      * otherwise the gap fill paints over its transparent texels. */
     st.orderOff = pl->keyColor >= 0 ? -1 : e->order;
-    st.mode = tex ? (lit ? 2 : 3) : (lit ? 1 : 0);
+    st.mode = pmode;
     st.flatColor = 0;
+    if (pmode >= 4) {
+      st.normPix = normTex ? normTex->pixels : nullptr;
+      st.tbas[0][0] = c[0]; st.tbas[0][1] = c[3]; st.tbas[0][2] = c[6];
+      st.tbas[1][0] = c[2]; st.tbas[1][1] = c[5]; st.tbas[1][2] = c[8];
+      st.tbas[2][0] = c[1]; st.tbas[2][1] = c[4]; st.tbas[2][2] = c[7];
+      quantizeBasisQ10(st.tbas, st.tbasQ10);
+      st.nrmQ10[0] = st.tbasQ10[2][0]; st.nrmQ10[1] = st.tbasQ10[2][1]; st.nrmQ10[2] = st.tbasQ10[2][2];
+      for (int ch = 0; ch < 3; ch++)
+        st.ambU8[ch] = (int16_t)clamp3DI((int32_t)(fr.lightBase[ch] * 255.0f + 0.5f), 0, 255);
+      /* A quad with no light in range downgrades to mode 3 per quad, which
+       * paints flatColor: it must carry the ambient term the pixel would have. */
+      st.flatColor = ((uint32_t)clamp3DI((int32_t)(fr.lightBase[0] * fr.base[0] + 0.5f), 0, 255) << 16)
+                   | ((uint32_t)clamp3DI((int32_t)(fr.lightBase[1] * fr.base[1] + 0.5f), 0, 255) << 8)
+                   | (uint32_t)clamp3DI((int32_t)(fr.lightBase[2] * fr.base[2] + 0.5f), 0, 255);
+    }
     if (!lit) {
       float lr = fr.lightBase[0], lg = fr.lightBase[1], lb = fr.lightBase[2];
       if (lr > 1.0f) lr = 1.0f; if (lg > 1.0f) lg = 1.0f; if (lb > 1.0f) lb = 1.0f;
@@ -2987,7 +3420,28 @@ void updateWorld3D(DISPLAY_T* display) {
     l->tx = -l->bx;
     l->ty = -l->by;
     l->tz = -l->bz;
-    if (l->r + l->g + l->b > 0.001f) activeLights[activeLightCount++] = le->compIndex;
+    if (l->r + l->g + l->b <= 0.001f) continue;
+    activeLights[activeLightCount++] = le->compIndex;
+    l->rQ = (int32_t)(l->r * 255.0f + 0.5f); if (l->rQ > 255) l->rQ = 255;
+    l->gQ = (int32_t)(l->g * 255.0f + 0.5f); if (l->gQ > 255) l->gQ = 255;
+    l->bQ = (int32_t)(l->b * 255.0f + 0.5f); if (l->bQ > 255) l->bQ = 255;
+    l->vxQ5 = w3dClampQ5(l->vx);
+    l->vyQ5 = w3dClampQ5(l->vy);
+    l->vzQ5 = w3dClampQ5(l->vz);
+    int32_t rq5 = (l->range > 0.0f) ? (int32_t)(l->range * 32.0f + 0.5f) : W3D_PIX_RANGE_Q5 + 1;
+    if (rq5 > W3D_PIX_RANGE_Q5) rq5 = W3D_PIX_RANGE_Q5;
+    if (rq5 < 1) rq5 = 1;
+    l->rangeQ5 = rq5;
+    l->rangeSqQ10 = rq5 * rq5;
+    l->invRangeQ15 = (1048576 + (rq5 >> 1)) / rq5; // round(2^20 / rangeQ5) == round(2^15 / range)
+    l->bwxQ10 = w3dQ10(l->bx);
+    l->bwyQ10 = w3dQ10(l->by);
+    l->bwzQ10 = w3dQ10(l->bz);
+    l->cosInnerQ10 = w3dQ10(l->cosInner);
+    l->cosOuterQ10 = w3dQ10(l->cosOuter);
+    float cidf = l->cosInvDelta;
+    if (!(cidf < 32.0f)) cidf = 32.0f; // also maps inf/nan (degenerate cone)
+    l->cosInvDeltaQ10 = (int32_t)(cidf * 1024.0f + 0.5f);
   }
   bool dynamicLighting = activeLightCount > 0;
 
@@ -3249,6 +3703,11 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
   uint8_t mode = t->mode;
   const uint16_t* texPix = t->tex;
   if ((mode == 2 || mode == 3) && !texPix) mode = (mode == 2) ? 1 : 0;
+  if ((mode == 4 || mode == 5) && !texPix) mode = 2;
+
+  float gx0 = t->wpos[i0][0], gy0 = t->wpos[i0][1];
+  float gx1 = t->wpos[i1][0], gy1 = t->wpos[i1][1];
+  float gx2 = t->wpos[i2][0], gy2 = t->wpos[i2][1];
 
   if (y0 > y1) {
     int32_t tv; uint32_t tc; float tf;
@@ -3258,6 +3717,8 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
     tf = v0; v0 = v1; v1 = tf;
     tf = w0; w0 = w1; w1 = tf;
     tc = c0; c0 = c1; c1 = tc;
+    tf = gx0; gx0 = gx1; gx1 = tf;
+    tf = gy0; gy0 = gy1; gy1 = tf;
   }
   if (y1 > y2) {
     int32_t tv; uint32_t tc; float tf;
@@ -3267,6 +3728,8 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
     tf = v1; v1 = v2; v2 = tf;
     tf = w1; w1 = w2; w2 = tf;
     tc = c1; c1 = c2; c2 = tc;
+    tf = gx1; gx1 = gx2; gx2 = tf;
+    tf = gy1; gy1 = gy2; gy2 = tf;
   }
   if (y0 > y1) {
     int32_t tv; uint32_t tc; float tf;
@@ -3276,6 +3739,8 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
     tf = v0; v0 = v1; v1 = tf;
     tf = w0; w0 = w1; w1 = tf;
     tc = c0; c0 = c1; c1 = tc;
+    tf = gx0; gx0 = gx1; gx1 = tf;
+    tf = gy0; gy0 = gy1; gy1 = tf;
   }
   if (y2 - y0 <= 0) return;
   int32_t syStart = (y0 + 255) >> 8;
@@ -3285,7 +3750,8 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
   if (syStart > syEnd) return;
 
   bool wantColor = (mode == 1 || mode == 2);
-  bool wantUV = (mode == 2 || mode == 3);
+  bool wantUV = (mode >= 2 && mode <= 5);
+  bool wantPos = (mode == 5);
 
   int32_t syV0 = (y0 + 255) >> 8;
   if (syV0 < 0) syV0 = 0;
@@ -3337,6 +3803,21 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
       sCu = (u2 - u1) * inv; sCv = (v2 - v1) * inv; sCw = (w2 - w1) * inv;
     }
   }
+  float sAgx = 0, sAgy = 0, sBgx = 0, sBgy = 0, sCgx = 0, sCgy = 0;
+  if (wantPos) {
+    if (dy02 > 0) {
+      float inv = 256.0f * fastRecip3D((float)dy02);
+      sAgx = (gx2 - gx0) * inv; sAgy = (gy2 - gy0) * inv;
+    }
+    if (dy01 > 0) {
+      float inv = 256.0f * fastRecip3D((float)dy01);
+      sBgx = (gx1 - gx0) * inv; sBgy = (gy1 - gy0) * inv;
+    }
+    if (dy12 > 0) {
+      float inv = 256.0f * fastRecip3D((float)dy12);
+      sCgx = (gx2 - gx1) * inv; sCgy = (gy2 - gy1) * inv;
+    }
+  }
 
   /* Screen-space interpolation is affine: both triangle edges start at the
    * same vertex, so a span's left-to-right attribute step is identical on
@@ -3350,7 +3831,8 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
   int32_t kDnC = midDn - syV1;
   int32_t stepUpR = 0, stepUpG = 0, stepUpB = 0, stepDnR = 0, stepDnG = 0, stepDnB = 0;
   float stepUpU = 0, stepUpV = 0, stepUpW = 0, stepDnU = 0, stepDnV = 0, stepDnW = 0;
-  if (wantColor || wantUV) {
+  float stepUpPX = 0, stepUpPY = 0, stepDnPX = 0, stepDnPY = 0;
+  if (wantColor || wantUV || wantPos) {
     int32_t spanUp = (x0 + sAx * kUp) - (x0 + sBx * kUp);
     if (spanUp != 0) {
       float invSpan = 256.0f * fastRecip3D((float)spanUp);
@@ -3364,6 +3846,11 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
         stepUpU = ((u0 + sAu * kUpF) - (u0 + sBu * kUpF)) * invSpan;
         stepUpV = ((v0 + sAv * kUpF) - (v0 + sBv * kUpF)) * invSpan;
         stepUpW = ((w0 + sAw * kUpF) - (w0 + sBw * kUpF)) * invSpan;
+      }
+      if (wantPos) {
+        float kUpF = (float)kUp;
+        stepUpPX = ((gx0 + sAgx * kUpF) - (gx0 + sBgx * kUpF)) * invSpan;
+        stepUpPY = ((gy0 + sAgy * kUpF) - (gy0 + sBgy * kUpF)) * invSpan;
       }
     }
     int32_t spanDn = (x0 + sAx * kDnA) - (x1 + sCx * kDnC);
@@ -3379,6 +3866,11 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
         stepDnU = ((u0 + sAu * kDnAF) - (u1 + sCu * kDnCF)) * invSpan;
         stepDnV = ((v0 + sAv * kDnAF) - (v1 + sCv * kDnCF)) * invSpan;
         stepDnW = ((w0 + sAw * kDnAF) - (w1 + sCw * kDnCF)) * invSpan;
+      }
+      if (wantPos) {
+        float kDnAF = (float)kDnA, kDnCF = (float)kDnC;
+        stepDnPX = ((gx0 + sAgx * kDnAF) - (gx1 + sCgx * kDnCF)) * invSpan;
+        stepDnPY = ((gy0 + sAgy * kDnAF) - (gy1 + sCgy * kDnCF)) * invSpan;
       }
     }
   }
@@ -3483,6 +3975,169 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
           uint32_t b5 = ((smp & 31) * (uint32_t)lightB5) >> 5;
           row[x] = __builtin_bswap16((uint16_t)((r5 << 11) | (g6 << 5) | b5));
           curUw += dUw; curVw += dVw; curW += dW;
+        }
+        if (keyed && runStart >= 0) markSpanMask3D(sy, runStart, px1);
+        break;
+      }
+      case 4: { // texture modulated by per-quad directional light sums x per-pixel normal map
+        float kaF = (float)kA, kbF = (float)kB;
+        float auA = u0 + sAu * kaF, avA = v0 + sAv * kaF, awA = w0 + sAw * kaF;
+        float auB, avB, awB;
+        if (lower) { auB = u1 + sCu * kbF; avB = v1 + sCv * kbF; awB = w1 + sCw * kbF; }
+        else { auB = u0 + sBu * kbF; avB = v0 + sBv * kbF; awB = w0 + sBw * kbF; }
+        float curUw = bIsLeft ? auB : auA, curVw = bIsLeft ? avB : avA, curW = bIsLeft ? awB : awA;
+        float dUw = lower ? stepDnU : stepUpU;
+        float dVw = lower ? stepDnV : stepUpV;
+        float dW = lower ? stepDnW : stepUpW;
+        float distF = (float)dist * 0.00390625f;
+        curUw += dUw * distF; curVw += dVw * distF; curW += dW * distF;
+        const uint16_t* nPix = t->normPix;
+        const int32_t (*hy)[3] = t->hyb;
+        int32_t ambR = t->hybAmb[0], ambG = t->hybAmb[1], ambB = t->hybAmb[2];
+        int32_t runStart = -1;
+        for (int32_t x = px0; x <= px1; x++) {
+          float f = (curW > 1e-12f) ? fastRecip3D(curW) : 0.0f;
+          int32_t uu = (int32_t)(curUw * f), vv = (int32_t)(curVw * f);
+          int32_t tx = (uu * texW) >> 16, ty = (vv * texH) >> 16;
+          if (texMask >= 0) { tx &= texMask; ty &= texMask; }
+          else { tx %= texW; if (tx < 0) tx += texW; ty %= texH; if (ty < 0) ty += texH; }
+          int32_t idx = ty * texW + tx;
+          uint32_t smp = __builtin_bswap16(texPix[idx]);
+          if (keyed) {
+            if (smp == key) {
+              if (runStart >= 0) { markSpanMask3D(sy, runStart, x - 1); runStart = -1; }
+              curUw += dUw; curVw += dVw; curW += dW; continue;
+            }
+            if (w3dDrawMask3D && runStart < 0) runStart = x;
+          }
+          int32_t nx, ny, nz;
+          if (nPix) {
+            uint32_t nrm = __builtin_bswap16(nPix[idx]);
+            nx = ((nrm >> 11) & 31) - 15;
+            ny = ((nrm >> 5) & 63) - 31;
+            nz = (nrm & 31) - 15;
+          } else { nx = 0; ny = 0; nz = 16; }
+          int32_t lr = ambR + ((hy[0][0]*nx + hy[0][1]*ny + hy[0][2]*nz) >> 10);          int32_t lg = ambG + ((hy[1][0]*nx + hy[1][1]*ny + hy[1][2]*nz) >> 10);
+          int32_t lb = ambB + ((hy[2][0]*nx + hy[2][1]*ny + hy[2][2]*nz) >> 10);
+          if (lr < 0) lr = 0; else if (lr > 255) lr = 255;
+          if (lg < 0) lg = 0; else if (lg > 255) lg = 255;
+          if (lb < 0) lb = 0; else if (lb > 255) lb = 255;
+          uint32_t r5 = (((smp >> 11) & 31) * (uint32_t)lr + 128) >> 8;
+          uint32_t g6 = (((smp >> 5) & 63) * (uint32_t)lg + 128) >> 8;
+          uint32_t b5 = ((smp & 31) * (uint32_t)lb + 128) >> 8;
+          row[x] = __builtin_bswap16((uint16_t)((r5 << 11) | (g6 << 5) | b5));
+          curUw += dUw; curVw += dVw; curW += dW;
+        }
+        if (keyed && runStart >= 0) markSpanMask3D(sy, runStart, px1);
+        break;
+      }
+      case 5: { // texture modulated by full per-pixel fixed-point light sums
+        float kaF = (float)kA, kbF = (float)kB;
+        float auA = u0 + sAu * kaF, avA = v0 + sAv * kaF, awA = w0 + sAw * kaF;
+        float auB, avB, awB;
+        if (lower) { auB = u1 + sCu * kbF; avB = v1 + sCv * kbF; awB = w1 + sCw * kbF; }
+        else { auB = u0 + sBu * kbF; avB = v0 + sBv * kbF; awB = w0 + sBw * kbF; }
+        float pwaxA = gx0 + sAgx * kaF, pwayA = gy0 + sAgy * kaF;
+        float pwaxB, pwayB;
+        if (lower) { pwaxB = gx1 + sCgx * kbF; pwayB = gy1 + sCgy * kbF; }
+        else { pwaxB = gx0 + sBgx * kbF; pwayB = gy0 + sBgy * kbF; }
+        float curUw = bIsLeft ? auB : auA, curVw = bIsLeft ? avB : avA, curW = bIsLeft ? awB : awA;
+        float curXw = bIsLeft ? pwaxB : pwaxA, curYw = bIsLeft ? pwayB : pwayA;
+        float dUw = lower ? stepDnU : stepUpU;
+        float dVw = lower ? stepDnV : stepUpV;
+        float dW = lower ? stepDnW : stepUpW;
+        float dXw = lower ? stepDnPX : stepUpPX;
+        float dYw = lower ? stepDnPY : stepUpPY;
+        float distF = (float)dist * 0.00390625f;
+        curUw += dUw * distF; curVw += dVw * distF; curW += dW * distF;
+        curXw += dXw * distF; curYw += dYw * distF;
+        const uint16_t* nPix = t->normPix;
+        int32_t runStart = -1;
+        for (int32_t x = px0; x <= px1; x++) {
+          float f = (curW > 1e-12f) ? fastRecip3D(curW) : 0.0f;
+          int32_t uu = (int32_t)(curUw * f), vv = (int32_t)(curVw * f);
+          int32_t tx = (uu * texW) >> 16, ty = (vv * texH) >> 16;
+          if (texMask >= 0) { tx &= texMask; ty &= texMask; }
+          else { tx %= texW; if (tx < 0) tx += texW; ty %= texH; if (ty < 0) ty += texH; }
+          int32_t idx = ty * texW + tx;
+          uint32_t smp = __builtin_bswap16(texPix[idx]);
+          if (keyed) {
+            if (smp == key) {
+              if (runStart >= 0) { markSpanMask3D(sy, runStart, x - 1); runStart = -1; }
+              curUw += dUw; curVw += dVw; curW += dW;
+              curXw += dXw; curYw += dYw;
+              continue;
+            }
+            if (w3dDrawMask3D && runStart < 0) runStart = x;
+          }
+          int32_t xQ5 = clamp3DI((int32_t)(curXw * f * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
+          int32_t yQ5 = clamp3DI((int32_t)(curYw * f * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
+          int32_t zQ5 = clamp3DI((int32_t)(f * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
+          int32_t nvx, nvy, nvz;
+          if (nPix) {
+            uint32_t nrm = __builtin_bswap16(nPix[idx]);
+            int32_t nx = (((nrm >> 11) & 31) - 15) << 6;
+            int32_t ny = (((nrm >> 5) & 63) - 31) << 5;
+            int32_t nz = ((nrm & 31) - 15) << 6;
+            const int16_t (*tb)[3] = t->tbasQ10;
+            nvx = (tb[0][0]*nx + tb[1][0]*ny + tb[2][0]*nz) >> 10;
+            nvy = (tb[0][1]*nx + tb[1][1]*ny + tb[2][1]*nz) >> 10;
+            nvz = (tb[0][2]*nx + tb[1][2]*ny + tb[2][2]*nz) >> 10;
+          } else { nvx = t->nrmQ10[0]; nvy = t->nrmQ10[1]; nvz = t->nrmQ10[2]; }
+          int32_t accR = t->hybAmb[0] << 10;
+          int32_t accG = t->hybAmb[1] << 10;
+          int32_t accB = t->hybAmb[2] << 10;
+          uint32_t lm = t->lightMask;
+          while (lm) {
+            int32_t slot = __builtin_ctz(lm);
+            lm &= lm - 1;            const Light3D* l = &lights3D[slot];
+            if (l->type == LIGHT3D_TYPE_DIRECTIONAL) {
+              int32_t ndl = (nvx * -l->bwxQ10 + nvy * -l->bwyQ10 + nvz * -l->bwzQ10) >> 10;
+              if (ndl <= 0) continue;
+              if (ndl > 1024) ndl = 1024;
+              accR += l->rQ * ndl; accG += l->gQ * ndl; accB += l->bQ * ndl;
+              continue;
+            }
+            int32_t dx = l->vxQ5 - xQ5;
+            if (dx > l->rangeQ5 || dx < -l->rangeQ5) continue;
+            int32_t dy = l->vyQ5 - yQ5;
+            if (dy > l->rangeQ5 || dy < -l->rangeQ5) continue;
+            int32_t dz = l->vzQ5 - zQ5;
+            if (dz > l->rangeQ5 || dz < -l->rangeQ5) continue;
+            uint32_t d2Q10 = (uint32_t)(dx*dx) + (uint32_t)(dy*dy) + (uint32_t)(dz*dz);            if (d2Q10 >= (uint32_t)l->rangeSqQ10) continue;
+            uint32_t rs = w3dRsqrtQ24(d2Q10);
+            int32_t distQ5 = (int32_t)(((int64_t)d2Q10 * rs) >> 24);
+            int32_t att = 1024 - (int32_t)(((int64_t)distQ5 * l->invRangeQ15) >> 10);
+            if (att <= 0) continue;
+            if (l->type == LIGHT3D_TYPE_SPOT) {
+              int64_t db = (int64_t)dx * l->bwxQ10 + (int64_t)dy * l->bwyQ10 + (int64_t)dz * l->bwzQ10;
+              int32_t ca = (int32_t)((-db * rs) >> 24); // (d.b)/dist as a Q10 cosine
+              if (ca <= l->cosOuterQ10) continue;
+              if (ca < l->cosInnerQ10) {
+                int32_t ct = ((ca - l->cosOuterQ10) * l->cosInvDeltaQ10) >> 10;
+                if (ct < 0) ct = 0; else if (ct > 1024) ct = 1024;
+                int32_t ct2 = (ct * ct) >> 10;
+                att = (att * ((ct2 * (3072 - 2 * ct)) >> 10)) >> 10;
+                if (att <= 0) continue;
+              }
+            }
+            int32_t dot = nvx * dx + nvy * dy + nvz * dz;
+            int32_t ndl = (int32_t)(((int64_t)dot * rs) >> 24);
+            if (ndl <= 0) continue;
+            if (ndl > 1024) ndl = 1024;
+            int32_t w = (ndl * att) >> 10;            accR += l->rQ * w; accG += l->gQ * w; accB += l->bQ * w;
+          }
+          int32_t lr = accR >> 10;
+          int32_t lg = accG >> 10;
+          int32_t lb = accB >> 10;          if (lr < 0) lr = 0; else if (lr > 255) lr = 255;
+          if (lg < 0) lg = 0; else if (lg > 255) lg = 255;
+          if (lb < 0) lb = 0; else if (lb > 255) lb = 255;
+          uint32_t r5 = (((smp >> 11) & 31) * (uint32_t)lr + 128) >> 8;
+          uint32_t g6 = (((smp >> 5) & 63) * (uint32_t)lg + 128) >> 8;
+          uint32_t b5 = ((smp & 31) * (uint32_t)lb + 128) >> 8;
+          row[x] = __builtin_bswap16((uint16_t)((r5 << 11) | (g6 << 5) | b5));
+          curUw += dUw; curVw += dVw; curW += dW;
+          curXw += dXw; curYw += dYw;
         }
         if (keyed && runStart >= 0) markSpanMask3D(sy, runStart, px1);
         break;

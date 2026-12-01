@@ -1150,6 +1150,11 @@ static int lua_wrapper_setMeshFlipped(lua_State* luaState) {
   return 0;
 }
 
+static int lua_wrapper_setMeshNormalTexture(lua_State* luaState) {
+  setMeshNormalTexture3D(luaL_checkinteger(luaState, 1), luaL_checkinteger(luaState, 2));
+  return 0;
+}
+
 static int lua_wrapper_createEntity(lua_State* luaState) {
   lua_pushinteger(luaState, createEntity3D(luaL_checkinteger(luaState, 1)));
   return 1;
@@ -1295,6 +1300,26 @@ static int lua_wrapper_setLightColor(lua_State* luaState) {
 
 static int lua_wrapper_setLightRange(lua_State* luaState) {
   setLightRange3D(luaL_checkinteger(luaState, 1), luaL_checknumber(luaState, 2));
+  return 0;
+}
+
+static int lua_wrapper_setShadingMode(lua_State* luaState) {
+  setShadingMode3D(luaL_checkinteger(luaState, 1));
+  return 0;
+}
+
+static int lua_wrapper_getShadingMode(lua_State* luaState) {
+  lua_pushinteger(luaState, getShadingMode3D());
+  return 1;
+}
+
+static int lua_wrapper_setEntityShadingMode(lua_State* luaState) {
+  setEntityShadingMode3D(luaL_checkinteger(luaState, 1), luaL_checkinteger(luaState, 2));
+  return 0;
+}
+
+static int lua_wrapper_setPlaneNormalTexture(lua_State* luaState) {
+  setPlaneNormalTexture3D(luaL_checkinteger(luaState, 1), luaL_checkinteger(luaState, 2));
   return 0;
 }
 
@@ -1472,6 +1497,7 @@ void initLua() {
   lua_register(luaState, "LoadTexture", (lua_CFunction) &lua_wrapper_loadTexture);
   lua_register(luaState, "FreeTexture", (lua_CFunction) &lua_wrapper_freeTexture);
   lua_register(luaState, "SetMeshTexture", (lua_CFunction) &lua_wrapper_setMeshTexture);
+  lua_register(luaState, "SetMeshNormalTexture", (lua_CFunction) &lua_wrapper_setMeshNormalTexture);
   lua_register(luaState, "SetMeshFlipped", (lua_CFunction) &lua_wrapper_setMeshFlipped);
   lua_register(luaState, "CreateEntity", (lua_CFunction) &lua_wrapper_createEntity);
   lua_register(luaState, "CreatePivot", (lua_CFunction) &lua_wrapper_createPivot);
@@ -1501,6 +1527,10 @@ void initLua() {
   lua_register(luaState, "SetLightCone", (lua_CFunction) &lua_wrapper_setLightCone);
   lua_register(luaState, "SetLightColor", (lua_CFunction) &lua_wrapper_setLightColor);
   lua_register(luaState, "SetLightRange", (lua_CFunction) &lua_wrapper_setLightRange);
+  lua_register(luaState, "SetShadingMode", (lua_CFunction) &lua_wrapper_setShadingMode);
+  lua_register(luaState, "GetShadingMode", (lua_CFunction) &lua_wrapper_getShadingMode);
+  lua_register(luaState, "SetEntityShadingMode", (lua_CFunction) &lua_wrapper_setEntityShadingMode);
+  lua_register(luaState, "SetPlaneNormalTexture", (lua_CFunction) &lua_wrapper_setPlaneNormalTexture);
   lua_register(luaState, "CreateBillboard", (lua_CFunction) &lua_wrapper_createBillboard);
   lua_register(luaState, "FreeBillboard", (lua_CFunction) &lua_wrapper_freeBillboard);
   lua_register(luaState, "PositionBillboard", (lua_CFunction) &lua_wrapper_positionBillboard);
