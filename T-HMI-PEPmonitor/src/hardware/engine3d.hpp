@@ -44,9 +44,18 @@
 //           map; fixed-point per-pixel dot. Needs a diffuse + normal texture.
 //  PERPIXEL full per-pixel lighting: position, distance, cone and normal per
 //           texel, fixed-point. Textured meshes and planes only.
+//  GRID     lights are evaluated once per frame on a coarse screen-space grid
+//           (SetShadingGridSize pixels per cell) with a depth test; every
+//           texel blends the 4 nearest samples. Lighting LOD is set by screen
+//           area, not tessellation. Textured meshes and planes only.
 #define SHADING3D_VERTEX 0
 #define SHADING3D_HYBRID 1
 #define SHADING3D_PERPIXEL 2
+#define SHADING3D_GRID 3
+
+// Screen-grid cell size limits for SetShadingGridSize (pixels per cell).
+#define SHADING3D_GRID_MIN 3
+#define SHADING3D_GRID_MAX 32
 
 void initWorld3D();
 void resetWorld3D();
@@ -115,6 +124,8 @@ void setLightRange3D(int16_t handle, float range);
 // the vertex pipeline.
 void setShadingMode3D(int mode);
 int getShadingMode3D();
+void setShadingGridSize3D(int cells);
+int getShadingGridSize3D();
 // Per-entity shading override; -1 reverts to the world default.
 void setEntityShadingMode3D(int16_t handle, int mode);
 

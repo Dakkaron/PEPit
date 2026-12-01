@@ -112,17 +112,25 @@ SetLightColor(lightHandle, r, g, b)     -- change a light's colour after creatio
 SetLightRange(lightHandle, range)       -- change reach; range 0 = infinite
 
 -- Shading: how light is sampled on a surface. VERTEXSHADING evaluates every
--- light at each vertex/quad centre (the original pipeline). HYBRIDSHADING keeps
--- that per-quad light sum but samples the surface normal per texel from a
+-- light at each vertex/quad centre (the original pipeline). HYBRIDSHADING
+-- samples every light at the quad's corners and interpolates the light sum
+-- across the face (Gouraud), while taking the surface normal per texel from a
 -- normal map. PERPIXELSHADING computes distance, attenuation, cone and normal
--- per texel. The last two need a textured, lit surface and a normal map that
--- matches the diffuse texture's size (meshes and planes only); without one
--- they fall back to VERTEXSHADING. They run in fixed point, so their result
--- matches the float model within a quantum rather than bit for bit.
+-- per texel. GRIDSHADING evaluates every light once per frame on a coarse
+-- screen-space grid (one sample per ShadingGridSize x ShadingGridSize pixel
+-- block, nearest depth wins) and blends the four nearest samples per texel:
+-- lighting detail then follows screen area instead of tessellation, so meshes
+-- can be simplified without losing the light gradients. HYBRIDSHADING needs a
+-- normal map matching the diffuse texture's size; PERPIXELSHADING and
+-- GRIDSHADING need only a textured, lit surface. All three run in fixed point,
+-- so their result matches the float model within a quantum rather than bit
+-- for bit.
 SetShadingMode(mode)                    -- world default: VERTEXSHADING (default),
-                                        -- HYBRIDSHADING or PERPIXELSHADING
+                                        -- HYBRIDSHADING, PERPIXELSHADING or GRIDSHADING
 GetShadingMode()                        -- the world default
 SetEntityShadingMode(entityHandle, mode) -- per-entity override; -1 inherits the world default
+SetShadingGridSize(pixels)              -- GRIDSHADING cell size, 3..32 (default 5)
+GetShadingGridSize()                    -- the current cell size
 
 -- Billboards: camera-facing quads for particles and effects, 64 slots. Their
 -- normal always faces the camera, so Rotate/Turn spin the image in the screen
