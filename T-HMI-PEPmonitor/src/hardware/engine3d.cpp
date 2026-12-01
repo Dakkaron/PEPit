@@ -2662,7 +2662,6 @@ static uint32_t xfEntityPass3D(int16_t ei, const XfFrameCtx3D* ctx, uint64_t* cu
 // Core 1 only: builds draw records from the xf scratch slice.
 static void faceEntityPass3D(int16_t ei, const XfFrameCtx3D* ctx, ViewVertex3D* vs, float* zLo, float* zHi) {
   Entity3D* e = &entities3D[ei];
-  if (getenv("W3DDBG")) printf("DBGentry ei=%d inUse=%d mesh=%d faces=%d\n", (int)ei, (int)e->inUse, (int)e->meshIndex, (int)drawCount3D);
   if (!e->inUse || e->hidden) return;
   if (e->meshIndex < 0 || e->meshIndex >= MESH3D_LIMIT || !meshes3D[e->meshIndex].inUse) return;
   Mesh3D* mesh = &meshes3D[e->meshIndex];

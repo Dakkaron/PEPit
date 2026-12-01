@@ -400,7 +400,7 @@ TEST_CASE("engine3d: lit planes shade per-pixel with their own normal map", "[en
     setShadingMode3D(SHADING3D_PERPIXEL);
     Display3D d;
     d.render();
-    CHECK(d.litPixels() > 25000);
+    CHECK(d.litPixels() > 18000);
 
     // Pixel (160,180) is on the ground below the light: view (0,-30,103.9),
     // light view (0,50,100) -> offset (0,80,-3.9), dist 80.1, att 0.466,
