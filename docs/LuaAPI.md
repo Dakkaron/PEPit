@@ -41,6 +41,11 @@ SetMeshEmissive(meshHandle, r, g, b)  -- additive self-light, default 0,0,0; an 
                                        -- mesh never renders dark, capped at its base color
 SetMeshTexture(meshHandle, textureHandle)  -- textureHandle -1 disables texture
 SetMeshFlipped(meshHandle, flipped)        -- flip winding for mirrored models
+SetMeshNormalTexture(meshHandle, textureHandle)  -- normal map, must be the same
+                                   -- size as the mesh's diffuse texture; -1 removes it.
+                                   -- Texels are 16-bit BMP RGB565 holding the normal
+                                   -- biased by (15, 31, 31) with unit length 16/32/16,
+                                   -- so a flat surface is the texel (15, 31, 31)
 
 -- Textures (16-bit BMP files, same loader as 2D sprites; up to 64 loaded)
 LoadTexture(path)                  -- texture handle
@@ -60,6 +65,8 @@ CreatePivot()                      -- entity handle, an invisible transform node
 CreatePlane(textureHandle, keyColor, lit, verts)  -- entity handle; textureHandle -1
                                     -- = flat entity color, keyColor -1 = no keying,
                                     -- lit defaults to 1, verts defaults to 48
+SetPlaneNormalTexture(planeHandle, textureHandle)  -- normal map, same size as the
+                                    -- plane's diffuse texture; -1 removes it
 FreeEntity(entityHandle)
 MoveEntity(entityHandle, x, y, z)  -- translate along the entity's own rotated axes
 PositionEntity(entityHandle, x, y, z)
@@ -103,6 +110,19 @@ SetLightDirection(lightHandle, dx, dy, dz)   -- aim the entity at a direction ve
 SetLightCone(lightHandle, innerAngle, outerAngle) -- spot cone in degrees
 SetLightColor(lightHandle, r, g, b)     -- change a light's colour after creation
 SetLightRange(lightHandle, range)       -- change reach; range 0 = infinite
+
+-- Shading: how light is sampled on a surface. VERTEXSHADING evaluates every
+-- light at each vertex/quad centre (the original pipeline). HYBRIDSHADING keeps
+-- that per-quad light sum but samples the surface normal per texel from a
+-- normal map. PERPIXELSHADING computes distance, attenuation, cone and normal
+-- per texel. The last two need a textured, lit surface and a normal map that
+-- matches the diffuse texture's size (meshes and planes only); without one
+-- they fall back to VERTEXSHADING. They run in fixed point, so their result
+-- matches the float model within a quantum rather than bit for bit.
+SetShadingMode(mode)                    -- world default: VERTEXSHADING (default),
+                                        -- HYBRIDSHADING or PERPIXELSHADING
+GetShadingMode()                        -- the world default
+SetEntityShadingMode(entityHandle, mode) -- per-entity override; -1 inherits the world default
 
 -- Billboards: camera-facing quads for particles and effects, 64 slots. Their
 -- normal always faces the camera, so Rotate/Turn spin the image in the screen
