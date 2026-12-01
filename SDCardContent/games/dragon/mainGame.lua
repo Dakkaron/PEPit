@@ -21,13 +21,17 @@ end
 local shadeTap = IsTouchInZone(shadeTapZone[1], shadeTapZone[2], shadeTapZone[3], shadeTapZone[4])
 if (jb and not shadeBtnPrev) or (shadeTap and not shadeTapPrev) then
   shadeMode = shadeMode + 1
-  if shadeMode > 2 then
+  if shadeMode > 4 then
     shadeMode = 0
   end
   if SetShadingMode then
     SetShadingMode(shadeMode)
   end
-  SerialPrintln("dragon shading mode " .. shadeMode)
+  local grid = SHADE_GRID[shadeMode + 1]
+  if grid > 0 and SetShadingGridSize then
+    SetShadingGridSize(grid)
+  end
+  SerialPrintln("dragon shading mode " .. shadeMode .. " grid " .. grid)
 end
 shadeBtnPrev = jb
 shadeTapPrev = shadeTap
@@ -390,7 +394,7 @@ SetTextSize(1)
 
 if shadeMode > 0 then
   SetTextColor(rgb(140, 190, 255))
-  DrawString(shadeMode == 1 and "shade hybrid" or "shade pixel", 6, 30)
+  DrawString(SHADE_NAME[shadeMode + 1], 6, 30)
 end
 
 for i = #floats, 1, -1 do
