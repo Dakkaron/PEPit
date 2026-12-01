@@ -9,7 +9,7 @@
  */
 
 #include "xpt2046.h"
-#include "autonav.h"
+#include "autoSelection.h"
 #include <SDL2/SDL.h>
 #include <algorithm>
 #include <cstdio>
@@ -57,20 +57,6 @@ void setTouchDisplayParams(int w, int h, int scale) {
     g_scaleFactor = scale;
 }
 
-// Simulated touch press/release for the auto-nav (shim/autonav.cpp).
-// Same channel as the MCP TOUCH_DOWN/TOUCH_UP commands: the pending flag is
-// consumed at the next frame boundary in updateMouseState(). Display coords.
-void simTouchPress(int x, int y) {
-    g_simX = x;
-    g_simY = y;
-    g_simDown = true;
-    g_simPending = true;
-}
-
-void simTouchRelease() {
-    g_simDown = false;  // g_simActive clears at the next frame boundary
-}
-
 // Shim functions invoked by the MCP / control-file input processor
 extern void setJoystickOverride(bool active, uint16_t adcX, uint16_t adcY, bool btnPressed);
 extern void clearJoystickOverride();
@@ -89,6 +75,9 @@ extern void notifyKeyDown(SDL_Event* evt);
 //        TOUCH_MOVE <x> <y>   Move touch while pressed (drag)
 //        TOUCH_UP              Release touch
 //        JOYSTICK <adcX> <adcY> <btn>   Joystick override (adc: center 32768, extremes 0/65535; btn: 0=pressed, 1=released)
+//                                         Channels, not game-facing axes: the physical joystick is mounted
+//                                         90 deg rotated, so the firmware maps adcY -> GetJoystickX() and
+//                                         adcX (inverted) -> GetJoystickY().
 //        PRESSURE <rawUnits>  Set the injected pressure sensor raw value (post-tare readChannel
 //                             units; the firmware derives percent = raw / (65 * taskTargetStrength),
 //                             so 195000 = 100% of a 30 target, 0 = idle). The MCP tool
@@ -96,6 +85,13 @@ extern void notifyKeyDown(SDL_Event* evt);
 //        SHOT                  Capture screenshot framebuffer
 //        REC                   Toggle gameplay video recording (framebuffer-fed, headless-safe)
 //        QUIT                  Request graceful quit (g_requestQuit = 1)
+//        SELECT <profile> <game> Arm the firmware's programmatic menu selection
+//                             (src/autoSelection.h): case-insensitive names or 0-based slot
+//                             indexes; "-" or an omitted half leaves that stage manual. The next
+//                             selection page shown resolves them and returns the slot itself,
+//                             so no simulated touch is involved. Same line format as the serial
+//                             "startgame" command: <profile> may be quoted when it contains a
+//                             space, otherwise the first token is the profile and the rest the game.
 //   2. Legacy headless test file: /tmp/pepit_touch — "CLICK <x> <y>" (single click)
 //
 // Concurrency protocol (race-safe): the reader claims the file with an
@@ -157,6 +153,11 @@ static void dispatchControlLine(const char* buf) {
         toggleRecording();
     } else if (strcmp(cmd, "QUIT") == 0) {
         g_requestQuit = 1;
+    } else if (strcmp(cmd, "SELECT") == 0) {
+        // Menu fast-path: arm the firmware's programmatic selection (src/autoSelection.h).
+        // Same line format as the serial "startgame" command, so share its parser.
+        const char* args = strchr(buf, ' ');
+        if (args != nullptr) armFromSelectionLine(args);
     } else if (strcmp(cmd, "CLICK") == 0) {
         // Legacy /tmp/pepit_touch single-click format
         int sx, sy;
@@ -210,12 +211,6 @@ static void updateMouseState() {
 
     // Check for new simulated input commands
     checkSimulatedInput();
-
-    // Auto-nav: when --profile/--game were given, tap the requested menu
-    // slot as soon as the firmware's selection page appears. Runs from
-    // inside the original blocking selection loops (they query touch every
-    // iteration), so no external navigation is needed.
-    autoNavTick();
 
     SDL_Window* window = getSDLWindow();
     if (!window) return;

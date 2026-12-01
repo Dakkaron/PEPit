@@ -5,6 +5,7 @@ Tools:
   - pepit_session_start   : start the headless peppit_compat child process
   - pepit_session_status  : current session state (running / system state)
   - pepit_screenshot      : capture framebuffer -> image content for the agent
+  - pepit_select          : arm programmatic profile/game selection (no taps)
   - pepit_touch_start     : touch down at (x, y) display coordinates (0-320 / 0-240)
   - pepit_touch_move      : touch move / drag while down
   - pepit_touch_stop      : touch up
@@ -186,8 +187,10 @@ server = MCPServer(name="pepit_compat", version="0.1.0")
 
 @server.tool(name="pepit_session_start", description="Start a headless emulated PEPit session (pepit_compat via SDL dummy driver). "
               "Optional profile/game drop straight into a game: pass the profile name (profiles.ini `name`) or 0-based "
-              "slot index, and the game name (gameconfig.ini `name`) or 0-based slot index. Without them the session "
-              "stops at the profile-selection menu for manual navigation.")
+              "slot index, and the game name (gameconfig.ini `name`) or 0-based slot index. These are resolved by the "
+              "firmware itself (case-insensitive names), and a game resolved this way skips its description screen. "
+              "Without them the session stops at the profile-selection menu for manual navigation; "
+              "pepit_select arms the same capability after launch.")
 def pepit_session_start(data_dir: str = "/tmp/opencode/pepit_data",
                         profile: str | None = None,
                         game: str | None = None) -> str:
@@ -223,6 +226,17 @@ def pepit_session_status() -> str:
     running = _child_running()
     state = _get_system_state()
     return json.dumps({"running": running, "systemState": state})
+
+
+@server.tool(name="pepit_select", description="Arm the firmware's programmatic menu selection (the same capability as --profile/--game and the serial command 'startgame'): the selection page returns the slot whose entry name matches, with no simulated touch, and a game resolved this way skips its description screen. Names are matched case-insensitively against the page entries, or as a 0-based slot index; '-' leaves that stage interactive. Quoting is handled here, so a name containing a space works. Takes effect on the next selection page shown (a page already displayed re-checks on each loop iteration).")
+def pepit_select(profile: str, game: str = "-") -> str:
+    if not _child_running():
+        return "Session not running"
+    # The control-file line splits at the first space, so a profile name holding
+    # one has to be quoted for the parser to keep it whole.
+    profile_arg = f'"{profile}"' if " " in profile else profile
+    ok = _write_control_acked(f"SELECT {profile_arg} {game}")
+    return f"Selection armed: profile={profile!r} game={game!r}" + ("" if ok else " (WARNING: not confirmed received)")
 
 
 @server.tool(name="pepit_screenshot", description="Capture a screenshot of the emulated PEPit screen and return it as image content for the agent.")

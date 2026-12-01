@@ -8,13 +8,14 @@ Phases:
   play     : loop  shot -> extract -> decide (rulebot | llm) -> apply
   finish   : release inputs, write the summary
 
-Menu fast path (autonav): pepit_compat accepts --profile/--game and makes
-the firmware pick them itself (shim/autonav.cpp). When a session was
-launched with those flags (auto_profile/auto_game set here), the profile
-and gamesel phases WAIT for the firmware to advance and only tap as a
-fallback if the page is still up after a grace window — the shim stops
-tapping permanently once it gives up, so a fallback tap can never collide
-with one of its.
+Menu fast path (autonav): pepit_compat accepts --profile/--game and the
+firmware resolves them itself (src/autoSelection.h): the selection page returns
+the slot the name matches, with no simulated taps, and an auto-selected game
+skips its description screen. When a session was launched with those flags
+(auto_profile/auto_game set here), the profile and gamesel phases WAIT for the
+firmware to advance and only tap as a fallback if the name could not be resolved
+(the firmware logs "not resolved" and disarms that stage), so a fallback tap can
+never collide with an auto selection.
 
 Decision sources:
   rulebot : deterministic game heuristics (games/*.py)
@@ -56,10 +57,9 @@ RE_GAME_COUNT = re.compile(r"Number of games: (\d+)")
 RE_ROTATE = re.compile(r"##### DISPLAY ROTATE ######")
 RE_ROTATING_TO = re.compile(r"Rotating to: ([A-Za-z+ ]+?)\s*$")
 RE_TARGET_DUR = re.compile(r"Target Duration: (\d+)")
-# autonav (shim/autonav.cpp) terminal lines — after any of these the shim
-# will never tap that stage again, so the runner may fall back to a tap.
-RE_AUTONAV_TERMINAL = re.compile(
-    r"\[autoNav\] (profile|game): (gave up after retries|not resolved|not selectable)")
+# autonav (src/autoSelection.h) terminal lines — after any of these the firmware
+# will not select that stage programmatically, so the runner may fall back to a tap.
+RE_AUTONAV_TERMINAL = re.compile(r"\[autoNav\] (profile|game): not resolved")
 # The shim emits PRE_SETUP_MARKER once per process (right before setup())
 # and an exit line when it dies (shim/main.cpp). The firmware log is
 # SHARED across sessions — every session appends to the same file — so a
@@ -181,7 +181,8 @@ class LogFollower:
         self.rotate_pending = 0     # "##### DISPLAY ROTATE ######" seen
         self.next_task = None       # "Rotating to: X"
         self.target_duration_ms = None
-        # autonav stage -> True once its shim gave up (terminal; no more taps)
+        # autonav stage -> True once the firmware failed to resolve it (terminal;
+        # a fallback tap is safe)
         self.autonav_terminal = {"profile": False, "game": False}
 
     def read(self) -> str:
@@ -524,16 +525,16 @@ class PolicyRunner:
         return False
 
     def _wait_autonav(self, targets, timeout=30.0):
-        """Wait for the shim's autonav to move us out of the current menu
-        page into one of `targets` (a set of systemStates).
+        """Wait for the firmware's programmatic selection (autonav) to move us out
+        of the current menu page into one of `targets` (a set of systemStates).
 
         Returns (result, last_state):
           "done"     — firmware advanced into a target state
-          "gave_up"  — the shim logged a terminal failure for this stage and
-                       will never tap again — a fallback tap is safe
-          "timeout"  — neither happened within `timeout`; the caller must
-                       check `last_state` before tapping (a shim still
-                       mid-retry must not be second-guessed)
+          "gave_up"  — the firmware logged a terminal "not resolved" for this
+                       stage: it will not select it, so a fallback tap is safe
+          "timeout"  — neither happened within `timeout`; the caller must check
+                       `last_state` before tapping (the resolution may still be
+                       pending on a page that has not been drawn yet)
         """
         key = "profile" if self.phase == "profile" else "game"
         deadline = time.monotonic() + timeout
@@ -560,11 +561,10 @@ class PolicyRunner:
         if self.profiles:
             self.ctx["task_profile"] = self.profiles[self.profile_index]
         if self.auto_profile:
-            # The firmware navigates this page itself (autonav). Wait for it
-            # to advance. The fallback tap below is only reached when the
-            # shim declared a terminal failure (or the window expired with
-            # the page still up) — it never fires while the shim is still
-            # retrying, so the two tap sources cannot collide.
+            # The firmware resolves this page itself (autonav). Wait for it to
+            # advance; the fallback tap below is only reached once the firmware
+            # logged "not resolved" for this stage (or the window expired with
+            # the page still up), so it never races an auto selection.
             res, st = self._wait_autonav({STATE_GAMESEL, STATE_RUNNING})
             if st in (STATE_GAMESEL, STATE_RUNNING):
                 return True  # includes manometer mode (skips game selection)
@@ -573,17 +573,18 @@ class PolicyRunner:
             if st != STATE_PROFILE:
                 self.error = f"profile: session left the menu (state {st})"
                 return False
-            # still on the profile page: the shim gave up — classic fallback
+            # still on the profile page: the firmware could not resolve it — classic fallback
         return self._select_via_tap(self.profile_index, len(self.profiles),
                                      STATE_GAMESEL, STATE_PROFILE)
 
     def _phase_gamesel(self):
         self.phase = "gamesel"
         if self.auto_game:
-            # The firmware navigates this page itself (autonav) — wait for it
-            # to start the game; fallback tap only if the shim gave up and
-            # the page is still up (see _phase_profile for the collision
-            # argument; _wait_autonav keys on self.phase, set above).
+            # The firmware resolves this page itself (autonav) — wait for it to
+            # start the game; the fallback tap only runs if the firmware could
+            # not resolve the name and the page is still up (see _phase_profile
+            # for the collision argument; _wait_autonav keys on self.phase, set
+            # above).
             res, st = self._wait_autonav(
                 {STATE_RUNNING, STATE_ENDING, STATE_WIN})
             if st in (STATE_RUNNING, STATE_ENDING, STATE_WIN):

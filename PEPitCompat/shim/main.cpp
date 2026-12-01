@@ -29,8 +29,9 @@
 #include <unistd.h>
 #include <limits.h>
 
-// Auto-nav (menu fast-path): --profile/--game direct start, see shim/autonav.h
-#include "autonav.h"
+// Menu fast-path: --profile/--game arm the firmware's own selection logic
+// (src/autoSelection.h), so the same capability exists on the device.
+#include "autoSelection.h"
 
 // Shim initialization functions (declared in respective shim files)
 extern void initDisplay(SDL_Window** window, SDL_Renderer** renderer);
@@ -118,14 +119,13 @@ static void printUsage(const char* progName) {
     fprintf(stderr, "                                QUIT (default: /tmp/pepit_control). Use a distinct\n");
     fprintf(stderr, "                                path per instance when running several at once, so\n");
     fprintf(stderr, "                                they do not consume each other's commands\n");
-    fprintf(stderr, "  -p, --profile <name|id>       Drop straight in: select this profile on the\n");
-    fprintf(stderr, "                                profile page (by profiles.ini `name`, or 0-based\n");
-    fprintf(stderr, "                                slot index; index must be < 8) instead of waiting\n");
-    fprintf(stderr, "                                for menu input\n");
-    fprintf(stderr, "      --game <name|id>          Drop straight in: select this game on the game\n");
-    fprintf(stderr, "                                page (by gameconfig.ini `name`, or 0-based slot\n");
-    fprintf(stderr, "                                index; index must be < 8) instead of waiting for\n");
-    fprintf(stderr, "                                menu input\n");
+    fprintf(stderr, "  -p, --profile <name|id>       Drop straight in: the firmware selects this\n");
+    fprintf(stderr, "                                profile on the profile page (case-insensitive\n");
+    fprintf(stderr, "                                profiles.ini `name`, or 0-based slot index)\n");
+    fprintf(stderr, "                                instead of waiting for menu input\n");
+    fprintf(stderr, "      --game <name|id>          Same for the game page (gameconfig.ini `name`);\n");
+    fprintf(stderr, "                                a game selected this way skips its description\n");
+    fprintf(stderr, "                                screen\n");
     fprintf(stderr, "  -W, --wip                     Use the WIPSDCardContent/ staging directory as the\n");
     fprintf(stderr, "                                whole SD content root instead of --data-dir. Found\n");
     fprintf(stderr, "                                by searching the current directory and up to 4\n");
@@ -341,9 +341,10 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    // Register auto-nav targets (menu fast-path). Names are resolved lazily
-    // when each selection page appears, so this is safe to call before setup().
-    autoNavConfigure(autoProfile, autoGame);
+    // Register the menu fast-path targets before setup(): each selection page
+    // resolves them on its first iteration.
+    if (autoProfile) setAutoSelectionTarget(AUTO_STAGE_PROFILE, String(autoProfile));
+    if (autoGame) setAutoSelectionTarget(AUTO_STAGE_GAME, String(autoGame));
 
     // Initialize SDL2 (window + renderer)
     SDL_Window* window = nullptr;

@@ -14,6 +14,7 @@
 #include "systemStateHandler.h"
 #include "hardware/wifiHandler.h"
 #include "systemconfig.h"
+#include "autoSelection.h"
 #include "joystickHandler.h"
 #include "hardware/engine3d.hpp"
 
@@ -1085,6 +1086,8 @@ int16_t displayGameSelection(DISPLAY_T* display, uint16_t nr, uint32_t requiredT
     lastMs = ms;
     ms = millis();
     handleSerial();
+    int32_t autoSelection = checkAutoSelection(AUTO_STAGE_GAME, selectionNames, nr);
+    if (autoSelection != -1) return autoSelection;
     int32_t previousJoystickSelection = joystickSelection;
     boolean joystickSelected = updateJoystickSelection(&joystickSelection, nr-1);
     if (joystickSelection != previousJoystickSelection && joystickSelection >= 0
@@ -1430,6 +1433,8 @@ int16_t displayProfileSelection(DISPLAY_T* display, uint16_t nr, String* errorMe
     lastMs = ms;
     ms = millis();
     handleSerial();
+    int32_t autoSelection = checkAutoSelection(AUTO_STAGE_PROFILE, selectionNames, nr);
+    if (autoSelection != -1) return autoSelection;
     if (systemupdateAvailableStatus == FIRMWARE_UPDATE_CHECK_RUNNING) {
       String throbber = "";
       uint32_t throbNr = (millis()/300L)%4;
