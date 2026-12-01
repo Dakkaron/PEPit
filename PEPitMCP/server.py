@@ -265,11 +265,21 @@ def pepit_touch_stop() -> str:
     return "Touch up" + ("" if ok else " (WARNING: not confirmed received)")
 
 
-@server.tool(name="pepit_joystick_control", description="Control the emulated joystick: axis values in ADC space (center 32768, extremes 0/65535) and button (0=pressed, 1=released).")
+# The physical joystick is mounted 90 degrees rotated, so the firmware maps raw adc_y to
+# GetJoystickX() and raw adc_x (inverted) to GetJoystickY(). The tool stays in raw ADC space
+# (that is the wire protocol); it reports the derived game-facing values so a caller can see
+# which channel a deflection actually reaches instead of guessing.
+def _game_facing_axes(adc_x: int, adc_y: int) -> tuple[float, float]:
+    return (adc_y - 32768) / 32768, -(adc_x - 32768) / 32768
+
+
+@server.tool(name="pepit_joystick_control", description="Control the emulated joystick. x and y are raw ADC channels (center 32768, extremes 0/65535) - NOT the axes lua games see: the physical joystick is mounted 90 degrees rotated, so GetJoystickX() reads channel y and GetJoystickY() reads channel x inverted (firmware applies a 0.05 deadzone to both). To steer a game laterally, deflect channel y. button: true = pressed. The result reports the game-facing values as well.")
 def pepit_joystick_control(x: int, y: int, button_pressed: bool) -> str:
     btn = 0 if button_pressed else 1
     _write_control(f"JOYSTICK {x} {y} {btn}")
-    return f"Joystick set to adc=({x}, {y}) button_pressed={button_pressed}"
+    jx, jy = _game_facing_axes(x, y)
+    return (f"Joystick adc=({x}, {y}) button_pressed={button_pressed} -> "
+            f"game-facing GetJoystickXY=({jx:.3f}, {jy:.3f})")
 
 
 @server.tool(name="pepit_set_pressure", description="Set the emulated air-pressure sensor value. 0 = idle, ~32.5 = ~50% of target, ~65 = ~100% of target. A blow counts once its duration exceeds the task's target duration while above the minimum pressure.")
