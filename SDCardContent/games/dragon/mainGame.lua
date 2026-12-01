@@ -12,7 +12,25 @@ end
 local jx, jy = GetJoystickXY()
 local tx = GetTouchX()
 local ty = GetTouchY()
-local touching = IsTouchInZone(0, 0, 320, 240) and not IsTouchInZone(240, 210, 80, 30)
+local touching = IsTouchInZone(0, 0, 320, 240) and not IsTouchInZone(240, 210, 80, 30) and not IsTouchInZone(0, 210, 80, 30)
+
+local jb = false
+if IsJoystickPresent() ~= 0 then
+  jb = GetJoystickButton()
+end
+local shadeTap = IsTouchInZone(shadeTapZone[1], shadeTapZone[2], shadeTapZone[3], shadeTapZone[4])
+if (jb and not shadeBtnPrev) or (shadeTap and not shadeTapPrev) then
+  shadeMode = shadeMode + 1
+  if shadeMode > 2 then
+    shadeMode = 0
+  end
+  if SetShadingMode then
+    SetShadingMode(shadeMode)
+  end
+  SerialPrintln("dragon shading mode " .. shadeMode)
+end
+shadeBtnPrev = jb
+shadeTapPrev = shadeTap
 
 local mdx = 0
 local mdz = 0
@@ -370,6 +388,11 @@ DrawCircle(coinX, 13, 8, rgb(128, 96, 34))
 FillCircle(coinX - 3, 10, 3, rgb(246, 216, 126))
 SetTextSize(1)
 
+if shadeMode > 0 then
+  SetTextColor(rgb(140, 190, 255))
+  DrawString(shadeMode == 1 and "shade hybrid" or "shade pixel", 6, 30)
+end
+
 for i = #floats, 1, -1 do
   local fl = floats[i]
   local age = (Ms or 0) - fl.t
@@ -400,6 +423,7 @@ end
 if (Ms or 0) < 4000 then
   SetTextColor(rgb(210, 210, 210))
   DrawString("stick/touch walk, blow lights", 70, 178)
+  DrawString("lower-left tap / stick press: shading", 40, 192)
 end
 
 if DEBUG then

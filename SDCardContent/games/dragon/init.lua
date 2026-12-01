@@ -412,6 +412,10 @@ texSkin = loadTex("gfx/skin.bmp")
 texWood = loadTex("gfx/wood.bmp")
 texFlameSprite = loadTex("gfx/flame_sprite.bmp")
 texGround = loadTex("gfx/ground.bmp")
+texGroundNormal = -1
+if SetPlaneNormalTexture then
+  texGroundNormal = loadTex("gfx/ground_normal.bmp")
+end
 
 if texSkin >= 0 then
   SetMeshTexture(bodyMesh, texSkin)
@@ -563,6 +567,9 @@ end
 if groundEnt >= 0 then
   entityCount = entityCount + 1
   ScaleEntity(groundEnt, GROUND_SNAP, 1, GROUND_SNAP)
+  if texGroundNormal >= 0 and SetPlaneNormalTexture then
+    SetPlaneNormalTexture(groundEnt, texGroundNormal)
+  end
 else
   SerialPrintln("dragon: CreatePlane FAILED, ground falls back to mesh tile")
   local gm = LoadMesh("models/ground_tile.obj")
@@ -570,6 +577,14 @@ else
     gm = CreateQuad(128, 128)
   end
   groundEnt = newEnt(gm)
+end
+
+shadeMode = 0
+shadeBtnPrev = false
+shadeTapPrev = false
+shadeTapZone = {0, 210, 80, 30}
+if SetShadingMode then
+  SetShadingMode(shadeMode)
 end
 
 function snapGrid()
