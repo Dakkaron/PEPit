@@ -972,11 +972,42 @@ Sets the text size multiplier (1 = normal).
 **Returns:** nothing.
 
 ### `SetTextDatum(datum)`
-Sets the text datum (anchor point) used for positioning.
+Sets the text datum (anchor point) used for positioning. The datum decides which point of the string the
+`(x, y)` passed to `DrawString`/`Print` refers to, so it replaces manual width math for alignment.
 
-| Param   | Type | Description                          |
-|---------|------|--------------------------------------|
-| `datum` | int  | Datum flag (see TFT_eSPI text datum) |
+`datum = horizontal * anchor + vertical * anchor`, i.e. `datum % 3` is the horizontal anchor and
+`datum / 3` the vertical anchor:
+
+| `datum % 3` | Horizontal anchor      |
+|-------------|------------------------|
+| 0           | left edge of the string |
+| 1           | centre of the string    |
+| 2           | right edge of the string |
+
+| `datum / 3` | Vertical anchor (free font) |
+|-------------|-----------------------------|
+| 0           | top of the glyphs           |
+| 1           | vertical middle             |
+| 2           | baseline                    |
+
+| Value | Name       | Meaning            |
+|-------|------------|--------------------|
+| 0     | `TL_DATUM` | top left (default) |
+| 1     | `TC_DATUM` | top centre         |
+| 2     | `TR_DATUM` | top right          |
+| 3     | `ML_DATUM` | middle left        |
+| 4     | `MC_DATUM` | middle centre      |
+| 5     | `MR_DATUM` | middle right       |
+| 6     | `BL_DATUM` | bottom left        |
+| 7     | `BC_DATUM` | bottom centre      |
+| 8     | `BR_DATUM` | bottom right       |
+
+For the game font (`MYFONT5x7`) the glyph advance is `6 * textsize` px per character (6 at size 1, 12 at
+size 2), so a two-part string drawn in two colours is centered by splitting that advance: the first part
+occupies `6 * textsize * #part1` px, the second `6 * textsize * #part2` px.
+
+Datum is state: it stays set for later `DrawString` calls, so reset it with `SetTextDatum(0)` when a later
+draw needs the default anchor.
 
 **Returns:** nothing.
 
