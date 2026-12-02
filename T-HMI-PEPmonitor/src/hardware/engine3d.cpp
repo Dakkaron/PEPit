@@ -2687,9 +2687,8 @@ static void gridFillTri3D(const XfFrameCtx3D* ctx, const TriDraw3D* d) {
         int64_t sum = bA + bB + bC;
         if (sum < 0) sum = -sum;
         if (sum == 0) continue;
-        const float fa = (float)((double)bA / (double)sum);
-        const float fb = (float)((double)bB / (double)sum);
-        const float fc = (float)((double)bC / (double)sum);
+        const float invS = fastRecip3D((float)sum);
+        const float fa = (float)bA * invS, fb = (float)bB * invS, fc = (float)bC * invS;
         const float izS = fa * d->rz[ia] + fb * d->rz[ib] + fc * d->rz[ic];
         if (!(izS > 1e-7f)) continue;
         const float zView = fastRecip3D(izS);
@@ -4294,7 +4293,8 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
           if (keyed) {
             if (smp == key) {
               if (runStart >= 0) { markSpanMask3D(sy, runStart, x - 1); runStart = -1; }
-              curUw += dUw; curVw += dVw; curW += dW; continue;
+              curUw += dUw; curVw += dVw; curW += dW;
+              continue;
             }
             if (w3dDrawMask3D && runStart < 0) runStart = x;
           }
@@ -4520,6 +4520,23 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
         const uint16_t* nPix = t->normPix;
         const bool gridOk = gridUsed3D && gridFrame3D == w3dUpdateSeq3D && gcols > 0 && gL;
         const int32_t xOff = vpL3D, yOff = vpT3D;
+        const int32_t cMax = gcols - 1;
+        int32_t r0g = 0, r1g = 0, wy0 = 256, wy1 = 0, c0g = 0, xc = 0;
+        if (gridOk) {
+          const int32_t syk = sy - yOff;
+          r0g = (syk >= 0) ? syk / gstep : 0;
+          r1g = r0g + 1;
+          const int32_t rMax = gridRows3D - 1;
+          if (r1g > rMax) { r1g = rMax; r0g = rMax - 1; if (r0g < 0) r0g = 0; }
+          int32_t yr = (syk >= 0) ? syk - r0g * gstep : 0;
+          if (yr < 0) yr = 0; else if (yr > gstep - 1) yr = gstep - 1;
+          wy1 = gridWtab3D[yr]; wy0 = 256 - wy1;
+          const int32_t sx0 = px0 - xOff;
+          c0g = (sx0 >= 0) ? sx0 / gstep : 0;
+          xc = (sx0 >= 0) ? sx0 - c0g * gstep : 0;
+          if (c0g > cMax - 1) c0g = cMax - 1;
+          if (xc > gstep - 1) xc = gstep - 1;
+        }
         int32_t runStart = -1;
         for (int32_t x = px0; x <= px1; x++) {
           float f = (curW > 1e-12f) ? fastRecip3D(curW) : 0.0f;
@@ -4532,26 +4549,16 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
           if (keyed) {
             if (smp == key) {
               if (runStart >= 0) { markSpanMask3D(sy, runStart, x - 1); runStart = -1; }
-              curUw += dUw; curVw += dVw; curW += dW; continue;
+              curUw += dUw; curVw += dVw; curW += dW;
+              if (++xc >= gstep) { xc = 0; if (c0g < cMax - 1) c0g++; }
+              continue;
             }
             if (w3dDrawMask3D && runStart < 0) runStart = x;
           }
           int32_t lr, lg, lb;
           if (gridOk) {
-            int32_t sx = x - xOff, syk = sy - yOff;
-            int32_t r0g = (syk >= 0) ? syk / gstep : -1;
-            int32_t c0g = (sx >= 0) ? sx / gstep : -1;
-            int32_t r1g = r0g + 1, c1g = c0g + 1;
-            int32_t rMax = gridRows3D - 1, cMax = gcols - 1;
-            if (r1g > rMax) { r1g = rMax; r0g = rMax - 1; if (r0g < 0) r0g = 0; }
-            if (c1g > cMax) { c1g = cMax; c0g = cMax - 1; if (c0g < 0) c0g = 0; }
-            if (r0g < 0) r0g = 0; if (c0g < 0) c0g = 0;
-            int32_t yr = (syk >= 0) ? syk - r0g * gstep : 0;
-            int32_t xc = (sx >= 0) ? sx - c0g * gstep : 0;
-            if (yr < 0) yr = 0; else if (yr > gstep - 1) yr = gstep - 1;
-            if (xc < 0) xc = 0; else if (xc > gstep - 1) xc = gstep - 1;
-            int32_t wy1 = gridWtab3D[yr], wy0 = 256 - wy1;
-            int32_t wx1 = gridWtab3D[xc], wx0 = 256 - wx1;
+            const int32_t c1g = c0g + 1;
+            const int32_t wx1 = gridWtab3D[xc], wx0 = 256 - wx1;
             const int16_t* p00 = gL + (r0g * gcols + c0g) * 9;
             const int16_t* p10 = gL + (r1g * gcols + c0g) * 9;
             const int16_t* p01 = gL + (r0g * gcols + c1g) * 9;
@@ -4590,6 +4597,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
           uint32_t b5 = ((smp & 31) * (uint32_t)lb + 128) >> 8;
           row[x] = __builtin_bswap16((uint16_t)((r5 << 11) | (g6 << 5) | b5));
           curUw += dUw; curVw += dVw; curW += dW;
+          if (++xc >= gstep) { xc = 0; if (c0g < cMax - 1) c0g++; }
         }
         if (keyed && runStart >= 0) markSpanMask3D(sy, runStart, px1);
         break;
