@@ -118,9 +118,11 @@ SetLightRange(lightHandle, range)       -- change reach; range 0 = infinite
 -- normal map. PERPIXELSHADING computes distance, attenuation, cone and normal
 -- per texel. GRIDSHADING evaluates every light once per frame on a coarse
 -- screen-space grid (one sample per ShadingGridSize x ShadingGridSize pixel
--- block, nearest depth wins) and blends the four nearest samples per texel:
--- lighting detail then follows screen area instead of tessellation, so meshes
--- can be simplified without losing the light gradients. HYBRIDSHADING needs a
+-- block, nearest depth wins) and blends the four nearest samples per texel.
+-- Samples measure the light as a direction field before the normal map, so a
+-- map is still applied per texel on top of the blended field. Lighting detail
+-- then follows screen area instead of tessellation, so meshes can be
+-- simplified without losing the light gradients. HYBRIDSHADING needs a
 -- normal map matching the diffuse texture's size; PERPIXELSHADING and
 -- GRIDSHADING need only a textured, lit surface. All three run in fixed point,
 -- so their result matches the float model within a quantum rather than bit

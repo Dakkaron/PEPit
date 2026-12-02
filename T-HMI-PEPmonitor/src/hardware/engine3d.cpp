@@ -2544,6 +2544,66 @@ static inline void w3dLightQ10(int32_t xQ5, int32_t yQ5, int32_t zQ5,
   }
 }
 
+/* Same sum as w3dLightQ10 but kept as a view-space vector per channel instead
+ * of a normal-gated scalar: the normal (and hence the normal map) is applied
+ * later per pixel by the dot product, so coarse samples never bake map detail
+ * into the field. Values are light units 0..255 in Q4, clamped per term. */
+static inline void w3dLightVecQ4(int32_t xQ5, int32_t yQ5, int32_t zQ5, uint32_t lm, int16_t vec[9]) {
+  for (int i = 0; i < 9; i++) vec[i] = 0;
+  while (lm) {
+    int32_t slot = __builtin_ctz(lm);
+    lm &= lm - 1;
+    const Light3D* l = &lights3D[slot];
+    if (l->type == LIGHT3D_TYPE_DIRECTIONAL) {
+      for (int c = 0; c < 3; c++) {
+        int32_t comp = c == 0 ? l->rQ : (c == 1 ? l->gQ : l->bQ);
+        for (int ax = 0; ax < 3; ax++) {
+          int32_t dir = ax == 0 ? -l->bwxQ10 : (ax == 1 ? -l->bwyQ10 : -l->bwzQ10);
+          int32_t v = (comp * dir) >> 6;
+          vec[c * 3 + ax] = (int16_t)clamp3DI((int32_t)vec[c * 3 + ax] + v, -4080, 4080);
+        }
+      }
+      continue;
+    }
+    int32_t dx = l->vxQ5 - xQ5;
+    if (dx > l->rangeQ5 || dx < -l->rangeQ5) continue;
+    int32_t dy = l->vyQ5 - yQ5;
+    if (dy > l->rangeQ5 || dy < -l->rangeQ5) continue;
+    int32_t dz = l->vzQ5 - zQ5;
+    if (dz > l->rangeQ5 || dz < -l->rangeQ5) continue;
+    uint32_t d2Q10 = (uint32_t)(dx*dx) + (uint32_t)(dy*dy) + (uint32_t)(dz*dz);
+    if (d2Q10 >= (uint32_t)l->rangeSqQ10) continue;
+    uint32_t rs = w3dRsqrtQ24(d2Q10);
+    int32_t distQ5 = (int32_t)(((int64_t)d2Q10 * rs) >> 24);
+    int32_t att = 1024 - (int32_t)(((int64_t)distQ5 * l->invRangeQ15) >> 10);
+    if (att <= 0) continue;
+    if (l->type == LIGHT3D_TYPE_SPOT) {
+      int64_t db = (int64_t)dx * l->bwxQ10 + (int64_t)dy * l->bwyQ10 + (int64_t)dz * l->bwzQ10;
+      int32_t ca = (int32_t)((-db * rs) >> 24);
+      if (ca <= l->cosOuterQ10) continue;
+      if (ca < l->cosInnerQ10) {
+        int32_t ct = ((ca - l->cosOuterQ10) * l->cosInvDeltaQ10) >> 10;
+        if (ct < 0) ct = 0; else if (ct > 1024) ct = 1024;
+        int32_t ct2 = (ct * ct) >> 10;
+        att = (att * ((ct2 * (3072 - 2 * ct)) >> 10)) >> 10;
+        if (att <= 0) continue;
+      }
+    }
+    int32_t cax[3];
+    for (int ax = 0; ax < 3; ax++) {
+      int32_t d = ax == 0 ? dx : (ax == 1 ? dy : dz);
+      cax[ax] = (int32_t)(((int64_t)d * rs) >> 14);  /* d_axis/dist as a Q10 cosine */
+    }
+    for (int c = 0; c < 3; c++) {
+      int32_t comp = c == 0 ? l->rQ : (c == 1 ? l->gQ : l->bQ);
+      for (int ax = 0; ax < 3; ax++) {
+        int32_t v = (int32_t)(((int64_t)comp * att * cax[ax]) >> 16);
+        vec[c * 3 + ax] = (int16_t)clamp3DI((int32_t)vec[c * 3 + ax] + v, -4080, 4080);
+      }
+    }
+  }
+}
+
 /*
  * Screen-space light grid (shading mode 6). The full fixed-point light sum is
  * evaluated on a coarse grid anchored to the viewport - one sample per
@@ -2551,23 +2611,23 @@ static inline void w3dLightQ10(int32_t xQ5, int32_t yQ5, int32_t zQ5,
  * depth test so overlapping faces resolve like the painter's-algorithm draw
  * does - and the raster then bilinearly blends the four nearest samples per
  * pixel. Lighting detail is resolution-limited by design (automatic in-camera
- * LOD) and the cost is independent of tessellation. Samples carry light units
- * in Q4; weights are Q8.
+ * LOD) and the cost is independent of tessellation. Samples carry the
+ * pre-normal-map light sum as a view-space vector per channel in Q4, so the
+ * normal map stays a per-pixel effect; weights are Q8.
  */
 #define GRID3D_STEP_MIN 3
 #define GRID3D_STEP_MAX 32
 #define GRID3D_MAXCELLS 9216  // viewport <= 320x240 at step >= 3
-static int16_t* gridLight3D = nullptr;  // 3 channels per cell, light units Q4
+static int16_t* gridLight3D = nullptr;  // 9 terms per cell: channel x view axis, Q4
 static int32_t* gridZ3D = nullptr;      // sample view Z in Q7; 0 = empty
 static int32_t gridCols3D = 0, gridRows3D = 0;
 static uint32_t gridFrame3D = 0, w3dUpdateSeq3D = 0;
 static bool gridUsed3D = false;
 static int16_t gridWtab3D[GRID3D_STEP_MAX + 1];
-static int16_t gridAmbQ4[3];
 
 static bool gridEnsure3D() {
   if (gridLight3D) return true;
-  gridLight3D = (int16_t*)heap_caps_malloc(sizeof(int16_t) * 3 * GRID3D_MAXCELLS, MALLOC_CAP_SPIRAM);
+  gridLight3D = (int16_t*)heap_caps_malloc(sizeof(int16_t) * 9 * GRID3D_MAXCELLS, MALLOC_CAP_SPIRAM);
   gridZ3D = (int32_t*)heap_caps_malloc(sizeof(int32_t) * GRID3D_MAXCELLS, MALLOC_CAP_SPIRAM);
   if (!gridLight3D || !gridZ3D) {
     if (gridLight3D) { heap_caps_free(gridLight3D); gridLight3D = nullptr; }
@@ -2584,10 +2644,6 @@ static void gridReset3D(const XfFrameCtx3D* ctx) {
   gridRows3D = (vpH - 1) / step + 2;
   if (gridCols3D * gridRows3D > GRID3D_MAXCELLS) { gridCols3D = 0; return; }
   memset(gridZ3D, 0, sizeof(int32_t) * gridCols3D * gridRows3D);
-  for (int c = 0; c < 3; c++) {
-    int32_t v = (int32_t)(ctx->ambient[c] * 4080.0f + 0.5f);
-    gridAmbQ4[c] = (int16_t)clamp3DI(v, 0, 4080);
-  }
   for (int32_t i = 0; i <= step; i++) gridWtab3D[i] = (int16_t)((i * 256 + (step >> 1)) / step);
   gridFrame3D = w3dUpdateSeq3D;
   gridUsed3D = true;
@@ -2647,33 +2703,9 @@ static void gridFillTri3D(const XfFrameCtx3D* ctx, const TriDraw3D* d) {
         int32_t xQ5 = clamp3DI((int32_t)(xw / izS * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
         int32_t yQ5 = clamp3DI((int32_t)(yw / izS * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
         int32_t zQ5 = clamp3DI((int32_t)(zView * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
-        int32_t nvx, nvy, nvz;
-        if (d->normPix && d->texW > 0) {
-          const float uw = fa * d->ru[ia] + fb * d->ru[ib] + fc * d->ru[ic];
-          const float vw = fa * d->rv[ia] + fb * d->rv[ib] + fc * d->rv[ic];
-          int32_t uu = (int32_t)(uw / izS), vv = (int32_t)(vw / izS);
-          int32_t tx = (uu * d->texW) >> 16, ty = (vv * d->texH) >> 16;
-          if (d->texMask >= 0) { tx &= d->texMask; ty &= d->texMask; }
-          else { tx %= d->texW; if (tx < 0) tx += d->texW; ty %= d->texH; if (ty < 0) ty += d->texH; }
-          uint32_t nrm = __builtin_bswap16(d->normPix[ty * d->texW + tx]);
-          int32_t nx = (((nrm >> 11) & 31) - 15) << 6;
-          int32_t ny = (((nrm >> 5) & 63) - 31) << 5;
-          int32_t nz = ((nrm & 31) - 15) << 6;
-          const int16_t (*tb)[3] = d->tbasQ10;
-          nvx = (tb[0][0]*nx + tb[1][0]*ny + tb[2][0]*nz) >> 10;
-          nvy = (tb[0][1]*nx + tb[1][1]*ny + tb[2][1]*nz) >> 10;
-          nvz = (tb[0][2]*nx + tb[1][2]*ny + tb[2][2]*nz) >> 10;
-        } else {
-          nvx = d->nrmQ10[0]; nvy = d->nrmQ10[1]; nvz = d->nrmQ10[2];
-        }
-        int32_t acc[3];
-        w3dLightQ10(xQ5, yQ5, zQ5, nvx, nvy, nvz, d->lightMask, d->hybAmb, acc);
-
-        int16_t* cell = gridLight3D + idx * 3;
-        for (int ch = 0; ch < 3; ch++) {
-          int32_t v = acc[ch] >> 6;  // Q10 -> Q4 light units
-          cell[ch] = (int16_t)clamp3DI(v, 0, 4080);
-        }
+        int16_t vec[9];
+        w3dLightVecQ4(xQ5, yQ5, zQ5, d->lightMask, vec);
+        memcpy(gridLight3D + idx * 9, vec, sizeof(vec));
         gridZ3D[idx] = zInt;
       }
     }
@@ -2682,8 +2714,8 @@ static void gridFillTri3D(const XfFrameCtx3D* ctx, const TriDraw3D* d) {
 
 /* Empty cells inherit the average of their valid neighbours; four directional
  * sweeps propagate a frontier far without re-scanning the whole grid once per
- * ring. Anything still empty (sky-side cells with no lit neighbour) takes the
- * frame ambient. */
+ * ring. Anything still empty (sky-side cells with no lit neighbour) stays
+ * zero, leaving the per-face ambient at the pixel. */
 static void gridFillGaps3D() {
   if (!gridUsed3D || gridFrame3D != w3dUpdateSeq3D || gridCols3D <= 0) return;
   const int32_t cols = gridCols3D, rows = gridRows3D;
@@ -2696,7 +2728,7 @@ static void gridFillGaps3D() {
     while (qh < qt) {
       int32_t idx = queue[qh++];
       int32_t r = idx / cols, c = idx - r * cols;
-      const int16_t* src = gridLight3D + idx * 3;
+      const int16_t* src = gridLight3D + idx * 9;
       int32_t nb[4]; int nn = 0;
       if (r > 0) nb[nn++] = idx - cols;
       if (r < rows - 1) nb[nn++] = idx + cols;
@@ -2705,8 +2737,8 @@ static void gridFillGaps3D() {
       for (int k = 0; k < nn; k++) {
         int32_t j = nb[k];
         if (gridZ3D[j] != 0) continue;
-        int16_t* cell = gridLight3D + j * 3;
-        for (int ch = 0; ch < 3; ch++) cell[ch] = src[ch];
+        int16_t* cell = gridLight3D + j * 9;
+        for (int k = 0; k < 9; k++) cell[k] = src[k];
         gridZ3D[j] = 1;
         queue[qt++] = j;
       }
@@ -2714,8 +2746,8 @@ static void gridFillGaps3D() {
   }
   for (int32_t idx = 0; idx < cols * rows; idx++) {
     if (gridZ3D[idx] != 0) continue;
-    int16_t* cell = gridLight3D + idx * 3;
-    for (int ch = 0; ch < 3; ch++) cell[ch] = gridAmbQ4[ch];
+    int16_t* cell = gridLight3D + idx * 9;
+    for (int k = 0; k < 9; k++) cell[k] = 0;
     gridZ3D[idx] = 1;
   }
 }
@@ -3971,6 +4003,9 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
   float u2 = t->ru[i2], v2 = t->rv[i2], w2 = t->rz[i2];
   uint8_t mode = t->mode;
   const uint16_t* texPix = t->tex;
+  /* The scanline walk needs the vertices in y order; every per-vertex attribute
+   * has to travel with its vertex, including the hybrid corner terms. */
+  uint8_t hIdx[3] = {i0, i1, i2};
   if ((mode == 2 || mode == 3) && !texPix) mode = (mode == 2) ? 1 : 0;
   if ((mode == 4 || mode == 5 || mode == 6) && !texPix) mode = 2;
 
@@ -3988,6 +4023,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
     tc = c0; c0 = c1; c1 = tc;
     tf = gx0; gx0 = gx1; gx1 = tf;
     tf = gy0; gy0 = gy1; gy1 = tf;
+    tv = hIdx[0]; hIdx[0] = hIdx[1]; hIdx[1] = (uint8_t)tv;
   }
   if (y1 > y2) {
     int32_t tv; uint32_t tc; float tf;
@@ -3999,6 +4035,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
     tc = c1; c1 = c2; c2 = tc;
     tf = gx1; gx1 = gx2; gx2 = tf;
     tf = gy1; gy1 = gy2; gy2 = tf;
+    tv = hIdx[1]; hIdx[1] = hIdx[2]; hIdx[2] = (uint8_t)tv;
   }
   if (y0 > y1) {
     int32_t tv; uint32_t tc; float tf;
@@ -4010,6 +4047,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
     tc = c0; c0 = c1; c1 = tc;
     tf = gx0; gx0 = gx1; gx1 = tf;
     tf = gy0; gy0 = gy1; gy1 = tf;
+    tv = hIdx[0]; hIdx[0] = hIdx[1]; hIdx[1] = (uint8_t)tv;
   }
   if (y2 - y0 <= 0) return;
   int32_t syStart = (y0 + 255) >> 8;
@@ -4106,11 +4144,11 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
   int32_t sHyA[3][3] = {{0}}, sHyB[3][3] = {{0}}, sHyC[3][3] = {{0}};
   if (wantHyb) {
     if (dy02 > 0) for (int ch = 0; ch < 3; ch++) for (int kk = 0; kk < 3; kk++)
-      sHyA[ch][kk] = ((int32_t)t->hybV[i2][ch][kk] - (int32_t)t->hybV[i0][ch][kk]) * 256 / dy02;
+      sHyA[ch][kk] = ((int32_t)t->hybV[hIdx[2]][ch][kk] - (int32_t)t->hybV[hIdx[0]][ch][kk]) * 256 / dy02;
     if (dy01 > 0) for (int ch = 0; ch < 3; ch++) for (int kk = 0; kk < 3; kk++)
-      sHyB[ch][kk] = ((int32_t)t->hybV[i1][ch][kk] - (int32_t)t->hybV[i0][ch][kk]) * 256 / dy01;
+      sHyB[ch][kk] = ((int32_t)t->hybV[hIdx[1]][ch][kk] - (int32_t)t->hybV[hIdx[0]][ch][kk]) * 256 / dy01;
     if (dy12 > 0) for (int ch = 0; ch < 3; ch++) for (int kk = 0; kk < 3; kk++)
-      sHyC[ch][kk] = ((int32_t)t->hybV[i2][ch][kk] - (int32_t)t->hybV[i1][ch][kk]) * 256 / dy12;
+      sHyC[ch][kk] = ((int32_t)t->hybV[hIdx[2]][ch][kk] - (int32_t)t->hybV[hIdx[1]][ch][kk]) * 256 / dy12;
   }
   if (wantColor || wantUV || wantPos || wantHyb) {
     int32_t spanUp = (x0 + sAx * kUp) - (x0 + sBx * kUp);
@@ -4284,9 +4322,9 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
         int32_t hyA[3][3], hyB[3][3];
         for (int ch = 0; ch < 3; ch++)
           for (int kk = 0; kk < 3; kk++) {
-            hyA[ch][kk] = ((int32_t)t->hybV[i0][ch][kk] << 8) + sHyA[ch][kk] * kA;
-            hyB[ch][kk] = lower ? (((int32_t)t->hybV[i1][ch][kk] << 8) + sHyC[ch][kk] * kB)
-                                : (((int32_t)t->hybV[i0][ch][kk] << 8) + sHyB[ch][kk] * kB);
+            hyA[ch][kk] = ((int32_t)t->hybV[hIdx[0]][ch][kk] << 8) + sHyA[ch][kk] * kA;
+            hyB[ch][kk] = lower ? (((int32_t)t->hybV[hIdx[1]][ch][kk] << 8) + sHyC[ch][kk] * kB)
+                                : (((int32_t)t->hybV[hIdx[0]][ch][kk] << 8) + sHyB[ch][kk] * kB);
           }
         const float (*dHy)[3] = lower ? stepDnHY : stepUpHY;
         int32_t curHY[3][3];
@@ -4479,6 +4517,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
         const int32_t gstep = shadingGridStep3D;
         const int32_t gcols = gridCols3D;
         const int16_t* gL = gridLight3D;
+        const uint16_t* nPix = t->normPix;
         const bool gridOk = gridUsed3D && gridFrame3D == w3dUpdateSeq3D && gcols > 0 && gL;
         const int32_t xOff = vpL3D, yOff = vpT3D;
         int32_t runStart = -1;
@@ -4488,7 +4527,8 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
           int32_t tx = (uu * texW) >> 16, ty = (vv * texH) >> 16;
           if (texMask >= 0) { tx &= texMask; ty &= texMask; }
           else { tx %= texW; if (tx < 0) tx += texW; ty %= texH; if (ty < 0) ty += texH; }
-          uint32_t smp = __builtin_bswap16(texPix[ty * texW + tx]);
+          int32_t idx = ty * texW + tx;
+          uint32_t smp = __builtin_bswap16(texPix[idx]);
           if (keyed) {
             if (smp == key) {
               if (runStart >= 0) { markSpanMask3D(sy, runStart, x - 1); runStart = -1; }
@@ -4512,16 +4552,34 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
             if (xc < 0) xc = 0; else if (xc > gstep - 1) xc = gstep - 1;
             int32_t wy1 = gridWtab3D[yr], wy0 = 256 - wy1;
             int32_t wx1 = gridWtab3D[xc], wx0 = 256 - wx1;
-            const int16_t* p00 = gL + (r0g * gcols + c0g) * 3;
-            const int16_t* p10 = gL + (r1g * gcols + c0g) * 3;
-            const int16_t* p01 = gL + (r0g * gcols + c1g) * 3;
-            const int16_t* p11 = gL + (r1g * gcols + c1g) * 3;
+            const int16_t* p00 = gL + (r0g * gcols + c0g) * 9;
+            const int16_t* p10 = gL + (r1g * gcols + c0g) * 9;
+            const int16_t* p01 = gL + (r0g * gcols + c1g) * 9;
+            const int16_t* p11 = gL + (r1g * gcols + c1g) * 9;
             int32_t wr00 = (wy0 * wx0) >> 8, wr10 = (wy1 * wx0) >> 8;
             int32_t wr01 = (wy0 * wx1) >> 8, wr11 = (wy1 * wx1) >> 8;
-            lr = (p00[0]*wr00 + p10[0]*wr10 + p01[0]*wr01 + p11[0]*wr11 + 2048) >> 12;
-            lg = (p00[1]*wr00 + p10[1]*wr10 + p01[1]*wr01 + p11[1]*wr11 + 2048) >> 12;
-            lb = (p00[2]*wr00 + p10[2]*wr10 + p01[2]*wr01 + p11[2]*wr11 + 2048) >> 12;
-            if (lr > 255) lr = 255; if (lg > 255) lg = 255; if (lb > 255) lb = 255;
+            int32_t V[3][3];
+            for (int ch = 0; ch < 3; ch++)
+              for (int ax = 0; ax < 3; ax++)
+                V[ch][ax] = (p00[ch*3+ax]*wr00 + p10[ch*3+ax]*wr10 + p01[ch*3+ax]*wr01 + p11[ch*3+ax]*wr11 + 128) >> 8;
+            int32_t nvx, nvy, nvz;
+            if (nPix) {
+              uint32_t nrm = __builtin_bswap16(nPix[idx]);
+              int32_t tx = (((nrm >> 11) & 31) - 15) << 6;
+              int32_t ty = (((nrm >> 5) & 63) - 31) << 5;
+              int32_t tz = ((nrm & 31) - 15) << 6;
+              const int16_t (*tb)[3] = t->tbasQ10;
+              nvx = (tb[0][0]*tx + tb[1][0]*ty + tb[2][0]*tz) >> 10;
+              nvy = (tb[0][1]*tx + tb[1][1]*ty + tb[2][1]*tz) >> 10;
+              nvz = (tb[0][2]*tx + tb[1][2]*ty + tb[2][2]*tz) >> 10;
+            } else { nvx = t->nrmQ10[0]; nvy = t->nrmQ10[1]; nvz = t->nrmQ10[2]; }
+            int32_t dot = nvx * V[0][0] + nvy * V[0][1] + nvz * V[0][2];
+            int32_t dr = dot >> 14;
+            int32_t dg = (nvx * V[1][0] + nvy * V[1][1] + nvz * V[1][2]) >> 14;
+            int32_t db = (nvx * V[2][0] + nvy * V[2][1] + nvz * V[2][2]) >> 14;
+            lr = clamp3DI(t->hybAmb[0] + dr, 0, 255);
+            lg = clamp3DI(t->hybAmb[1] + dg, 0, 255);
+            lb = clamp3DI(t->hybAmb[2] + db, 0, 255);
           } else {
             lr = (t->flatColor >> 16) & 0xFF;
             lg = (t->flatColor >> 8) & 0xFF;

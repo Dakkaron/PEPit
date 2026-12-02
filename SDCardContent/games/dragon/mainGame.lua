@@ -21,7 +21,7 @@ end
 local shadeTap = IsTouchInZone(shadeTapZone[1], shadeTapZone[2], shadeTapZone[3], shadeTapZone[4])
 if (jb and not shadeBtnPrev) or (shadeTap and not shadeTapPrev) then
   shadeMode = shadeMode + 1
-  if shadeMode > 4 then
+  if shadeMode > 5 then
     shadeMode = 0
   end
   if SetShadingMode then

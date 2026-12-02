@@ -438,6 +438,72 @@ TEST_CASE("engine3d: lit planes shade per-pixel with their own normal map", "[en
     resetWorld3D();
 }
 
+TEST_CASE("engine3d: hybrid corner terms stay bound to their vertices under y-sort", "[engine3d][shading]") {
+    std::filesystem::path root = makeSdRoot("shading_hybrid_perm");
+    writeSdFile(root, "gfx/solid64.bmp", makeBmp24(64, 64, solidColor));
+    writeSdFile(root, "gfx/flat64.bmp", makeBmp24(64, 64, flatNormal));
+
+    /* One triangle on the z=-25 plane with winding normal -z. Model A lists
+     * the vertices out of screen-y order so rasterTriPart3D must swap them;
+     * model B is the cyclic permutation of the same triangle (same winding,
+     * same vertex-to-uv pairs) already in y order. If the hybrid corner terms
+     * travel with their vertices the two renders are identical. */
+    const char* OBJ_A =
+        "v 25 25 -25\nv 25 -25 -25\nv -25 -5 -25\n"
+        "vt 0 0\nvt 1 0\nvt 1 1\n"
+        "f 1/1/1 2/2/1 3/3/1\n";
+    const char* OBJ_B =
+        "v 25 -25 -25\nv -25 -5 -25\nv 25 25 -25\n"
+        "vt 1 0\nvt 1 1\nvt 0 0\n"
+        "f 1/1/1 2/2/1 3/3/1\n";
+
+    writeSdFile(root, "models/a.obj", OBJ_A);
+    writeSdFile(root, "models/b.obj", OBJ_B);
+
+    int16_t light = createLight3D(200, 60, 40, 0, 0, -40, 100, LIGHT3D_TYPE_POINT);
+    REQUIRE(light >= 0);
+    setShadingMode3D(SHADING3D_HYBRID);
+
+    Display3D d;
+    resetWorld3D();
+    int16_t meshA = loadMesh3D(String("/models/a.obj"));
+    int16_t texA = loadTexture3D(String("/gfx/solid64.bmp"));
+    int16_t mapA = loadTexture3D(String("/gfx/flat64.bmp"));
+    REQUIRE(meshA >= 0); REQUIRE(texA >= 0); REQUIRE(mapA >= 0);
+    setMeshTexture3D(meshA, texA);
+    setMeshNormalTexture3D(meshA, mapA);
+    int16_t entA = createEntity3D(meshA);
+    REQUIRE(entA >= 0);
+    d.render();
+    auto snapA = d.snapshot();
+    CHECK(d.litPixels() > 4000);
+
+    resetWorld3D();
+    int16_t meshB = loadMesh3D(String("/models/b.obj"));
+    int16_t texB = loadTexture3D(String("/gfx/solid64.bmp"));
+    int16_t mapB = loadTexture3D(String("/gfx/flat64.bmp"));
+    REQUIRE(meshB >= 0); REQUIRE(texB >= 0); REQUIRE(mapB >= 0);
+    setMeshTexture3D(meshB, texB);
+    setMeshNormalTexture3D(meshB, mapB);
+    int16_t entB = createEntity3D(meshB);
+    REQUIRE(entB >= 0);
+    d.render();
+    auto snapB = d.snapshot();
+
+    int maxDev = 0, mismatch = 0;
+    for (int i = 0; i < 320 * 240; i++) {
+        if (snapA[i] == snapB[i]) continue;
+        mismatch++;
+        int dev = std::abs(red5(snapA[i]) - red5(snapB[i]));
+        if (dev > maxDev) maxDev = dev;
+    }
+    CHECK(maxDev <= 1);
+    CHECK(mismatch == 0);
+
+    setShadingMode3D(SHADING3D_VERTEX);
+    resetWorld3D();
+}
+
 TEST_CASE("engine3d: shading grid API range and getter", "[engine3d][shading]") {
     CubeFixture fx = makeCubeFixture("grid_api");
     CHECK(getShadingGridSize3D() == 5);
@@ -565,6 +631,46 @@ TEST_CASE("engine3d: grid shading works on lit planes", "[engine3d][shading]") {
             if (std::abs(a - b) > 1) breaks++;
         }
     CHECK(breaks == 0);
+
+    setShadingMode3D(SHADING3D_VERTEX);
+    setShadingGridSize3D(5);
+    resetWorld3D();
+}
+
+TEST_CASE("engine3d: grid shading samples pre-normal-map and applies the map per pixel", "[engine3d][shading]") {
+    CubeFixture fx = makeCubeFixture("grid_prenormal");
+
+    /* Directional beam, same as the hybrid tilt test: the light vector is
+     * position-independent, so a vector-field grid must reproduce the per-pixel
+     * path exactly up to sample quantisation - every difference across the
+     * face comes from the per-pixel map, which the grid may not bake into its
+     * coarse samples. Baking the tilt would stair-case the half boundary. */
+    setMeshNormalTexture3D(fx.mesh, fx.tiltTex);
+    int16_t dir = createLight3D(120, 80, 40, 0, 0, -40, 0, LIGHT3D_TYPE_DIRECTIONAL);
+    REQUIRE(dir >= 0);
+    setLightDirection3D(dir, 0.0f, 0.6f, 0.8f);
+
+    setShadingMode3D(SHADING3D_PERPIXEL);
+    Display3D d;
+    d.render();
+    auto perPixel = d.snapshot();
+
+    setShadingGridSize3D(8);
+    setShadingMode3D(SHADING3D_GRID);
+    d.render();
+    auto grid = d.snapshot();
+
+    int maxDev = 0;
+    for (int y = 55; y <= 185; y += 4)
+        for (int x = 100; x <= 220; x += 4) {
+            int dev = std::abs(red5(grid[y * 320 + x]) - red5(perPixel[y * 320 + x]));
+            if (dev > maxDev) maxDev = dev;
+        }
+    CHECK(maxDev <= 2);
+
+    // The tilt response must still be present in grid mode (map read per
+    // pixel), not averaged away: lower screen half is clearly brighter.
+    CHECK(red5(grid[170 * 320 + 160]) - red5(grid[70 * 320 + 160]) >= 5);
 
     setShadingMode3D(SHADING3D_VERTEX);
     setShadingGridSize3D(5);
