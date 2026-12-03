@@ -2635,48 +2635,17 @@ static int16_t gridWtab3D[GRID3D_STEP_MAX + 1];
  * Row stride 16 int16 keeps each cell block 32-byte aligned for SIMD leaves. */
 static int16_t qSpan3D[GRID3D_MAXCOLS3D][16] __attribute__((aligned(16)));
 
-/* 8-lane leaves for the mode 6 chunk kernel. Device path uses the esp_simd
- * PIE kernels with size==8 ONLY: their scalar tails use logical shifts and
- * would corrupt negative products, so no tail may run and invalid lanes are
- * padded by replicating the last valid lane. Host path is the exact scalar
- * emulation of the same semantics (window-truncated signed products,
- * saturating adds) so the compat build runs the identical chunk algorithm. */
+/* Mode 6 chunk math, 8 int16 lanes per step. Device path calls the fused
+ * kernels in gridkern3d.S (one call per stage, values kept in q-registers,
+ * vmul.s16 product>>SAR semantics). Host path is the exact scalar emulation
+ * of the SAME per-operation semantics (window-truncated signed products,
+ * saturating adds, signed clamps) in the same operation order, so the compat
+ * build models the device kernel bit-for-bit. */
 #define SMN3D 8
 #if defined(__XTENSA__)
-/* Raw esp_simd kernel entries (vendored lib/esp_simd). Prototypes copied from
- * src/vector/simd_functions.h: scalar operands are passed by POINTER and the
- * kernels demand 16-byte aligned buffers; only SMN3D-sized calls run (no
- * scalar tail). */
 extern "C" {
-int simd_mul_shift_i16(const int16_t* a, const int16_t* b, int16_t* result, const unsigned int shift_amount, const size_t size);
-int simd_mul_scalar_i16(const int16_t* a, const int16_t* scalar_val, int16_t* result, const unsigned int shift_amount, const size_t size);
-int simd_add_i16(const int16_t* a, const int16_t* b, int16_t* result, const size_t size);
-int simd_add_scalar_i16(const int16_t* a, const int16_t* scalar_val, int16_t* result, const size_t size);
-int simd_ceil_i16(const int16_t* a, int16_t* result, const int16_t* max_val, const size_t size);
-int simd_floor_i16(const int16_t* a, int16_t* result, const int16_t* min_val, const size_t size);
-}
-/* Scalar operands reach the kernels as ee.vldbc.16 broadcast loads from the
- * caller pointer; PIE broadcast loads truncate addresses to 16-byte blocks,
- * so every scalar must sit in a dedicated aligned slot. */
-static int16_t smScalar3D[8] __attribute__((aligned(16)));
-static inline void sm3DMulSh(int16_t* d, const int16_t* a, const int16_t* b, int sh) {
-  simd_mul_shift_i16(a, b, d, (unsigned int)sh, SMN3D);
-}
-static inline void sm3DMulShS(int16_t* d, const int16_t* a, int16_t s, int sh) {
-  smScalar3D[0] = s;
-  simd_mul_scalar_i16(a, smScalar3D, d, (unsigned int)sh, SMN3D);
-}
-static inline void sm3DAdd(int16_t* d, const int16_t* a, const int16_t* b) {
-  simd_add_i16(a, b, d, SMN3D);
-}
-static inline void sm3DAddS(int16_t* d, const int16_t* a, int16_t v) {
-  smScalar3D[0] = v;
-  simd_add_scalar_i16(a, smScalar3D, d, SMN3D);
-}
-static inline void sm3DClamp(int16_t* d, int lo, int hi) {
-  smScalar3D[0] = (int16_t)lo; smScalar3D[1] = (int16_t)hi;
-  simd_ceil_i16(d, d, smScalar3D + 1, SMN3D);
-  simd_floor_i16(d, d, smScalar3D, SMN3D);
+void gridLitKernel3D(const int16_t* qa, const int16_t* qb, const int16_t* w0, const int16_t* w1, const int16_t* nrm, const int16_t* amb, const int16_t* tex, int16_t* out);
+void rotNrm3D(const int16_t* tbAx, const int16_t* tan, int16_t* out);
 }
 #else
 static inline void sm3DMulSh(int16_t* d, const int16_t* a, const int16_t* b, int sh) {
@@ -2703,11 +2672,14 @@ static inline void sm3DClamp(int16_t* d, int lo, int hi) {
 #endif
 
 static int16_t smW0_3D[SMN3D] __attribute__((aligned(16))), smW1_3D[SMN3D] __attribute__((aligned(16)));
+static int16_t smTan3D[3][SMN3D] __attribute__((aligned(16))), smNrm3D[3][SMN3D] __attribute__((aligned(16)));
+static int16_t smTex3D[3][SMN3D] __attribute__((aligned(16))), smMod3D[3][SMN3D] __attribute__((aligned(16)));
+static int16_t smTbAx3D[9], smAmb3D[3];
+#ifndef __XTENSA__
 static int16_t smT1_3D[SMN3D] __attribute__((aligned(16))), smT2_3D[SMN3D] __attribute__((aligned(16)));
 static int16_t smV3D[9][SMN3D] __attribute__((aligned(16)));
-static int16_t smTan3D[3][SMN3D] __attribute__((aligned(16))), smNrm3D[3][SMN3D] __attribute__((aligned(16)));
-static int16_t smLit3D[3][SMN3D] __attribute__((aligned(16))), smMod3D[3][SMN3D] __attribute__((aligned(16)));
-static int16_t smTex3D[3][SMN3D] __attribute__((aligned(16)));
+static int16_t smLit3D[3][SMN3D] __attribute__((aligned(16)));
+#endif
 static int32_t smCol3D[SMN3D], smXc3D[SMN3D], smIdx3D[SMN3D];
 
 
@@ -4685,6 +4657,11 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
                 smTan3D[2][k] = (int16_t)(((nrm & 31) - 15) << 6);
               }
               const int16_t (*tb)[3] = t->tbasQ10;
+#if defined(__XTENSA__)
+              for (int ax = 0; ax < 3; ax++)
+                for (int k = 0; k < 3; k++) smTbAx3D[ax * 3 + k] = tb[k][ax];
+              rotNrm3D(smTbAx3D, smTan3D, smNrm3D);
+#else
               for (int ax = 0; ax < 3; ax++) {
                 sm3DMulShS(smNrm3D[ax], smTan3D[0], tb[0][ax], 10);
                 sm3DMulShS(smT1_3D, smTan3D[1], tb[1][ax], 10);
@@ -4692,6 +4669,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
                 sm3DMulShS(smT1_3D, smTan3D[2], tb[2][ax], 10);
                 sm3DAdd(smNrm3D[ax], smNrm3D[ax], smT1_3D);
               }
+#endif
             } else {
               for (int32_t k = 0; k < SMN3D; k++) {
                 smNrm3D[0][k] = t->nrmQ10[0]; smNrm3D[1][k] = t->nrmQ10[1]; smNrm3D[2][k] = t->nrmQ10[2];
@@ -4710,6 +4688,12 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
               }
               const int16_t* qa = qSpan3D[cseg - c0];
               const int16_t* qb = qSpan3D[cseg + 1 - c0];
+#if defined(__XTENSA__)
+              smAmb3D[0] = t->hybAmb[0];
+              smAmb3D[1] = t->hybAmb[1];
+              smAmb3D[2] = t->hybAmb[2];
+              gridLitKernel3D(qa, qb, smW0_3D, smW1_3D, smNrm3D, smAmb3D, smTex3D, smMod3D);
+#else
               for (int i = 0; i < 9; i++) {
                 sm3DMulShS(smT1_3D, smW0_3D, qa[i], 10);
                 sm3DMulShS(smT2_3D, smW1_3D, qb[i], 10);
@@ -4725,6 +4709,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
                 sm3DClamp(smLit3D[ch], 0, 255);
               }
               for (int ch = 0; ch < 3; ch++) sm3DMulSh(smMod3D[ch], smTex3D[ch], smLit3D[ch], 8);
+#endif
               for (int32_t k = k0; k < k1; k++) {
                 const uint32_t r5 = (uint32_t)smMod3D[0][k];
                 const uint32_t g6 = (uint32_t)smMod3D[1][k];
