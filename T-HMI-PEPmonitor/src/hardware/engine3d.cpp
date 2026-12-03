@@ -2652,22 +2652,28 @@ int simd_add_scalar_i16(const int16_t* a, const int16_t* scalar_val, int16_t* re
 int simd_ceil_i16(const int16_t* a, int16_t* result, const int16_t* max_val, const size_t size);
 int simd_floor_i16(const int16_t* a, int16_t* result, const int16_t* min_val, const size_t size);
 }
+/* Scalar operands reach the kernels as ee.vldbc.16 broadcast loads from the
+ * caller pointer; PIE broadcast loads truncate addresses to 16-byte blocks,
+ * so every scalar must sit in a dedicated aligned slot. */
+static int16_t smScalar3D[8] __attribute__((aligned(16)));
 static inline void sm3DMulSh(int16_t* d, const int16_t* a, const int16_t* b, int sh) {
   simd_mul_shift_i16(a, b, d, (unsigned int)sh, SMN3D);
 }
 static inline void sm3DMulShS(int16_t* d, const int16_t* a, int16_t s, int sh) {
-  simd_mul_scalar_i16(a, &s, d, (unsigned int)sh, SMN3D);
+  smScalar3D[0] = s;
+  simd_mul_scalar_i16(a, smScalar3D, d, (unsigned int)sh, SMN3D);
 }
 static inline void sm3DAdd(int16_t* d, const int16_t* a, const int16_t* b) {
   simd_add_i16(a, b, d, SMN3D);
 }
 static inline void sm3DAddS(int16_t* d, const int16_t* a, int16_t v) {
-  simd_add_scalar_i16(a, &v, d, SMN3D);
+  smScalar3D[0] = v;
+  simd_add_scalar_i16(a, smScalar3D, d, SMN3D);
 }
 static inline void sm3DClamp(int16_t* d, int lo, int hi) {
-  int16_t l = (int16_t)lo, h = (int16_t)hi;
-  simd_ceil_i16(d, d, &h, SMN3D);
-  simd_floor_i16(d, d, &l, SMN3D);
+  smScalar3D[0] = (int16_t)lo; smScalar3D[1] = (int16_t)hi;
+  simd_ceil_i16(d, d, smScalar3D + 1, SMN3D);
+  simd_floor_i16(d, d, smScalar3D, SMN3D);
 }
 #else
 static inline void sm3DMulSh(int16_t* d, const int16_t* a, const int16_t* b, int sh) {
