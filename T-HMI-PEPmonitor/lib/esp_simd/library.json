@@ -6,6 +6,8 @@
   "frameworks": ["arduino", "espidf"],
   "platforms": ["espressif32"],
   "build": {
+    "includeDir": ["include", "include/vector", "src/vector"],
+    "srcDir": "src",
     "srcIncludeDir": "src",
     "includes": ["include", "include/vector", "src/vector"]
   }
