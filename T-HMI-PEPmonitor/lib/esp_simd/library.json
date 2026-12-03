@@ -3,12 +3,11 @@
   "version": "0.1.0",
   "description": "PIE SIMD kernels for ESP32-S3 (vendored from github.com/zliu43/esp_simd, MIT)",
   "license": "MIT",
-  "frameworks": ["arduino", "espidf"],
-  "platforms": ["espressif32"],
-  "build": {
-    "includeDir": ["include", "include/vector", "src/vector"],
-    "srcDir": "src",
-    "srcIncludeDir": "src",
-    "includes": ["include", "include/vector", "src/vector"]
-  }
+  "frameworks": [
+    "arduino",
+    "espidf"
+  ],
+  "platforms": [
+    "espressif32"
+  ]
 }

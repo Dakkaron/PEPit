@@ -10,19 +10,19 @@ extern "C" {
 #endif 
 
 #if ESP_SIMD_ENABLE_BASIC
-#include "vector/vector_basic_functions.h"
+#include "vector_basic_functions.h"
 #endif
 
 #if ESP_SIMD_ENABLE_BITWISE
-#include "vector/vector_bitwise_functions.h"
+#include "vector_bitwise_functions.h"
 #endif
 
 #if ESP_SIMD_ENABLE_COMPARE
-#include "vector/vector_compare_functions.h"
+#include "vector_compare_functions.h"
 #endif
 
 #if ESP_SIMD_ENABLE_EXTRA
-#include "vector/vector_extra_functions.h"
+#include "vector_extra_functions.h"
 #endif
  
 // Macro to help initialize vector not on heap
