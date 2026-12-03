@@ -181,6 +181,8 @@ typedef struct {
   int32_t xfUs;          // updateUs breakdown: vertex transform + lighting
   int32_t faceUs;        // updateUs breakdown: face cull/clip/draw-list submit
   int32_t bucketUs;      // updateUs breakdown: depth bucket sort
+  int32_t gridUs;        // updateUs breakdown: screen-grid light fill (mode 4)
+  uint32_t gridCells;    // grid cells visited by the fill (per frame)
   uint32_t vertsTransformed;
   uint32_t trisSubmitted;
   uint32_t trisClipped;

@@ -1987,6 +1987,8 @@ void reportWorld3DFrame3D(int32_t pushUs) {
   d.xfUs -= perf3DReportBase3D.xfUs;
   d.faceUs -= perf3DReportBase3D.faceUs;
   d.bucketUs -= perf3DReportBase3D.bucketUs;
+  d.gridUs -= perf3DReportBase3D.gridUs;
+  d.gridCells -= perf3DReportBase3D.gridCells;
   d.vertsTransformed -= perf3DReportBase3D.vertsTransformed;
   d.trisSubmitted -= perf3DReportBase3D.trisSubmitted;
   d.trisClipped -= perf3DReportBase3D.trisClipped;
@@ -2006,12 +2008,13 @@ void reportWorld3DFrame3D(int32_t pushUs) {
   double otherMs = frameMs - d.updateUs / 1000.0 / f - d.drawUs / 1000.0 / f;
   if (strcmp(w3dBlitMode3D, "sync") == 0) otherMs -= d.pushUs / 1000.0 / f;
   Serial.printf("engine3d perf: %.1f fps  update=%.2fms  draw=%.2fms  blit=%.2fms(%s)"
-                "  other=%.2fms  gap=%.2fms  update parts: xf=%.2f face=%.2f bucket=%.2f\n",
+                "  other=%.2fms  gap=%.2fms  update parts: xf=%.2f face=%.2f bucket=%.2f grid=%.2f\n",
                 f / windowMs, d.updateUs / 1000.0 / f, d.drawUs / 1000.0 / f, d.pushUs / 1000.0 / f,
                 w3dBlitMode3D, otherMs, d.gapUs / 1000.0 / f,
-                d.xfUs / 1000.0 / f, d.faceUs / 1000.0 / f, d.bucketUs / 1000.0 / f);
-  Serial.printf("engine3d perf: verts=%.0f  tris=%.0f  clipped=%.0f  spans=%.0f  px=%.0f  gappx=%.0f  sensor=%.2fms (per frame)\n",
+                d.xfUs / 1000.0 / f, d.faceUs / 1000.0 / f, d.bucketUs / 1000.0 / f, d.gridUs / 1000.0 / f);
+  Serial.printf("engine3d perf: verts=%.0f  tris=%.0f  clipped=%.0f  spans=%.0f  px=%.0f  gridcells=%.0f  gappx=%.0f  sensor=%.2fms (per frame)\n",
                 d.vertsTransformed / f, d.trisSubmitted / f, d.trisClipped / f, d.spans / f, d.pixels / f,
+                d.gridCells / f,
                 d.gapPx / f, d.sensorUs / 1000.0 / f);
   perf3DReportMs3D = now + 1000;
 }
@@ -2749,6 +2752,8 @@ static void gridFillTri3D(const XfFrameCtx3D* ctx, const TriDraw3D* d) {
   int32_t cEnd = ((maxx >> 8) - vpL3D) / step + 1; if (cEnd > gridCols3D - 1) cEnd = gridCols3D - 1;
   int32_t rStart = ((miny >> 8) - vpT3D) / step; if (rStart < 0) rStart = 0;
   int32_t rEnd = ((maxy >> 8) - vpT3D) / step + 1; if (rEnd > gridRows3D - 1) rEnd = gridRows3D - 1;
+  const int64_t perfG3D = perf3DEnabled ? esp_timer_get_time() : 0;
+  uint32_t cellsG3D = 0;
   const uint8_t parts = (d->vertexCount >= 4) ? 2 : 1;
   for (uint8_t part = 0; part < parts; part++) {
     const int32_t ia = 0, ib = (part == 0) ? 1 : 2, ic = (part == 0) ? 2 : 3;
@@ -2761,6 +2766,7 @@ static void gridFillTri3D(const XfFrameCtx3D* ctx, const TriDraw3D* d) {
     for (int32_t r = rStart; r <= rEnd; r++) {
       const int64_t gy = ((int64_t)(vpT3D + r * step) << 8);
       for (int32_t c = cStart; c <= cEnd; c++) {
+        cellsG3D++;
         const int64_t gx = ((int64_t)(vpL3D + c * step) << 8);
         int64_t bA = (x1 - gx) * (y2 - gy) - (y1 - gy) * (x2 - gx);
         int64_t bB = (x2 - gx) * (y0 - gy) - (y2 - gy) * (x0 - gx);
@@ -2791,6 +2797,10 @@ static void gridFillTri3D(const XfFrameCtx3D* ctx, const TriDraw3D* d) {
         gridZ3D[idx] = zInt;
       }
     }
+  }
+  if (perf3DEnabled) {
+    perf3D.gridUs += (int32_t)(esp_timer_get_time() - perfG3D);
+    perf3D.gridCells += cellsG3D;
   }
 }
 
