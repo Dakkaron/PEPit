@@ -3,11 +3,9 @@
   "version": "0.1.0",
   "description": "PIE SIMD kernels for ESP32-S3 (vendored from github.com/zliu43/esp_simd, MIT)",
   "license": "MIT",
-  "frameworks": [
-    "arduino",
-    "espidf"
-  ],
-  "platforms": [
-    "espressif32"
-  ]
+  "frameworks": ["arduino", "espidf"],
+  "platforms": ["espressif32"],
+  "build": {
+    "flags": ["-Wno-error"]
+  }
 }
