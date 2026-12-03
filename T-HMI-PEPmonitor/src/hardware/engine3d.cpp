@@ -340,6 +340,53 @@ static void setupDefaultCamera3D() {
   implicitCamera3D = true;
 }
 
+/* Small-texture IRAM cache: raster reads from an internal-RAM copy of
+ * PSRAM-resident textures up to TEXCACHE3D_MAXBYTES (a QSPI PSRAM line fetch
+ * costs tens of cycles; internal RAM is 1-2). Textures that already live in
+ * internal RAM pass through untouched; a full arena evicts the least recently
+ * used texture. Slots key on the PSRAM source pointer, so every texture load
+ * flushes the cache (a freed sprite may return at the same address). */
+#define TEXCACHE3D_SLOTS 4
+#define TEXCACHE3D_MAXBYTES 16384
+typedef struct { const uint16_t* src; uint16_t* iram; uint32_t stamp; } TexCacheSlot3D;
+static TexCacheSlot3D texCache3D[TEXCACHE3D_SLOTS];
+static uint32_t texCacheTick3D;
+
+static void texCacheInit3D() {
+  for (int i = 0; i < TEXCACHE3D_SLOTS; i++) {
+    texCache3D[i].src = nullptr;
+    texCache3D[i].stamp = 0;
+    texCache3D[i].iram = (uint16_t*)heap_caps_malloc(TEXCACHE3D_MAXBYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  }
+}
+
+static void texCacheFlush3D() {
+  for (int i = 0; i < TEXCACHE3D_SLOTS; i++) texCache3D[i].src = nullptr;
+}
+
+static uint16_t* texCacheGet3D(const uint16_t* src, int32_t bytes) {
+  if (!src || bytes <= 0 || bytes > TEXCACHE3D_MAXBYTES) return (uint16_t*)src;
+  if (esp_ptr_internal(src)) return (uint16_t*)src;
+  for (int i = 0; i < TEXCACHE3D_SLOTS; i++) {
+    if (texCache3D[i].src == src) {
+      texCache3D[i].stamp = ++texCacheTick3D;
+      return texCache3D[i].iram;
+    }
+  }
+  int victim = -1;
+  uint32_t oldest = 0xFFFFFFFF;
+  for (int i = 0; i < TEXCACHE3D_SLOTS; i++) {
+    if (!texCache3D[i].iram) continue;
+    if (!texCache3D[i].src) { victim = i; break; }
+    if (texCache3D[i].stamp < oldest) { oldest = texCache3D[i].stamp; victim = i; }
+  }
+  if (victim < 0) return (uint16_t*)src;
+  memcpy(texCache3D[victim].iram, src, (size_t)bytes);
+  texCache3D[victim].src = src;
+  texCache3D[victim].stamp = ++texCacheTick3D;
+  return texCache3D[victim].iram;
+}
+
 static bool ensureWorld3D() {
   if (world3DReady) return true;
   drawList3D = (TriDraw3D*)heap_caps_malloc(sizeof(TriDraw3D) * WORLD3D_MAX_TRIANGLES, MALLOC_CAP_SPIRAM);
@@ -349,6 +396,7 @@ static bool ensureWorld3D() {
     Serial.println("engine3d: failed to allocate world memory in PSRAM!");
     return false;
   }
+  texCacheInit3D();
   for (int16_t i = 0; i < TEXTURE3D_LIMIT; i++) {
     new (&textureSprites3D[i]) TFT_eSprite(&tft);
   }
@@ -1052,6 +1100,7 @@ int16_t loadTexture3D(String path) {
     textures3D[i].h = h;
     textures3D[i].mask = (w == h && (w & (w - 1)) == 0) ? (w - 1) : -1;
     textures3D[i].inUse = true;
+    texCacheFlush3D();
     Serial.print("engine3d: loaded texture ");
     Serial.println(path);
     return (int16_t)(TEXTURE3D_HANDLE_BASE + i);
@@ -4277,6 +4326,9 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
     lightB5 = (t->flatColor & 0xFF) >> 3;
   }
   int32_t texW = t->texW, texH = t->texH, texMask = t->texMask;
+  const int32_t texBytes3D = (texW > 0 && texH > 0) ? texW * texH * 2 : 0;
+  texPix = texCacheGet3D(texPix, texBytes3D);
+  const uint16_t* normCache3D = texCacheGet3D(t->normPix, texBytes3D);
   int32_t key = t->keyColor;
   bool keyed = key >= 0;
 
@@ -4404,7 +4456,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
             dHYi[ch][kk] = (int32_t)(dHy[ch][kk] * 256.0f + (dHy[ch][kk] >= 0.0f ? 0.5f : -0.5f));
             errHY[ch][kk] = 0;
           }
-        const uint16_t* nPix = t->normPix;
+        const uint16_t* nPix = normCache3D;
         int32_t ambR = t->hybAmb[0], ambG = t->hybAmb[1], ambB = t->hybAmb[2];
         int32_t runStart = -1;
         for (int32_t x = px0; x <= px1; x++) {
@@ -4476,7 +4528,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
         float distF = (float)dist * 0.00390625f;
         curUw += dUw * distF; curVw += dVw * distF; curW += dW * distF;
         curXw += dXw * distF; curYw += dYw * distF;
-        const uint16_t* nPix = t->normPix;
+        const uint16_t* nPix = normCache3D;
         int32_t runStart = -1;
         for (int32_t x = px0; x <= px1; x++) {
           float f = (curW > 1e-12f) ? fastRecip3D(curW) : 0.0f;
@@ -4582,7 +4634,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
         const int32_t gstep = shadingGridStep3D;
         const int32_t gcols = gridCols3D;
         const int16_t* gL = gridLight3D;
-        const uint16_t* nPix = t->normPix;
+        const uint16_t* nPix = normCache3D;
         const bool gridOk = gridUsed3D && gridFrame3D == w3dUpdateSeq3D && gcols > 0 && gL;
         const int32_t xOff = vpL3D, yOff = vpT3D;
         const int32_t cMax = gcols - 1;
