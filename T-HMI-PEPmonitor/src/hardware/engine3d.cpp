@@ -4660,7 +4660,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
 #if defined(__XTENSA__)
               for (int ax = 0; ax < 3; ax++)
                 for (int k = 0; k < 3; k++) smTbAx3D[ax * 3 + k] = tb[k][ax];
-              rotNrm3D(smTbAx3D, smTan3D, smNrm3D);
+              rotNrm3D(smTbAx3D, &smTan3D[0][0], &smNrm3D[0][0]);
 #else
               for (int ax = 0; ax < 3; ax++) {
                 sm3DMulShS(smNrm3D[ax], smTan3D[0], tb[0][ax], 10);
@@ -4692,7 +4692,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
               smAmb3D[0] = t->hybAmb[0];
               smAmb3D[1] = t->hybAmb[1];
               smAmb3D[2] = t->hybAmb[2];
-              gridLitKernel3D(qa, qb, smW0_3D, smW1_3D, smNrm3D, smAmb3D, smTex3D, smMod3D);
+              gridLitKernel3D(qa, qb, smW0_3D, smW1_3D, &smNrm3D[0][0], smAmb3D, &smTex3D[0][0], &smMod3D[0][0]);
 #else
               for (int i = 0; i < 9; i++) {
                 sm3DMulShS(smT1_3D, smW0_3D, qa[i], 10);
