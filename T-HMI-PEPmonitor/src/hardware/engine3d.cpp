@@ -340,6 +340,16 @@ static void setupDefaultCamera3D() {
   implicitCamera3D = true;
 }
 
+/* Build-time feature toggles (override with -DENGINE3D_TEXCACHE=0 /
+ * -DENGINE3D_SIMD_GRID=0 in build_flags to A/B the two mode-4/5 speedups). */
+#ifndef ENGINE3D_TEXCACHE
+#define ENGINE3D_TEXCACHE 1
+#endif
+#ifndef ENGINE3D_SIMD_GRID
+#define ENGINE3D_SIMD_GRID 1
+#endif
+
+#if ENGINE3D_TEXCACHE
 /* Small-texture IRAM cache: raster reads from an internal-RAM copy of
  * PSRAM-resident textures up to TEXCACHE3D_MAXBYTES (a QSPI PSRAM line fetch
  * costs tens of cycles; internal RAM is 1-2). Textures that already live in
@@ -386,6 +396,7 @@ static uint16_t* texCacheGet3D(const uint16_t* src, int32_t bytes) {
   texCache3D[victim].stamp = ++texCacheTick3D;
   return texCache3D[victim].iram;
 }
+#endif  // ENGINE3D_TEXCACHE
 
 static bool ensureWorld3D() {
   if (world3DReady) return true;
@@ -396,7 +407,9 @@ static bool ensureWorld3D() {
     Serial.println("engine3d: failed to allocate world memory in PSRAM!");
     return false;
   }
+#if ENGINE3D_TEXCACHE
   texCacheInit3D();
+#endif
   for (int16_t i = 0; i < TEXTURE3D_LIMIT; i++) {
     new (&textureSprites3D[i]) TFT_eSprite(&tft);
   }
@@ -1100,7 +1113,9 @@ int16_t loadTexture3D(String path) {
     textures3D[i].h = h;
     textures3D[i].mask = (w == h && (w & (w - 1)) == 0) ? (w - 1) : -1;
     textures3D[i].inUse = true;
+#if ENGINE3D_TEXCACHE
     texCacheFlush3D();
+#endif
     Serial.print("engine3d: loaded texture ");
     Serial.println(path);
     return (int16_t)(TEXTURE3D_HANDLE_BASE + i);
@@ -2690,6 +2705,7 @@ static int16_t qSpan3D[GRID3D_MAXCOLS3D][16] __attribute__((aligned(16)));
  * of the SAME per-operation semantics (window-truncated signed products,
  * saturating adds, signed clamps) in the same operation order, so the compat
  * build models the device kernel bit-for-bit. */
+#if ENGINE3D_SIMD_GRID
 #define SMN3D 8
 #if defined(__XTENSA__)
 extern "C" {
@@ -2730,6 +2746,7 @@ static int16_t smV3D[9][SMN3D] __attribute__((aligned(16)));
 static int16_t smLit3D[3][SMN3D] __attribute__((aligned(16)));
 #endif
 static int32_t smCol3D[SMN3D], smXc3D[SMN3D], smIdx3D[SMN3D];
+#endif  // ENGINE3D_SIMD_GRID
 
 
 static bool gridEnsure3D() {
@@ -4330,6 +4347,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
     lightB5 = (t->flatColor & 0xFF) >> 3;
   }
   int32_t texW = t->texW, texH = t->texH, texMask = t->texMask;
+#if ENGINE3D_TEXCACHE
   const int32_t texBytes3D = (texW > 0 && texH > 0) ? texW * texH * 2 : 0;
   texPix = texCacheGet3D(texPix, texBytes3D);
   /* Modes 0-3 never read the normal map, and their draw-list slot keeps whatever
@@ -4337,6 +4355,9 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
    * malloc'd, not cleared). Fetching it hands a stale pointer to the cache copy
    * and memcpy faults, so only fetch what the mode below actually samples. */
   const uint16_t* normCache3D = (mode >= 4) ? texCacheGet3D(t->normPix, texBytes3D) : nullptr;
+#else
+  const uint16_t* normCache3D = t->normPix;
+#endif
   int32_t key = t->keyColor;
   bool keyed = key >= 0;
 
@@ -4678,6 +4699,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
               q[i] = (int16_t)((((int32_t)p0[i] * wy0 + 32) >> 6) + (((int32_t)p1[i] * wy1 + 32) >> 6));
           }
         }
+#if ENGINE3D_SIMD_GRID
         if (gridOk && !keyed) {
           float uS = curUw, vS = curVw, wS = curW;
           int32_t cg = c0g, xcl = xc;
@@ -4781,6 +4803,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
           }
           break;
         }
+#endif  // ENGINE3D_SIMD_GRID
         int32_t runStart = -1;
         for (int32_t x = px0; x <= px1; x++) {
           float f = (curW > 1e-12f) ? fastRecip3D(curW) : 0.0f;
