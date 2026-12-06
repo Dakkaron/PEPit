@@ -45,6 +45,9 @@ void armFromSelectionLine(const char* line) {
   const char* rest = nullptr;
   if (*line == '"') {
     const char* quoteEnd = strchr(line + 1, '"');
+    if (quoteEnd == nullptr) {
+      Serial.printf("[autoNav] warning: unterminated quote in selection line: %s\n", line);
+    }
     size_t nameLength = quoteEnd != nullptr ? (size_t)(quoteEnd - line - 1) : strlen(line + 1);
     if (nameLength > sizeof(profile) - 1) nameLength = sizeof(profile) - 1;
     memcpy(profile, line + 1, nameLength);
