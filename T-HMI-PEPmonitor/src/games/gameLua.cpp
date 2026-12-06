@@ -946,7 +946,8 @@ static int lua_wrapper_calculateRoadProperties(lua_State* luaState) {
     luaL_checknumber(luaState, 3), // horizonY
     luaL_checknumber(luaState, 4), // baselineY
     luaL_checknumber(luaState, 5), // roadXOffset
-    &x, &w, &roadYOffset
+    &x, &w, &roadYOffset,
+    (int)luaL_optinteger(luaState, 6, ROAD_SCROLL_WORLD)
   );
   lua_pushnumber(luaState, x);
   lua_pushnumber(luaState, w);

@@ -227,7 +227,7 @@ void projectRoadPointToScreen(
     *scale = t;
 }
 
-void calculateRoadProperties(float y, float distance, float horizonY, float baselineY, float roadXOffset, float* x, float* w, int32_t* roadYOffset) {
+void calculateRoadProperties(float y, float distance, float horizonY, float baselineY, float roadXOffset, float* x, float* w, int32_t* roadYOffset, int scrollMode) {
   if (w == NULL || x == NULL || roadYOffset == NULL) return;
   if (baselineY <= horizonY) baselineY = horizonY + 1.0f;
 
@@ -240,6 +240,13 @@ void calculateRoadProperties(float y, float distance, float horizonY, float base
   const float tInv = 1.0f - t;
   float centerOffset = tInv * tInv * roadXOffset;
   *x = SCREEN_CENTER_F + centerOffset;
+
+  if (scrollMode == ROAD_SCROLL_CLASSIC) {
+    // Screen-space scrolling (legacy Turbo Racer): texture/band offset advances
+    // uniformly with distance so stripes, lamps and tunnel bands never jump.
+    *roadYOffset = (int32_t)floorf(distance + tInv * tInv * tInv * 25.0f);
+    return;
+  }
 
   const float eps = 1e-4f;
   const float z_near = 100.0f;
@@ -316,18 +323,21 @@ void drawRaceOutdoor(DISPLAY_T* display, float x, int32_t y, float w, int32_t ro
 
   // Draw lamp mast
   if (flags->drawLamps && ((roadYOffset) % 12) == 1) {
+    float roadW = roadDimensions->roadWidth*w;
+    float mastX = x - 0.7f*roadW;
     for (int32_t dx = _min(dxTotal, 0); dx < _max(dxTotal + 1, 1); dx++) {
-      display->drawFastVLine(x-w*0.2f + dx, y-lampHeight, lampHeight, (roadYOffset/6) % 2 ? colors->railA : colors->railB);
+      display->drawFastVLine(mastX + dx, y-lampHeight, lampHeight, (roadYOffset/6) % 2 ? colors->railA : colors->railB);
     }
-    for (uint32_t i=0;i<(w*0.02);i++) {
-      display->drawFastHLine(x-w*0.2f, y-lampHeight+i, w*(0.2f+0.5f+0.125f), (roadYOffset/6) % 2 ? colors->railA : colors->railB);
+    for (uint32_t i=0;i<(roadW*0.02f)+1;i++) {
+      display->drawFastHLine(mastX, y-lampHeight+i, roadW*0.825f, (roadYOffset/6) % 2 ? colors->railA : colors->railB);
     }
   }
 
   // Draw lamp
   if (flags->drawLamps && ((roadYOffset) % 12) == 1) {
-    for (uint32_t i=1;i<(w*0.05f)+1;i++) {
-      display->drawFastHLine(x + w*(0.5f - 0.125f), y-lampHeight+i, w/4, colors->lamp);
+    float roadW = roadDimensions->roadWidth*w;
+    for (uint32_t i=1;i<(roadW*0.05f)+1;i++) {
+      display->drawFastHLine(x - 0.125f*roadW, y-lampHeight+i, 0.25f*roadW, colors->lamp);
     }
   }
 }
@@ -344,60 +354,62 @@ static float distanceFromY(float y, float y_horizon, float y_baseline, float z_n
 void drawRaceTunnel(DISPLAY_T* display, float x, int32_t y, float w, int32_t roadYOffset, float lastX, float lastW, RoadColors* colors, RoadDrawFlags* flags, RoadDimensions* roadDimensions) {
   drawRoadSurface(display, x, y, w, roadYOffset, colors, flags, roadDimensions);
 
-  float wallHeight = w;
+  // x is the road center, w is normalized; legacy tunnel geometry is expressed
+  // relative to the road's pixel width at this row.
+  float roadW = roadDimensions->roadWidth * w;
+  float lastRoadW = roadDimensions->roadWidth * lastW;
+  float wallHeight = roadW;
+  float leftWall = x - 0.7f * roadW;
+  float rightWall = x + 0.7f * roadW;
+  uint16_t stripe = (roadYOffset/6) % 2 ? colors->wallA : colors->wallB;
 
   // Draw roof
-  display->drawFastHLine(x-w*0.2f, y-wallHeight, w*1.4f, (roadYOffset/6) % 2 ? colors->pavementA : colors->pavementB);
+  display->drawFastHLine(leftWall, y-wallHeight, 1.4f * roadW, (roadYOffset/6) % 2 ? colors->pavementA : colors->pavementB);
 
-  if (flags->drawMountain) {
+  if (flags->drawMountain && (roadYOffset % 1000) == 0) {
     for (int32_t mY = 0; mY<y-wallHeight; mY++) {
       display->drawFastHLine(0, mY, 320, colors->mountain);
     }
     for (int32_t mY = y-wallHeight; mY<y; mY++) {
-      display->drawFastHLine(0, mY, x-w*0.2f, colors->mountain);
-      display->drawFastHLine(x+w*1.2f, mY, 320, colors->mountain);
+      display->drawFastHLine(0, mY, leftWall, colors->mountain);
+      display->drawFastHLine(rightWall, mY, 320, colors->mountain);
     }
   }
 
   // Draw wall
-  int32_t dxTotal = constrain((lastX-lastW/5) - (x-w/5), -5, 5);
+  int32_t dxTotal = constrain((lastX - lastRoadW*0.7f) - (x - roadW*0.7f), -5, 5);
   if (dxTotal>=0) { // Only draw left wall if visible
     for (int32_t dx = 0; dx <= dxTotal; dx++) {
-      display->drawFastVLine(x-w*0.2f + dx, y-wallHeight, wallHeight, (roadYOffset/6) % 2 ? colors->wallA : colors->wallB);
+      display->drawFastVLine(leftWall + dx, y-wallHeight, wallHeight, stripe);
     }
   }
-  dxTotal = constrain((lastX+lastW+lastW/5) - (x+w+w/5), -5, 5);
+  dxTotal = constrain((lastX + lastRoadW*0.7f) - (x + roadW*0.7f), -5, 5);
   if (dxTotal<=0) { // Only draw right wall if visible
     for (int32_t dx = dxTotal; dx <= 0; dx++) {
-      display->drawFastVLine(x+w*1.2f + dx, y-wallHeight, wallHeight, (roadYOffset/6) % 2 ? colors->wallA : colors->wallB);
+      display->drawFastVLine(rightWall + dx, y-wallHeight, wallHeight, stripe);
     }
 
     // Draw emergency escape sign
     if (flags->drawTunnelDoors && (roadYOffset % 40) == 0) {
       for (int32_t dx = _min(dxTotal, 0); dx < _max(dxTotal + 1, 1); dx++) {
-        display->drawFastVLine(x+w*1.2f + dx, y-w*0.5f, w/10, 0x0540);
-        display->drawPixel(x+w*1.2f + dx, y-w*0.5f, 0x0000);
-        display->drawPixel(x+w*1.2f + dx, y-w*0.4f, 0x0000);
+        display->drawFastVLine(rightWall + dx, y-0.5f*roadW, roadW/10, 0x0540);
+        display->drawPixel(rightWall + dx, y-0.5f*roadW, 0x0000);
+        display->drawPixel(rightWall + dx, y-0.4f*roadW, 0x0000);
       }
     }
 
     // Draw escape door
     if (flags->drawTunnelDoors && (roadYOffset % 40) > 1 && (roadYOffset % 40) < 4) {
       for (int32_t dx = _min(dxTotal, 0); dx < _max(dxTotal + 1, 1); dx++) {
-        display->drawFastVLine(x+w*1.2f + dx, y-w*0.5f, w*0.5f, 0x3166);
+        display->drawFastVLine(rightWall + dx, y-0.5f*roadW, 0.5f*roadW, 0x3166);
       }
     }
   }
 
-  // Draw lamp light
-  /*if (((roadYOffset/2) % 6) <= 2) {
-    display->drawFastHLine(x + w*(0.5 - 0.25 - 0.03125), y-w+2, w*(0.5 + 0.0625), 0xffed);
-  }*/
-
   //Draw lamp
   if (flags->drawLamps && ((roadYOffset/2) % 6) == 1) {
-    for (uint32_t i=1;i<(w*0.05f)+1;i++) {
-      display->drawFastHLine(x + w*(0.5f - 0.25f), y-wallHeight+i, w*0.5f, colors->lamp);
+    for (uint32_t i=1;i<(roadW*0.05f)+1;i++) {
+      display->drawFastHLine(x - 0.25f * roadW, y-wallHeight+i, 0.5f * roadW, colors->lamp);
     }
   }
 }

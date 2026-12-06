@@ -26,10 +26,8 @@ COL_POLE_A = 0xBDF7
 COL_POLE_B = 0xCE59
 COL_LAMP = 0xFFFF
 COL_ROCK = 0x7BEF
-COL_DOOR = 0x3166
 COL_WHITE = 0xFFFF
 COL_RED = 0xF800
-COL_SIGN = 0x0540
 COL_PIT = rgb(70, 70, 80)
 COL_PIT_LINE = rgb(150, 150, 160)
 
@@ -38,11 +36,8 @@ RoadXOffset = 0
 Nitro = PrefsGetInt("nitro", 0)
 Position = 31
 EnemyId = math.random(0, 3)
-EnemySide = 1
-EnemyZ = 9
-EnemyFromZ = 9
+EnemyAnimEndMs = -1
 EnemyAnimType = 0
-EnemyAnimStartMs = 0
 NitroFlame = false
 NitroFlameStartMs = 0
 FailFlashMs = -999999
@@ -88,7 +83,7 @@ NitroFlameSprite = TrackSprite(LoadAnimSprite("gfx/nitroEffect.bmp", 58, 8, 0, M
 
 SetRoadColors(COL_ASPHALT_A, COL_ASPHALT_B, COL_CURB_A, COL_CURB_B, COL_SAND_A, COL_SAND_B, COL_POLE_B, COL_POLE_A, COL_POLE_A, COL_POLE_B, COL_LAMP, COL_ROCK, COL_WHITE)
 SetRoadDimensions(ROAD_W, 26, 26, 26, 39, 21, 208)
-SetRoadDrawFlags(false, false, true, true, false)
+SetRoadDrawFlags(true, true, true, true, true)
 
 function NewTurnSegment()
   local typ
@@ -144,113 +139,51 @@ function IsTunnelRow(ryo)
   return (ryo % TUNNEL_BAND) < TUNNEL_LEN
 end
 
-function DrawTunnelRow(cx, y, pxW, ryo)
-  local half = pxW * 0.7
-  local roadHalf = pxW * 0.5
-  local stripe = (ryo // 6) % 2
-  local pave = stripe == 1 and COL_ASPHALT_A or COL_ASPHALT_B
-  local wall = stripe == 1 and COL_POLE_A or COL_POLE_B
-  local mod40 = ryo % 40
-  local lx = math.floor(cx - half)
-  local rx = math.floor(cx + half)
-  local r0 = math.floor(cx + roadHalf)
-  local l1 = math.floor(cx - roadHalf)
-  if lx > 0 then
-    DrawFastHLine(0, y, lx, COL_ROCK)
-  end
-  if l1 > math.max(0, lx) then
-    DrawFastHLine(math.max(0, lx), y, l1 - math.max(0, lx), wall)
-  end
-  DrawFastHLine(math.max(0, l1), y, math.max(1, r0 - l1), pave)
-  if rx > r0 then
-    local side = wall
-    if mod40 == 0 then
-      side = COL_SIGN
-    elseif mod40 == 2 or mod40 == 3 then
-      side = COL_DOOR
-    end
-    DrawFastHLine(r0, y, math.min(rx, 320) - r0, side)
-  end
-  if rx < 319 then
-    DrawFastHLine(math.max(0, rx), y, 320 - math.max(0, rx), COL_ROCK)
-  end
-  if (ryo // 2) % 6 == 1 and pxW > 6 then
-    FillRect(math.floor(cx - pxW * 0.25), y - math.floor(pxW * 0.85), math.max(1, math.floor(pxW * 0.5)), math.max(1, math.floor(pxW * 0.05)), COL_LAMP)
-  end
-end
-
-function DrawDesertLamp(cx, y, pxW, ryo)
-  if pxW < 12 then
-    return
-  end
-  local stripe = (ryo // 6) % 2
-  local pole = stripe == 1 and COL_POLE_A or COL_POLE_B
-  local poleX = math.floor(cx - pxW * 0.7)
-  local poleH = math.max(2, math.floor(pxW * 0.8))
-  FillRect(poleX, y - poleH, 2, poleH, pole)
-  FillRect(poleX, y - poleH, math.max(2, math.floor(pxW * 0.825)), 2, pole)
-  FillRect(math.floor(cx - pxW * 0.125), y - poleH + 2, math.max(2, math.floor(pxW * 0.25)), math.max(1, math.floor(pxW * 0.05)), COL_LAMP)
-end
 
 function DrawRoadScene()
   FillRect(0, 0, 320, HORIZON_Y, COL_SKY)
   local lastX, lastW = 0.0, 0.0
   for y = HORIZON_Y, BASELINE_Y - 1 do
-    local x, w, ryo = CalculateRoadProperties(y, Distance, HORIZON_Y, BASELINE_Y, RoadXOffset)
+    local x, w, ryo = CalculateRoadProperties(y, Distance, HORIZON_Y, BASELINE_Y, RoadXOffset, 1)
     if IsTunnelRow(ryo) then
-      DrawTunnelRow(x, y, ROAD_W * w, ryo)
+      DrawRaceTunnel(x, y, w, ryo, lastX, lastW)
     else
       DrawRaceOutdoor(x, y, w, ryo, lastX, lastW)
-      if ryo % 12 == 1 then
-        DrawDesertLamp(x, y, ROAD_W * w, ryo)
-      end
     end
     lastX, lastW = x, w
   end
 end
 
-function UpdateEnemy()
-  if EnemyAnimType ~= 0 then
-    local t = (Ms - EnemyAnimStartMs) / ANIM_MS
-    if t >= 1 then
-      if EnemyAnimType == 1 then
-        EnemyId = math.random(0, 3)
-        EnemySide = math.random() < 0.5 and -1 or 1
-        EnemyZ = 9
-        EnemyFromZ = 9
-      else
-        EnemyZ = 18
-        EnemyFromZ = 18
-      end
-      EnemyAnimType = 0
-    end
-  end
-end
-
-function DrawEnemyCar()
-  local z = EnemyZ
-  if EnemyAnimType == 1 or EnemyAnimType == 2 then
-    local t = (Ms - EnemyAnimStartMs) / ANIM_MS
-    if t < 0 then
-      t = 0
-    end
-    local e = t * t * (3 - 2 * t)
-    if EnemyAnimType == 1 then
-      z = EnemyFromZ + (2.1 - EnemyFromZ) * e
-    else
-      z = EnemyFromZ + (18 - EnemyFromZ) * e
-    end
-  end
-  if z < 2.3 then
+function DrawEnemyAt(side, row)
+  if row < HORIZON_Y + 1 or row >= BASELINE_Y then
     return
   end
-  local sx, sy, sc = ProjectRoadPointToScreen(EnemySide * 93, z, HORIZON_Y, BASELINE_Y, RoadXOffset)
-  if sc <= 0.02 or sy > BASELINE_Y then
+  local sx, sy, sc = ProjectRoadPointToScreen(side, 325 / (row - HORIZON_Y), HORIZON_Y, BASELINE_Y, RoadXOffset)
+  if sc <= 0.04 then
     return
   end
   local w = math.max(4, math.floor(70 * sc))
   local h = math.max(3, math.floor(37 * sc))
   DrawSprite(EnemyCars[EnemyId + 1], math.floor(sx - w / 2), math.floor(sy - h), {scaleX = w / 70, scaleY = h / 37})
+end
+
+function DrawEnemyCar()
+  local animTime = Ms - EnemyAnimEndMs
+  if EnemyAnimEndMs < 0 or animTime < 0 or animTime > ANIM_MS then
+    return
+  end
+  local row
+  if EnemyAnimType == 1 then
+    row = animTime / 10
+  else
+    row = 50 + 150 * (ANIM_MS - animTime) / ANIM_MS
+  end
+  local ptt = PlayerTurnType()
+  local side = (ptt == 3 or ptt == 4) and 93 or -93
+  DrawEnemyAt(side, row)
+  if EnemyAnimType == 1 and NitroFlame and Ms - NitroFlameStartMs < ANIM_MS then
+    DrawEnemyAt(side, row + 40)
+  end
 end
 
 function PlayerTurnType()
@@ -307,17 +240,16 @@ function HandleBlowOutcome()
       Position = math.max(1, Position - gain)
       FloatText = "+" .. gain
       FloatStartMs = Ms
-      EnemyFromZ = EnemyZ
+      EnemyId = math.random(0, 3)
+      EnemyAnimEndMs = BlowEndMs
       EnemyAnimType = 1
-      EnemyAnimStartMs = Ms
     elseif LastBlowStatus == 2 then
       Position = math.min(FIELD_SIZE, Position + 1)
       FloatText = "-1"
       FloatStartMs = Ms
       FailFlashMs = Ms
-      EnemyFromZ = EnemyZ
+      EnemyAnimEndMs = BlowEndMs
       EnemyAnimType = 2
-      EnemyAnimStartMs = Ms
     end
   end
 end
@@ -350,7 +282,6 @@ function DrawRaceHUD()
 end
 
 function DrawRaceScene()
-  UpdateEnemy()
   UpdateRaceMotion(false)
   HandleBlowOutcome()
   DrawRoadScene()
