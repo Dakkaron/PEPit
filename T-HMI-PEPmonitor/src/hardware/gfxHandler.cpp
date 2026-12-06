@@ -1108,7 +1108,7 @@ int16_t displayGameSelection(DISPLAY_T* display, uint16_t nr, uint32_t requiredT
     display->fillSprite(TFT_BLACK);
     drawGameSelectionPage(display, startNr, _min(nr - startNr, 8), startNr>0, (nr-startNr)>8, requiredTaskTypes, joystickSelection, errorMessage);
     doSystemTasks();
-    display->pushSpriteFast(0,0);
+    display->pushSpriteI80(0,0);
     if (millis()>GAME_SELECTION_POWEROFF_TIMEOUT) {
       power_off();
     }
@@ -1294,6 +1294,9 @@ bool displayGameDescription(DISPLAY_T* display, String gamePath) {
   int32_t dragRemainder = 0;
   int32_t lastTouchY = -1;
   bool touchPressed = false;
+  // The touch that selected the game may still be down on a button: only
+  // start reacting to touches after one whole frame without any touch.
+  bool touchArmed = false;
   int32_t focusedButton = isJoystickPresent() ? 1 : -1;
   boolean joystickClickUnlocked = false;
   boolean joystickMoved = false;
@@ -1303,6 +1306,10 @@ bool displayGameDescription(DISPLAY_T* display, String gamePath) {
 
   while (true) {
     handleSerial();
+
+    if (!isTouchInZone(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT)) {
+      touchArmed = true;
+    }
 
     if (isJoystickPresent()) {
       float x;
@@ -1329,7 +1336,7 @@ bool displayGameDescription(DISPLAY_T* display, String gamePath) {
       }
     }
 
-    if (touch.pressed()) {
+    if (touchArmed && touch.pressed()) {
       int32_t tx = touch.X();
       int32_t ty = touch.Y();
       if (isTouchInZone(DESCRIPTION_CANCEL_X, DESCRIPTION_BUTTON_Y, DESCRIPTION_CANCEL_WIDTH, DESCRIPTION_BUTTON_HEIGHT)) {
@@ -1395,7 +1402,7 @@ bool displayGameDescription(DISPLAY_T* display, String gamePath) {
     drawDescriptionButton(display, "Spielen", DESCRIPTION_PLAY_X, DESCRIPTION_BUTTON_Y, DESCRIPTION_PLAY_WIDTH, DESCRIPTION_BUTTON_HEIGHT, focusedButton == 1);
 
     doSystemTasks();
-    display->pushSpriteFast(0, 0);
+    display->pushSpriteI80(0, 0);
     if (millis() > GAME_SELECTION_POWEROFF_TIMEOUT) {
       power_off();
     }
@@ -1471,7 +1478,7 @@ int16_t displayProfileSelection(DISPLAY_T* display, uint16_t nr, String* errorMe
     display->fillSprite(TFT_BLACK);
     drawProfileSelectionPage(display, startNr, _min(nr - startNr, 8), startNr>0, (nr-startNr)>8, systemupdateAvailableStatus, joystickSelection, errorMessage);
     doSystemTasks();
-    display->pushSpriteFast(0,0);
+    display->pushSpriteI80(0,0);
     if (millis()>GAME_SELECTION_POWEROFF_TIMEOUT) {
       power_off();
     }
@@ -1696,7 +1703,7 @@ void checkKeyboard(DISPLAY_T* display, String* output, uint32_t maxCharacters, u
           Serial.println(*output);
           display->setTextDatum(textDatumBak);
           display->setTextColor(textColorBak);
-          display->pushSpriteFast(0,0);
+          display->pushSpriteI80(0,0);
           while (touch.pressed()) {}
         }
       }
@@ -1728,7 +1735,7 @@ void checkSoftFailWithMessage(String message, uint8_t textSize) {
     spr.setTextSize(textSize);
     spr.println("FEHLER:");
     spr.println(message);
-    spr.pushSpriteFast(0, 0);
+    spr.pushSpriteI80(0, 0);
     delay(5000);
   }
 }
@@ -1739,7 +1746,7 @@ void displayFullscreenMessage(String message, uint8_t textSize) {
   spr.setCursor(1, 30);
   spr.setTextSize(textSize);
   spr.println(message);
-  spr.pushSpriteFast(0, 0);
+  spr.pushSpriteI80(0, 0);
 }
 
 static bool touchPressed = false;
@@ -1828,7 +1835,7 @@ void displayDateTimeSelection() {
       touchPressed = false;
     }
     
-    spr.pushSpriteFast(0, 0);
+    spr.pushSpriteI80(0, 0);
   }
 
   setTime(year, month, day, hour, minute, 0);

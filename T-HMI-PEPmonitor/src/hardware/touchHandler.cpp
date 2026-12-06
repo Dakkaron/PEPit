@@ -46,7 +46,7 @@ void runTouchCalibration() {
     Serial.println(2);
     spr.setTextSize(2);
     spr.drawString("Bitte den Kreis antippen", 5, 120, 2);
-    spr.pushSpriteFast(0,0);
+    spr.pushSpriteI80(0,0);
 
     Serial.println(3);
     while (!touch.pressed()) {

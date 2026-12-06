@@ -2177,7 +2177,10 @@ void blitWorld3DFrame3D(DISPLAY_T* display) {
     w3dBlitMode3D = "full";
   } else {
     quiesceWorld3DBlit3D();
-    display->pushSpriteFast(0, 0);
+    if (!w3dI80Push3D || !tft.pushRectI80(0, 0, display->width(), display->height(), (uint16_t*)display->getPointer()))
+      display->pushRect(0, 0, display->width(), display->height(), (uint16_t*)display->getPointer());
+    if (display->frameBufferId())
+      display->frameBuffer(display->frameBufferId() == 2 ? 1 : 2);
     w3dBlitMode3D = "sync";
   }
   if (perf3DEnabled) {

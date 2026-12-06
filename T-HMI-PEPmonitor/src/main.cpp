@@ -153,7 +153,7 @@ void setup() {
   spr.fillSprite(TFT_BLACK);
   if (!isSkipSplashScreen()) {
     loadBmp(&spr, "/gfx/splash.bmp");
-    spr.pushSpriteFast(0,0);
+    spr.pushSpriteI80(0,0);
   }
   checkForPrefsReset();
   initSystemConfig(&errorMessage);
