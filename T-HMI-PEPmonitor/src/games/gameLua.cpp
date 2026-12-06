@@ -908,7 +908,7 @@ static int lua_wrapper_setRoadDimensions(lua_State* luaState) {
 
 static int lua_wrapper_drawRaceOutdoor(lua_State* luaState) {
   drawRaceOutdoor(luaDisplay,
-    (int32_t)luaL_checknumber(luaState, 1), // x
+    luaL_checknumber(luaState, 1),          // x
     (int32_t)luaL_checknumber(luaState, 2), // y
     luaL_checknumber(luaState, 3),          // w
     (int32_t)luaL_checknumber(luaState, 4), // roadYOffset
@@ -923,7 +923,7 @@ static int lua_wrapper_drawRaceOutdoor(lua_State* luaState) {
 
 static int lua_wrapper_drawRaceTunnel(lua_State* luaState) {
   drawRaceTunnel(luaDisplay,
-    (int32_t)luaL_checknumber(luaState, 1), // x
+    luaL_checknumber(luaState, 1),          // x
     (int32_t)luaL_checknumber(luaState, 2), // y
     luaL_checknumber(luaState, 3),          // w
     (int32_t)luaL_checknumber(luaState, 4), // roadYOffset

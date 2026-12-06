@@ -315,7 +315,8 @@ void drawRaceOutdoor(DISPLAY_T* display, float x, int32_t y, float w, int32_t ro
     for (int8_t dx = 0; dx <= dxTotal; dx++) {
       display->drawFastVLine(x - centerToRailOffset + dx, y-railTopHeight, (roadYOffset % 12) == 6 ? railTopHeight : railThickness, (roadYOffset/6) % 2 ? colors->railA : colors->railB);
     }
-    int32_t dxTotalR = constrain((lastX+lastW+lastW/5) - (x+w+w/5), -5, 0);
+    float lastCenterToRailOffset = (roadDimensions->embankmentWidth + roadDimensions->roadWidth*0.5f + roadDimensions->railingDistance)*lastW;
+    int32_t dxTotalR = constrain((int32_t)floorf((lastX + lastCenterToRailOffset) - (x + centerToRailOffset)), -5, 0);
     for (int8_t dx = dxTotalR; dx <= 0; dx++) {
       display->drawFastVLine(x + centerToRailOffset + dx, y-railTopHeight, (roadYOffset % 12) == 6 ? railTopHeight : railThickness, (roadYOffset/6) % 2 ? colors->railA : colors->railB);
     }
@@ -377,13 +378,13 @@ void drawRaceTunnel(DISPLAY_T* display, float x, int32_t y, float w, int32_t roa
   }
 
   // Draw wall
-  int32_t dxTotal = constrain((lastX - lastRoadW*0.7f) - (x - roadW*0.7f), -5, 5);
+  int32_t dxTotal = constrain((int32_t)floorf((lastX - lastRoadW*0.7f) - (x - roadW*0.7f)), -5, 5);
   if (dxTotal>=0) { // Only draw left wall if visible
     for (int32_t dx = 0; dx <= dxTotal; dx++) {
       display->drawFastVLine(leftWall + dx, y-wallHeight, wallHeight, stripe);
     }
   }
-  dxTotal = constrain((lastX + lastRoadW*0.7f) - (x + roadW*0.7f), -5, 5);
+  dxTotal = constrain((int32_t)floorf((lastX + lastRoadW*0.7f) - (x + roadW*0.7f)), -5, 5);
   if (dxTotal<=0) { // Only draw right wall if visible
     for (int32_t dx = dxTotal; dx <= 0; dx++) {
       display->drawFastVLine(rightWall + dx, y-wallHeight, wallHeight, stripe);
