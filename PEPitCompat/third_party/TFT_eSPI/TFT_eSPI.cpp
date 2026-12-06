@@ -5150,11 +5150,8 @@ uint32_t TFT_eSPI::color24to16(uint32_t color888)
 ***************************************************************************************/
 void TFT_eSPI::invertDisplay(bool i)
 {
-  // Must not interleave with a pipelined push: the engine3d blit task keeps the
-  // bus in one CS-low transaction that momentarily routes the pads back to GPIO
-  // for the per-chunk window commands. An unguarded bit-banged command stream
-  // colliding with those phases garbles the panel command/data alignment, which
-  // can latch a parameter byte (0x01) as SWRESET and leave the panel blank.
+  // Must not interleave with a pipelined i80 push: a colliding command stream
+  // garbles panel command/data alignment and can leave the panel blank.
   std::lock_guard<std::recursive_mutex> busLock(tftBusMutex);
   begin_tft_write();
   // Send the command twice as otherwise it does not always work!

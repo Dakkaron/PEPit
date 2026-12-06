@@ -1447,7 +1447,9 @@ void TFT_eSPI::pushRect(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t *da
 
 // Serialises full-screen pushes between the engine3d core 0 push task and
 // sprite pushes issued by the core that rendered the frame.
-static std::mutex tftBusMutex;
+// Recursive: the locking scheme is mirrored by the PEPitCompat TFT_eSPI copy,
+// where a presenting thread re-takes the same lock.
+static std::recursive_mutex tftBusMutex;
 
 /***************************************************************************************
 ** Function name:           pushImage
@@ -1455,7 +1457,7 @@ static std::mutex tftBusMutex;
 ***************************************************************************************/
 void TFT_eSPI::pushImage(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t *data)
 {
-  std::lock_guard<std::mutex> busLock(tftBusMutex);
+  std::lock_guard<std::recursive_mutex> busLock(tftBusMutex);
   PI_CLIP;
 
   begin_tft_write();
@@ -1545,7 +1547,7 @@ void TFT_eSPI::pushImage(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t *d
 ***************************************************************************************/
 void TFT_eSPI::pushImageFast(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t *dataNew, uint16_t *dataOld)
 {
-  std::lock_guard<std::mutex> busLock(tftBusMutex);
+  std::lock_guard<std::recursive_mutex> busLock(tftBusMutex);
   PI_CLIP;
 
   begin_tft_write();
@@ -1958,7 +1960,7 @@ void TFT_eSPI::pushImage(int32_t x, int32_t y, int32_t w, int32_t h, uint8_t *da
 ***************************************************************************************/
 void TFT_eSPI::pushImageFast(int32_t x, int32_t y, int32_t w, int32_t h, uint8_t *dataNew, uint8_t *dataOld, bool bpp8, uint16_t *cmap)
 {
-  std::lock_guard<std::mutex> busLock(tftBusMutex);
+  std::lock_guard<std::recursive_mutex> busLock(tftBusMutex);
   PI_CLIP;
 
   begin_tft_write();
@@ -2889,7 +2891,7 @@ void TFT_eSPI::fillEllipse(int16_t x0, int16_t y0, int32_t rx, int32_t ry, uint1
 void TFT_eSPI::fillScreen(uint32_t color)
 {
   // Direct per-line bus writes; must not race a pipelined i80 push (see invertDisplay).
-  std::lock_guard<std::mutex> busLock(tftBusMutex);
+  std::lock_guard<std::recursive_mutex> busLock(tftBusMutex);
   fillRect(0, 0, _width, _height, color);
 }
 
@@ -5146,12 +5148,9 @@ uint32_t TFT_eSPI::color24to16(uint32_t color888)
 ***************************************************************************************/
 void TFT_eSPI::invertDisplay(bool i)
 {
-  // Must not interleave with a pipelined push: the engine3d blit task keeps the
-  // bus in one CS-low transaction that momentarily routes the pads back to GPIO
-  // for the per-chunk window commands. An unguarded bit-banged command stream
-  // colliding with those phases garbles the panel command/data alignment, which
-  // can latch a parameter byte (0x01) as SWRESET and leave the panel blank.
-  std::lock_guard<std::mutex> busLock(tftBusMutex);
+  // Must not interleave with a pipelined i80 push: a colliding command stream
+  // garbles panel command/data alignment and can leave the panel blank.
+  std::lock_guard<std::recursive_mutex> busLock(tftBusMutex);
   begin_tft_write();
   // Send the command twice as otherwise it does not always work!
   writecommand(i ? TFT_INVON : TFT_INVOFF);
@@ -6579,7 +6578,7 @@ static bool i80InitBus() {
 bool TFT_eSPI::pushRectI80(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t *data) {
   if (!data || w <= 0 || h <= 0 || x < 0 || y < 0) return false;
   if (x + w > _width || y + h > _height) return false;
-  std::lock_guard<std::mutex> busLock(tftBusMutex);
+  std::lock_guard<std::recursive_mutex> busLock(tftBusMutex);
   if (i80Broken || !i80InitBus()) return false;
 
   size_t rowBytes = (size_t)w * 2;

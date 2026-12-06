@@ -736,10 +736,8 @@ void TFT_eSprite::pushSpriteFast(int32_t x, int32_t y)
 
 /***************************************************************************************
 ** Function name:           pushSpriteI80
-** Description:             Push the whole full-screen sprite with the DMA blit
-**                          used by the running-game frame push (TFT_eSPI::pushRectI80,
-**                          pushRect fallback). Unlike pushSpriteFast this sends every
-**                          pixel, so it cannot leave pixels of an older frame behind.
+** Description:             Full-buffer DMA blit (see TFT_eSPI::pushRectI80), sends
+**                          every pixel unlike pushSpriteFast.
 ***************************************************************************************/
 void TFT_eSprite::pushSpriteI80(int32_t x, int32_t y)
 {
