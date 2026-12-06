@@ -137,6 +137,35 @@ TEST_CASE("gameSupportsTaskTypesAndIsNotHidden: a declared script path only coun
             REQUIRED_TASK_TYPE_SHORTBLOWS | REQUIRED_TASK_TYPE_TRAMPOLINE, &err) == false);
 }
 
+TEST_CASE("gameSupportsTaskTypesAndIsNotHidden: declared script paths resolve at any directory depth", "[game]") {
+    auto root = makeSdRoot("gametree-depth");
+    std::filesystem::remove_all(root / "games" / "monster");
+    writeSdFile(root, "games/deepGame/gameconfig.ini",
+        "[game]\n"
+        "name=Deep Script Game\n"
+        "template=lua\n"
+        "prefsNamespace=scriptdeep\n"
+        "pepShortScriptPath=scripts/sub/deep/short.lua\n"
+        "pepLongScriptPath=scripts/sub/long.lua\n"
+        "isHidden=false\n");
+    writeSdFile(root, "games/deepGame/scripts/sub/deep/short.lua", "-- deep short\n");
+    writeSdFile(root, "games/deepGame/scripts/sub/long.lua", "-- sub long\n");
+
+    String err;
+    REQUIRE(gameSupportsTaskTypesAndIsNotHidden("/games/deepGame/",
+            REQUIRED_TASK_TYPE_SHORTBLOWS | REQUIRED_TASK_TYPE_LONGBLOWS, &err) == true);
+    // The deep directory exists but the declared file does not: no type.
+    writeSdFile(root, "games/deepGame/gameconfig.ini",
+        "[game]\n"
+        "name=Deep Script Game\n"
+        "template=lua\n"
+        "prefsNamespace=scriptdeep\n"
+        "pepShortScriptPath=scripts/sub/deep/absent.lua\n"
+        "isHidden=false\n");
+    invalidateFileCaches();
+    REQUIRE(gameSupportsTaskTypesAndIsNotHidden("/games/deepGame/", REQUIRED_TASK_TYPE_SHORTBLOWS, &err) == false);
+}
+
 TEST_CASE("gameSupportsTaskTypesAndIsNotHidden: a game without the script directory supports nothing", "[game]") {
     auto root = makeSdRoot("gametree-nodir");
     std::filesystem::remove_all(root / "games" / "monster");
