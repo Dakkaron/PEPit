@@ -162,14 +162,18 @@ static void unpackTARGZAppUpdate(String* errorMessage, bool writeProfilesAndSyst
 // drawn when the shown percentage really changed: the download chunks fire the callback every
 // 10 KB and the flash writer every 4 KB, which is hundreds of identical redraws per update.
 static void showUpdateProgress(String title, int progress, int total) {
+  // lastTitle keys the skip per phase, so a new phase redraws even when it
+  // starts at the percent the previous phase ended at.
+  static String lastTitle = "";
   static int lastPercent = -1;
   // Button polling and the system stats draw live in displayFullscreenMessage; a skipped
   // redraw must not also skip them or the update loop stops responding to the buttons.
   doSystemTasks();
   int percent = total > 0 ? (int)(((int64_t)progress * 100) / total) : 0;
-  if (percent == lastPercent) {
+  if (title == lastTitle && percent == lastPercent) {
     return;
   }
+  lastTitle = title;
   lastPercent = percent;
   displayFullscreenMessage(title + "\n\n    " + String(percent) + "%");
   Serial.printf("Progress: %d%%\r", percent);
