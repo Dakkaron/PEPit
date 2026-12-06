@@ -28,8 +28,6 @@ COL_LAMP = 0xFFFF
 COL_ROCK = 0x7BEF
 COL_WHITE = 0xFFFF
 COL_RED = 0xF800
-COL_PIT = rgb(70, 70, 80)
-COL_PIT_LINE = rgb(150, 150, 160)
 
 Distance = 0
 RoadXOffset = 0
@@ -303,67 +301,49 @@ function DrawCruiseScene()
   SetTextSize(1)
 end
 
-function PitWheelPos(k)
-  if k == 1 then
-    return 111, 45
-  elseif k == 2 then
-    return 181, 45
-  elseif k == 3 then
-    return 111, 130
-  end
-  return 181, 130
-end
-
 function DrawPitStop()
-  FillRect(0, 30, 320, 135, COL_PIT)
-  for i = 0, 7 do
-    FillRect(i * 40, 30, 40, 10, i % 2 == 0 and COL_CURB_A or COL_CURB_B)
-    FillRect(i * 40, 155, 40, 10, i % 2 == 0 and COL_CURB_B or COL_CURB_A)
+  for i = 0, 3 do
+    FillRect(i * 80, 30, 80, 145, i % 2 == 1 and COL_ASPHALT_A or COL_ASPHALT_B)
   end
-  DrawRect(88, 42, 144, 112, COL_PIT_LINE)
+  for i = 0, 6 do
+    FillRect(i * 55, 95, 35, 10, COL_WHITE)
+  end
+  for i = 0, 7 do
+    FillRect(i * 40, 20, 40, 10, i % 2 == 1 and COL_RED or COL_WHITE)
+    FillRect(i * 40, 165, 40, 10, i % 2 == 1 and COL_RED or COL_WHITE)
+  end
   local reps = CurrentRepetition or 0
   local animTime = Ms - BlowEndMs
-  local success = LastBlowStatus == 1
-  local animating = animTime >= 0 and animTime <= ANIM_MS and success
-  local removing = animating and reps >= 1 and reps <= 4 and reps or 0
-  local carX = 96
-  local carVisible = reps < 5
-  if reps == 5 and animating then
-    carX = 96 + animTime * animTime / 5000
-  end
-  if carVisible then
-    DrawSprite(PitCar, math.floor(carX), 65)
-  end
-  for k = 1, 4 do
-    if k > reps or k == removing then
-      local wx, wy = PitWheelPos(k)
-      if k == removing then
-        local t2 = animTime * animTime / 6000
-        wx = wx + ((k == 1 or k == 3) and -t2 or t2)
-        wy = wy + ((k == 1 or k == 2) and -t2 * 0.8 or t2 * 0.8)
-      end
-      if wx > -20 and wx < 340 and wy > 28 and wy < 190 then
-        DrawSprite(WheelSprite, math.floor(wx), math.floor(wy))
-      end
+  local animating = animTime >= 0 and animTime <= ANIM_MS and LastBlowStatus ~= 2
+  if animating then
+    local slide = math.floor(animTime / 40)
+    if reps == 1 then
+      DrawSprite(WheelSprite, 15, 40 + slide)
+    elseif reps == 2 then
+      DrawSprite(WheelSprite, 85, 40 + slide)
+    elseif reps == 3 then
+      DrawSprite(WheelSprite, 15, 140 - slide)
+    elseif reps == 4 then
+      DrawSprite(WheelSprite, 85, 140 - slide)
+    elseif reps == 5 then
+      DrawSprite(PitCar, math.floor(animTime * animTime / 5000), 70)
     end
   end
-  if Ms - FailFlashMs < 1500 then
-    SetTextColor(COL_RED)
-    SetTextSize(2)
-    SetTextDatum(1)
-    DrawString("ZU KURZ!", 160, 80)
-    SetTextDatum(0)
+  if reps < 1 then
+    DrawSprite(WheelSprite, 15, 40)
   end
-  SetTextColor(COL_WHITE)
-  SetTextSize(1)
-  if reps >= 5 then
-    SetTextDatum(1)
-    DrawString("Gute Fahrt!", 160, 100)
-    SetTextDatum(0)
+  if reps < 2 then
+    DrawSprite(WheelSprite, 85, 40)
   end
-  DrawString("Boxenstopp", 240, 168)
-  DrawString("Kurz pusten!", 240, 60)
-  DrawString("Volle Kraft!", 240, 76)
+  if reps < 3 then
+    DrawSprite(WheelSprite, 15, 140)
+  end
+  if reps < 4 then
+    DrawSprite(WheelSprite, 85, 140)
+  end
+  if reps < 5 then
+    DrawSprite(PitCar, 0, 70)
+  end
 end
 
 function DrawTrampolineScene()
