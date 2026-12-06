@@ -4,6 +4,8 @@
 #include "powerHandler.h"
 #include "sdHandler.h"
 #include "autoSelection.h"
+#include "gfxHandler.hpp"
+#include "engine3d.hpp"
 
 static uint8_t* blockBuffer = nullptr;
 
@@ -392,6 +394,14 @@ void handleCommands(Transport& t, CommandReader& commandReader) {
       handleStartGame(t);
     } else if (strcasecmp(commandReader.buffer, "reset ") == 0) {
       deepSleepReset();
+    } else if (strcasecmp(commandReader.buffer, "panelinit ") == 0) {
+      // Field diagnostic for a blank/white frozen panel: re-runs the panel
+      // software reset + init sequence without rebooting the firmware. If the
+      // picture comes back, the panel had lost its init state; if it stays
+      // blank, the fault is electrical.
+      t.println("Re-initialising TFT panel");
+      quiesceWorld3DBlit3D();
+      tft.init();
     }
 
     if (charRead == 32 || charRead == 0 || charRead == 10) { // Check for space, \n or \0

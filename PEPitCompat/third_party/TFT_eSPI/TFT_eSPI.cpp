@@ -2891,6 +2891,8 @@ void TFT_eSPI::fillEllipse(int16_t x0, int16_t y0, int32_t rx, int32_t ry, uint1
 ***************************************************************************************/
 void TFT_eSPI::fillScreen(uint32_t color)
 {
+  // Direct per-line bus writes; must not race a pipelined i80 push (see invertDisplay).
+  std::lock_guard<std::recursive_mutex> busLock(tftBusMutex);
   fillRect(0, 0, _width, _height, color);
 }
 
@@ -5148,6 +5150,12 @@ uint32_t TFT_eSPI::color24to16(uint32_t color888)
 ***************************************************************************************/
 void TFT_eSPI::invertDisplay(bool i)
 {
+  // Must not interleave with a pipelined push: the engine3d blit task keeps the
+  // bus in one CS-low transaction that momentarily routes the pads back to GPIO
+  // for the per-chunk window commands. An unguarded bit-banged command stream
+  // colliding with those phases garbles the panel command/data alignment, which
+  // can latch a parameter byte (0x01) as SWRESET and leave the panel blank.
+  std::lock_guard<std::recursive_mutex> busLock(tftBusMutex);
   begin_tft_write();
   // Send the command twice as otherwise it does not always work!
   writecommand(i ? TFT_INVON : TFT_INVOFF);
@@ -6621,7 +6629,12 @@ bool TFT_eSPI::pushRectI80(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t 
   end_tft_write();
   if (!ok) {
     i80Broken = true;
-    Serial.println("TFT_eSPI i80: transfer stalled, falling back to pushRect");
+    Serial.println("TFT_eSPI i80: transfer stalled, re-init panel and fall back to pushRect");
+    // A stalled transfer leaves the panel mid-RAMWR with a truncated, possibly
+    // odd-length data stream; the following command stream can then be read one
+    // byte out of frame (a colour byte 0x01 is SWRESET). Re-running the reset +
+    // init sequence re-establishes the panel instead of leaving it blank.
+    init();
   }
   return ok;
 }
