@@ -5,15 +5,26 @@ static String monsterCatcherGameIniPath;
 static uint16_t maxMonsterCount;
 static uint16_t monsterCount;
 
-static TFT_eSprite playerSprite[] = {TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft)};
-static TFT_eSprite enemySprite[] = {TFT_eSprite(&tft), TFT_eSprite(&tft)};
-static TFT_eSprite safariBushSprite[] {TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft)};
-static TFT_eSprite ballCaughtIndicator = TFT_eSprite(&tft);
+// See gameRacing.cpp: sprite objects are allocated at game start, so games
+// that never use them do not tax internal RAM with their TFT_eSPI state copy.
+static TFT_eSprite* playerSprite;
+static TFT_eSprite* enemySprite;
+static TFT_eSprite* safariBushSprite;
+static TFT_eSprite* ballCaughtIndicator;
 static MonsterData playerMonsterData;
 static MonsterData enemyMonsterData;
 static uint8_t* monsterLevels;
 static String loadedAttacks[2] = {"",""}; //-1 == no attack loaded
 static TFT_eSprite* attackSprites[2] = {nullptr, nullptr};
+
+static TFT_eSprite* allocGameSprites(size_t count) {
+  TFT_eSprite* sprites = (TFT_eSprite*) heap_caps_malloc(sizeof(TFT_eSprite) * count, MALLOC_CAP_SPIRAM);
+  if (sprites == nullptr) return nullptr;
+  for (size_t i = 0; i < count; i++) {
+    new (&sprites[i]) TFT_eSprite(&tft);
+  }
+  return sprites;
+}
 
 static void loadPlayerMonsterId(String* errorMessage);
 static void savePlayerMonsterId();
@@ -299,7 +310,7 @@ static void drawCombat(DISPLAY_T* display, BlowData* blowData, uint8_t numberOfA
     enemySprite[(blowData->ms / 500) % 2].pushToSprite(display, 200 + xOffset, 50);
   }
   if (monsterLevels[enemyMonsterData.id] > 0) {
-    ballCaughtIndicator.pushToSprite(display, 190, 32);
+    ballCaughtIndicator->pushToSprite(display, 190, 32);
   }
   display->setCursor(200, 33);
   display->setTextSize(2);
@@ -561,6 +572,14 @@ void drawInhalationBlowGame_monsterCatcher(DISPLAY_T* display, BlowData* blowDat
 void initGames_monsterCatcher(String gamePath, GameConfig* gameConfig, String* errorMessage) {
   Serial.print("Game path: ");
   Serial.println(gamePath);
+  playerSprite = allocGameSprites(4);
+  enemySprite = allocGameSprites(2);
+  safariBushSprite = allocGameSprites(4);
+  ballCaughtIndicator = allocGameSprites(1);
+  if (!playerSprite || !enemySprite || !safariBushSprite || !ballCaughtIndicator) {
+    checkFailWithMessage("Failed to allocate monster catcher sprites in PSRAM!");
+    return;
+  }
   monsterCatcherGamePath = gamePath;
   monsterCatcherGameIniPath = gamePath + "gameconfig.ini";
 
@@ -606,9 +625,9 @@ void initGames_monsterCatcher(String gamePath, GameConfig* gameConfig, String* e
     safariBushSprite[i].setColorDepth(16);
   }
   loadBushes(1);
-  ballCaughtIndicator.createSprite(7,7);
-  ballCaughtIndicator.setColorDepth(16);
-  loadBmp(&ballCaughtIndicator, monsterCatcherGamePath + "gfx/interface/ball_caught_indicator.bmp");
+  ballCaughtIndicator->createSprite(7,7);
+  ballCaughtIndicator->setColorDepth(16);
+  loadBmp(ballCaughtIndicator, monsterCatcherGamePath + "gfx/interface/ball_caught_indicator.bmp");
 }
 
 bool displayProgressionMenu_monsterCatcher(DISPLAY_T* display, String* errorMessage) {
