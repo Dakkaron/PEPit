@@ -128,8 +128,18 @@ static const char* profileIniImageData() {
     file.close();
     return nullptr;
   }
-  file.readBytes(data, fileSize);
+  size_t readLen = file.readBytes(data, fileSize);
   file.close();
+  if (readLen != (size_t)fileSize) {
+    Serial.print("Short read on ");
+    Serial.print(PROFILE_DATA_INI_PATH);
+    Serial.print(": got ");
+    Serial.print(readLen);
+    Serial.print(" of ");
+    Serial.println(fileSize);
+    free(data);
+    return nullptr;
+  }
   data[fileSize] = 0;
   profileIniImage = data;
   profileIniImageLen = fileSize;
@@ -648,20 +658,28 @@ void getIniSection(String iniPath, String section, char* resultBuffer, uint16_t 
     return;
   }
   uint32_t fileSize = file.size();
+  uint32_t bytesRead = 0;
   if (fileSize > 0 && fileSize <= INI_IMAGE_MAX_LEN) {
     char* image = (char*)heap_caps_malloc(fileSize + 1, MALLOC_CAP_SPIRAM);
     if (image != nullptr) {
-      file.readBytes(image, fileSize);
-      file.close();
-      image[fileSize] = 0;
-      feedIniSectionScanner(&scanner, image, fileSize, true);
+      bytesRead = file.readBytes(image, fileSize);
+      if (bytesRead == fileSize) {
+        file.close();
+        image[fileSize] = 0;
+        feedIniSectionScanner(&scanner, image, fileSize, true);
+        free(image);
+        reportMissingIniSection(&scanner, iniPath, errorMessage);
+        return;
+      }
+      // A short read is not the end of the file: feed what arrived and let the
+      // chunked loop continue from the current position.
+      if (bytesRead > 0) {
+        feedIniSectionScanner(&scanner, image, bytesRead, false);
+      }
       free(image);
-      reportMissingIniSection(&scanner, iniPath, errorMessage);
-      return;
     }
   }
   char readBuffer[INI_READ_CHUNK_LEN];
-  uint32_t bytesRead = 0;
   while (bytesRead < fileSize && !scanner.sectionFinished) {
     size_t readLen = file.read((uint8_t*)readBuffer, INI_READ_CHUNK_LEN);
     if (readLen == 0) {
@@ -821,9 +839,19 @@ char* readFileToNewPSBuffer(const char *path) {
     file.close();
     return nullptr;
   }
-  file.readBytes(buffer, fileSize);
-  buffer[fileSize] = 0;
+  size_t readLen = file.readBytes(buffer, fileSize);
   file.close();
+  if (readLen != (size_t)fileSize) {
+    Serial.print("Short read on ");
+    Serial.print(path);
+    Serial.print(": got ");
+    Serial.print(readLen);
+    Serial.print(" of ");
+    Serial.println(fileSize);
+    free(buffer);
+    return nullptr;
+  }
+  buffer[fileSize] = 0;
   return buffer;
 }
 

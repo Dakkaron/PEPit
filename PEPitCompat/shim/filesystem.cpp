@@ -508,9 +508,9 @@ size_t File::read(uint8_t* buffer, size_t len) {
     return fread(buffer, 1, len, fp_);
 }
 
-void File::readBytes(char* buffer, size_t len) {
-    if (!fp_) return;
-    fread(buffer, 1, len, fp_);
+size_t File::readBytes(char* buffer, size_t len) {
+    if (!fp_) return 0;
+    return fread(buffer, 1, len, fp_);
 }
 
 size_t File::readBytesUntil(char term, char* buffer, size_t len) {
