@@ -15,10 +15,10 @@
  *   out     3 channels x 8 lanes modulated result
  * Stage shifts: blend 10 (Q6*256 -> Q4), dot 14 (Q4*Q10 -> units),
  * modulation 8. All buffers must be 16-byte aligned; 8 lanes exactly.
- * Register discipline: only a2..a9 scratch (windowed ABI safe). PIE
- * 128-bit accesses require 16-byte alignment, so the V/lit scratch lives
- * in aligned .bss, NOT in the register-window spill area (a1 is only
- * 4-byte aligned; unaligned vld/vst.128 faults StoreProhibited).
+ * Register discipline: only a2..a9 scratch (windowed ABI safe). The 7th/8th
+ * arguments (tex/out) arrive in the Xtensa incoming-argument stack area and
+ * must be loaded from a1+32/a1+36 like a GCC-compiled callee does; a windowed
+ * call carries at most 6 register args. PIE scratch lives in aligned .bss.
  */
     .comm gkVScr3D, 144, 16
     .comm gkLitScr3D, 48, 16
@@ -27,7 +27,9 @@
     .type   gridLitKernel3D, @function
     .align 4
 gridLitKernel3D:
-    entry   a1, 16
+    entry   a1, 32
+    l32i.n  a8, a1, 32
+    l32i.n  a9, a1, 36
     ee.vld.128.ip   q0, a4, 16
     ee.vld.128.ip   q1, a5, 16
     movi    a4, gkVScr3D
