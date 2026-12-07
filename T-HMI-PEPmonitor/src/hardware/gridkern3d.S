@@ -15,18 +15,22 @@
  *   out     3 channels x 8 lanes modulated result
  * Stage shifts: blend 10 (Q6*256 -> Q4), dot 14 (Q4*Q10 -> units),
  * modulation 8. All buffers must be 16-byte aligned; 8 lanes exactly.
- * Register discipline: only a2..a9 and a1 scratch (windowed ABI safe).
+ * Register discipline: only a2..a9 scratch (windowed ABI safe). PIE
+ * 128-bit accesses require 16-byte alignment, so the V/lit scratch lives
+ * in aligned .bss, NOT in the register-window spill area (a1 is only
+ * 4-byte aligned; unaligned vld/vst.128 faults StoreProhibited).
  */
+    .comm gkVScr3D, 144, 16
+    .comm gkLitScr3D, 48, 16
     .text
     .global gridLitKernel3D
     .type   gridLitKernel3D, @function
     .align 4
 gridLitKernel3D:
-    entry   a1, 208
+    entry   a1, 16
     ee.vld.128.ip   q0, a4, 16
     ee.vld.128.ip   q1, a5, 16
-    movi    a4, 16
-    add.n   a4, a4, a1
+    movi    a4, gkVScr3D
     movi    a5, 9
     movi    a11, 10
     wsr     a11, sar
@@ -43,10 +47,8 @@ gridLitKernel3D:
     bnez    a5, .Lblend
     movi    a11, 14
     wsr     a11, sar
-    movi    a4, 16
-    add.n   a4, a4, a1
-    movi    a3, 160
-    add.n   a3, a3, a1
+    movi    a4, gkVScr3D
+    movi    a3, gkLitScr3D
     movi    a5, 3
 .Ldotc:
     ee.vld.128.ip   q2, a4, 16
@@ -73,8 +75,7 @@ gridLitKernel3D:
     bnez    a5, .Ldotc
     movi    a11, 8
     wsr     a11, sar
-    movi    a3, 160
-    add.n   a3, a3, a1
+    movi    a3, gkLitScr3D
     movi    a5, 3
 .Lmodc:
     ee.vld.128.ip   q6, a3, 16
