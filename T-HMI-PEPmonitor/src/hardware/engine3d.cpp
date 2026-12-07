@@ -357,17 +357,20 @@ static void setupDefaultCamera3D() {
  * used texture. Slots key on the PSRAM source pointer, so every texture load
  * flushes the cache (a freed sprite may return at the same address). */
 #define TEXCACHE3D_SLOTS 4
-#define TEXCACHE3D_MAXBYTES 16384
+#define TEXCACHE3D_MAXBYTES 8192
 typedef struct { const uint16_t* src; uint16_t* iram; uint32_t stamp; } TexCacheSlot3D;
 static TexCacheSlot3D texCache3D[TEXCACHE3D_SLOTS];
 static uint32_t texCacheTick3D;
 
 static void texCacheInit3D() {
+  int failed = 0;
   for (int i = 0; i < TEXCACHE3D_SLOTS; i++) {
     texCache3D[i].src = nullptr;
     texCache3D[i].stamp = 0;
     texCache3D[i].iram = (uint16_t*)heap_caps_malloc(TEXCACHE3D_MAXBYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!texCache3D[i].iram) failed++;
   }
+  if (failed) Serial.printf("engine3d: texcache %d/%d slots unavailable (internal heap tight)\n", failed, TEXCACHE3D_SLOTS);
 }
 
 static void texCacheFlush3D() {
@@ -2186,12 +2189,21 @@ static bool ensureMask3D(int32_t w, int32_t h) {
   size_t bytes = (size_t)words * h * 4;
   w3dMask3D[0] = (uint32_t*)heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   w3dMask3D[1] = (uint32_t*)heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  bool fellBack = false;
+  for (int i = 0; i < 2; i++) {
+    if (!w3dMask3D[i]) {
+      w3dMask3D[i] = (uint32_t*)heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+      fellBack = true;
+    }
+  }
   if (!w3dMask3D[0] || !w3dMask3D[1]) {
     heap_caps_free(w3dMask3D[0]);
     heap_caps_free(w3dMask3D[1]);
     w3dMask3D[0] = w3dMask3D[1] = nullptr;
+    Serial.println("engine3d: gap mask allocation failed");
     return false;
   }
+  if (fellBack) Serial.println("engine3d: gap mask moved to PSRAM (internal heap tight)");
   memset(w3dMask3D[0], 0, bytes);
   memset(w3dMask3D[1], 0, bytes);
   w3dMaskWords3D = words;
