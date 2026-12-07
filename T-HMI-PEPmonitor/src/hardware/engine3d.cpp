@@ -3243,6 +3243,8 @@ static void faceEntityPass3D(int16_t ei, const XfFrameCtx3D* ctx, ViewVertex3D* 
       if (faceMode != 4) {
         for (int c = 0; c < 3; c++) { d->nrmQ10[c] = nrmQ10[c]; d->tbasQ10[c][0] = tbasQ10[c][0]; d->tbasQ10[c][1] = tbasQ10[c][1]; d->tbasQ10[c][2] = tbasQ10[c][2]; }
       }
+    } else {
+      d->normPix = nullptr;
     }
     if (faceMode == 6) gridFillTri3D(ctx, d);
     d->zKey = zAvg;
@@ -3461,6 +3463,8 @@ static inline void planeFinishTri3D(const PlaneStyle3D* st, TriDraw3D* d, float 
     } else {
       for (int c = 0; c < 3; c++) { d->nrmQ10[c] = st->nrmQ10[c]; d->tbasQ10[c][0] = st->tbasQ10[c][0]; d->tbasQ10[c][1] = st->tbasQ10[c][1]; d->tbasQ10[c][2] = st->tbasQ10[c][2]; }
     }
+  } else {
+    d->normPix = nullptr;
   }
   d->zKey = zAvg;
   d->orderOff = st->orderOff;
@@ -4328,7 +4332,11 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
   int32_t texW = t->texW, texH = t->texH, texMask = t->texMask;
   const int32_t texBytes3D = (texW > 0 && texH > 0) ? texW * texH * 2 : 0;
   texPix = texCacheGet3D(texPix, texBytes3D);
-  const uint16_t* normCache3D = texCacheGet3D(t->normPix, texBytes3D);
+  /* Modes 0-3 never read the normal map, and their draw-list slot keeps whatever
+   * pointer the previous frame's shading-4/5/6 quad left there (drawList3D is
+   * malloc'd, not cleared). Fetching it hands a stale pointer to the cache copy
+   * and memcpy faults, so only fetch what the mode below actually samples. */
+  const uint16_t* normCache3D = (mode >= 4) ? texCacheGet3D(t->normPix, texBytes3D) : nullptr;
   int32_t key = t->keyColor;
   bool keyed = key >= 0;
 
