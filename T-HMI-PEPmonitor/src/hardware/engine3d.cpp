@@ -201,7 +201,8 @@ static Plane3D planes3D[PLANE3D_LIMIT];
 
 // Wedges per LOD ring; a power of two so the wedge index wraps with a mask.
 #define PLANE3D_WEDGES 16
-#define PLANE3D_MAX_RINGS 8
+// Ring budget is int8_t on Plane3D; 32 keeps headroom for dense-ground games.
+#define PLANE3D_MAX_RINGS 32
 
 // Scratch/vtx allocations round up to whole 64-byte cache lines so every
 // split msync leg on them is line-exact.
@@ -1933,9 +1934,13 @@ static uint32_t gapFill3D(uint16_t* buf, const uint32_t* mask) {
   return filled;
 }
 
+void quiesceWorld3DBlit3D();
+
 static bool ensureMask3D(int32_t w, int32_t h) {
   int16_t words = (int16_t)((w + 31) >> 5);
   if (w3dMaskValid3D && w3dMaskWords3D == words && w3dMaskRows3D == h) return true;
+  // Reallocating frees the masks a still-running gap fill is reading.
+  quiesceWorld3DBlit3D();
   for (int i = 0; i < 2; i++) {
     heap_caps_free(w3dMask3D[i]);
     w3dMask3D[i] = nullptr;
@@ -2145,6 +2150,10 @@ void blitWorld3DFrame3D(DISPLAY_T* display) {
     }
     w3dPushNew3D = (uint16_t*)display->frameBuffer(drawn);
     display->frameBuffer(drawn == 2 ? 1 : 2); // next frame draws into the other buffer
+    // Only a mask-armed frame hands over a gap fill: a gap hand-off left over
+    // from an earlier frame names a buffer that display may have freed since.
+    w3dGapBuf3D = nullptr;
+    w3dGapMask3D = nullptr;
     if (w3dMaskActive3D && display == w3dMaskDisplay3D
         && display->width() == w3dMaskWidth3D && display->height() == w3dMaskRows3D
         && w3dMaskFrameId3D == drawn) {
@@ -2168,7 +2177,10 @@ void blitWorld3DFrame3D(DISPLAY_T* display) {
     w3dBlitMode3D = "full";
   } else {
     quiesceWorld3DBlit3D();
-    display->pushSpriteFast(0, 0);
+    if (!w3dI80Push3D || !tft.pushRectI80(0, 0, display->width(), display->height(), (uint16_t*)display->getPointer()))
+      display->pushRect(0, 0, display->width(), display->height(), (uint16_t*)display->getPointer());
+    if (display->frameBufferId())
+      display->frameBuffer(display->frameBufferId() == 2 ? 1 : 2);
     w3dBlitMode3D = "sync";
   }
   if (perf3DEnabled) {
@@ -3331,45 +3343,41 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
 
   /* Screen-space interpolation is affine: both triangle edges start at the
    * same vertex, so a span's left-to-right attribute step is identical on
-   * every scanline of one half. Evaluating the ratio once per half removes
-   * six divides from every scanline of the frame. */
-  int32_t midUp = (syStart + syMid - 1) >> 1;
-  if (midUp < syStart) midUp = syStart;
-  int32_t midDn = (syMid + syEnd) >> 1;
-  int32_t kUp = midUp - syV0;
-  int32_t kDnA = midDn - syV0;
-  int32_t kDnC = midDn - syV1;
+   * every scanline of one half and equals the ratio of the two edge slopes.
+   * Evaluating the endpoint attributes at one representative scanline instead
+   * gives 0/0 whenever that scanline is the half's apex row - which happens for
+   * quads whose opposite edge lands on one subpixel row - and the steps would
+   * stay zero, making every other scanline of that half sample one frozen
+   * texel across its whole span. */
   int32_t stepUpR = 0, stepUpG = 0, stepUpB = 0, stepDnR = 0, stepDnG = 0, stepDnB = 0;
   float stepUpU = 0, stepUpV = 0, stepUpW = 0, stepDnU = 0, stepDnV = 0, stepDnW = 0;
   if (wantColor || wantUV) {
-    int32_t spanUp = (x0 + sAx * kUp) - (x0 + sBx * kUp);
-    if (spanUp != 0) {
-      float invSpan = 256.0f * fastRecip3D((float)spanUp);
+    int32_t slopeUpX = sAx - sBx;
+    if (slopeUpX != 0) {
+      float invSlope = 256.0f * fastRecip3D((float)slopeUpX);
       if (wantColor) {
-        stepUpR = (int32_t)((float)((r0 + sAr * kUp) - (r0 + sBr * kUp)) * invSpan);
-        stepUpG = (int32_t)((float)((g0 + sAg * kUp) - (g0 + sBg * kUp)) * invSpan);
-        stepUpB = (int32_t)((float)((b0 + sAb * kUp) - (b0 + sBb * kUp)) * invSpan);
+        stepUpR = (int32_t)((float)(sAr - sBr) * invSlope);
+        stepUpG = (int32_t)((float)(sAg - sBg) * invSlope);
+        stepUpB = (int32_t)((float)(sAb - sBb) * invSlope);
       }
       if (wantUV) {
-        float kUpF = (float)kUp;
-        stepUpU = ((u0 + sAu * kUpF) - (u0 + sBu * kUpF)) * invSpan;
-        stepUpV = ((v0 + sAv * kUpF) - (v0 + sBv * kUpF)) * invSpan;
-        stepUpW = ((w0 + sAw * kUpF) - (w0 + sBw * kUpF)) * invSpan;
+        stepUpU = (sAu - sBu) * invSlope;
+        stepUpV = (sAv - sBv) * invSlope;
+        stepUpW = (sAw - sBw) * invSlope;
       }
     }
-    int32_t spanDn = (x0 + sAx * kDnA) - (x1 + sCx * kDnC);
-    if (spanDn != 0) {
-      float invSpan = 256.0f * fastRecip3D((float)spanDn);
+    int32_t slopeDnX = sAx - sCx;
+    if (slopeDnX != 0) {
+      float invSlope = 256.0f * fastRecip3D((float)slopeDnX);
       if (wantColor) {
-        stepDnR = (int32_t)((float)((r0 + sAr * kDnA) - (r1 + sCr * kDnC)) * invSpan);
-        stepDnG = (int32_t)((float)((g0 + sAg * kDnA) - (g1 + sCg * kDnC)) * invSpan);
-        stepDnB = (int32_t)((float)((b0 + sAb * kDnA) - (b1 + sCb * kDnC)) * invSpan);
+        stepDnR = (int32_t)((float)(sAr - sCr) * invSlope);
+        stepDnG = (int32_t)((float)(sAg - sCg) * invSlope);
+        stepDnB = (int32_t)((float)(sAb - sCb) * invSlope);
       }
       if (wantUV) {
-        float kDnAF = (float)kDnA, kDnCF = (float)kDnC;
-        stepDnU = ((u0 + sAu * kDnAF) - (u1 + sCu * kDnCF)) * invSpan;
-        stepDnV = ((v0 + sAv * kDnAF) - (v1 + sCv * kDnCF)) * invSpan;
-        stepDnW = ((w0 + sAw * kDnAF) - (w1 + sCw * kDnCF)) * invSpan;
+        stepDnU = (sAu - sCu) * invSlope;
+        stepDnV = (sAv - sCv) * invSlope;
+        stepDnW = (sAw - sCw) * invSlope;
       }
     }
   }

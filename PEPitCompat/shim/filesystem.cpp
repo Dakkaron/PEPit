@@ -508,9 +508,9 @@ size_t File::read(uint8_t* buffer, size_t len) {
     return fread(buffer, 1, len, fp_);
 }
 
-void File::readBytes(char* buffer, size_t len) {
-    if (!fp_) return;
-    fread(buffer, 1, len, fp_);
+size_t File::readBytes(char* buffer, size_t len) {
+    if (!fp_) return 0;
+    return fread(buffer, 1, len, fp_);
 }
 
 size_t File::readBytesUntil(char term, char* buffer, size_t len) {
@@ -583,6 +583,11 @@ size_t File::println(uint32_t num) {
     size_t n = print(num);
     if (fp_) n += fwrite("\n", 1, 1, fp_);
     return n;
+}
+
+bool File::setBufferSize(size_t size) {
+    if (isDir_ || !fp_) return false;
+    return setvbuf(fp_, nullptr, _IOFBF, size) == 0;
 }
 
 bool File::available() {
@@ -707,6 +712,38 @@ File File::openNextFile() {
     }
     
     return openNextFile();  // Entry couldn't be opened, try next
+}
+
+// getNextFileName only walks readdir, so it costs no per-entry stat/open like
+// openNextFile does. That matches the ESP32 VFS behaviour the firmware relies on.
+String File::getNextFileName() {
+    return getNextFileName(nullptr);
+}
+
+String File::getNextFileName(bool* isDir) {
+    if (!dir_) return String("");
+
+    struct dirent* entry = readdir(dir_);
+    while (entry && (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)) {
+        entry = readdir(dir_);
+    }
+    if (!entry) return String("");
+
+    bool entryIsDir;
+    if (entry->d_type != DT_UNKNOWN) {
+        entryIsDir = entry->d_type == DT_DIR;
+    } else {
+        struct stat st;
+        std::string probe = (!resolvedPath_.empty() ? resolvedPath_ : virtualPath_) + "/" + entry->d_name;
+        entryIsDir = stat(probe.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+    }
+    if (isDir) *isDir = entryIsDir;
+
+    // The ESP32 implementation only inserts a separator when the directory path
+    // does not already end in one, so entry paths must compare the same way.
+    std::string separator = virtualPath_.empty() ? std::string("/") : (virtualPath_.back() == '/' ? std::string("") : std::string("/"));
+    std::string virtualPath = virtualPath_ + separator + entry->d_name;
+    return String(virtualPath.c_str());
 }
 
 void File::close() {

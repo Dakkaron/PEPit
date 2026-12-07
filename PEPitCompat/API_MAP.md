@@ -251,6 +251,7 @@ All colors are 16-bit RGB565 values (same as ESP32):
 | `fillSprite(color)` | Fill entire sprite buffer | Like fillScreen but for sprite — ✅ DONE |
 | `pushSprite(x,y)` | Blit to parent display | With cursor-based positioning — ✅ DONE |
 | `pushSpriteFast(x,y)` | Fast blit to parent display | Direct memcpy, no transparency — ✅ DONE |
+| `pushSpriteI80(x,y)` | Full-buffer DMA blit to parent display | Mirrors the game frame push (pushRectI80, pushRect fallback; on Linux always the fallback) — ✅ DONE |
 | `pushToSprite(target,x,y,mask)` | Blit to another sprite with transparency | For compositing sprites — ✅ DONE |
 | `pushToSprite(target,x,y)` | Blit to another sprite (no mask) | Default mask=0 — ✅ DONE |
 | `pushToSprite(target,dx,dy,sx,sy,w,h,mask)` | Blit region with transparency | Source rect + mask — ✅ DONE |

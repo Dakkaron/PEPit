@@ -2,6 +2,7 @@
 #ifndef PEPIT_COMPAT
 #include <esp_heap_caps.h>
 #endif
+#include <strings.h>
 #include "gfxHandler.hpp"
 #include "pins.h"
 #include "prefsHandler.h"
@@ -10,10 +11,139 @@ uint32_t numberOfWinScreens;
 static bool hiddenGamePresent = false;
 
 static std::vector<GameCacheEntry> gameCache;
+static std::vector<String> winScreenCachePaths;
+static String winScreenCacheGamePath;
+static char* profileIniImage = nullptr;
+static uint32_t profileIniImageLen = 0;
 
 void invalidateGameCache() {
   // swap with an empty vector so the entry storage is released too, not just the size
   std::vector<GameCacheEntry>().swap(gameCache);
+}
+
+void releaseProfileIniCache() {
+  free(profileIniImage);
+  profileIniImage = nullptr;
+  profileIniImageLen = 0;
+}
+
+static void releaseWinScreenCache() {
+  std::vector<String>().swap(winScreenCachePaths);
+  winScreenCacheGamePath = "";
+  numberOfWinScreens = 0;
+}
+
+// The game list is only needed by the selection screens, and the win screen list
+// only until the next game starts, so both are dropped as soon as the game is chosen.
+void releaseSelectionCaches() {
+  invalidateGameCache();
+  releaseWinScreenCache();
+}
+
+void invalidateFileCaches() {
+  releaseSelectionCaches();
+  releaseProfileIniCache();
+}
+
+// FAT path lookups are case insensitive, so listing comparisons have to be too.
+// Only the file name is compared: the directory was opened with the spelling the ini
+// used, and FAT resolves that spelling case-insensitively, so the stored name of the
+// directory itself must not be part of the comparison.
+static bool listingHasFile(const std::vector<String>& listing, const char* fileName) {
+  for (const String& entry : listing) {
+    const char* entryPath = entry.c_str();
+    const char* slash = strrchr(entryPath, '/');
+    if (strcasecmp(slash ? slash + 1 : entryPath, fileName) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+enum DirListingResult {
+  DIR_LISTING_OK,
+  DIR_LISTING_NOT_FOUND,
+  DIR_LISTING_NOT_A_DIR
+};
+
+// One listing replaces the per-file SD_MMC.exists() calls (a stat plus a FATFS
+// open/close each), and getNextFileName avoids the per-entry open() openNextFile does.
+static DirListingResult listDirectoryPaths(const String& dirPath, std::vector<String>& listing, bool dirsOnly) {
+  listing.clear();
+  File dir = SD_MMC.open(dirPath);
+  if (!dir) {
+    return DIR_LISTING_NOT_FOUND;
+  }
+  if (!dir.isDirectory()) {
+    return DIR_LISTING_NOT_A_DIR;
+  }
+  bool isDir = false;
+  String entryPath = dir.getNextFileName(&isDir);
+  while (!entryPath.isEmpty()) {
+    if (isDir == dirsOnly) {
+      listing.push_back(entryPath);
+    }
+    entryPath = dir.getNextFileName(&isDir);
+  }
+  dir.close();
+  return DIR_LISTING_OK;
+}
+
+struct GameDirListing {
+  std::vector<String> gameDir;
+  std::vector<String> subDir;
+  String listedSubDir;
+};
+
+static bool gameFileExists(GameDirListing* listing, const String& gamePath, const String& relPath) {
+  int16_t slash = relPath.lastIndexOf('/');
+  if (slash < 0) {
+    return listingHasFile(listing->gameDir, relPath.c_str());
+  }
+  String subDirPath = gamePath + relPath.substring(0, slash + 1);
+  if (listing->listedSubDir != subDirPath) {
+    listDirectoryPaths(subDirPath, listing->subDir, false);
+    listing->listedSubDir = subDirPath;
+  }
+  return listingHasFile(listing->subDir, relPath.c_str() + slash + 1);
+}
+
+// Reads the whole profiles.ini once: it gets opened again for every profile section,
+// and re-scanning it per profile is what makes the profile menu slow.
+static const char* profileIniImageData() {
+  if (profileIniImage != nullptr) {
+    return profileIniImage;
+  }
+  File file = SD_MMC.open(PROFILE_DATA_INI_PATH);
+  if (!file) {
+    return nullptr;
+  }
+  uint32_t fileSize = file.size();
+  if (fileSize == 0 || fileSize > INI_IMAGE_MAX_LEN) {
+    file.close();
+    return nullptr;
+  }
+  char* data = (char*)heap_caps_malloc(fileSize + 1, MALLOC_CAP_SPIRAM);
+  if (data == nullptr) {
+    file.close();
+    return nullptr;
+  }
+  size_t readLen = file.readBytes(data, fileSize);
+  file.close();
+  if (readLen != (size_t)fileSize) {
+    Serial.print("Short read on ");
+    Serial.print(PROFILE_DATA_INI_PATH);
+    Serial.print(": got ");
+    Serial.print(readLen);
+    Serial.print(" of ");
+    Serial.println(fileSize);
+    free(data);
+    return nullptr;
+  }
+  data[fileSize] = 0;
+  profileIniImage = data;
+  profileIniImageLen = fileSize;
+  return profileIniImage;
 }
 
 // Index must match the REQUIRED_TASK_TYPE bit of the same name.
@@ -29,72 +159,77 @@ static String* gameScriptPathField(GameConfig* gameConfig, uint32_t bit) {
   }
 }
 
+static void readGameConfigWithListing(String gamePath, GameConfig* gameConfig, String* errorMessage, GameDirListing* gameDirListing);
+
 void buildGameCache(String* errorMessage) {
   if (!gameCache.empty()) {
     return;
   }
   Serial.println("caching games...");
-  File root = SD_MMC.open(GAMES_ROOT_DIR);
-  if (!root) {
+  std::vector<String> gameDirs;
+  DirListingResult rootListing = listDirectoryPaths(GAMES_ROOT_DIR, gameDirs, true);
+  if (rootListing == DIR_LISTING_NOT_FOUND) {
     errorMessage->concat("Failed to open /games directory!\n");
     Serial.println(*errorMessage);
     return;
   }
-  if (!root.isDirectory()) {
+  if (rootListing == DIR_LISTING_NOT_A_DIR) {
     errorMessage->concat("/games is not a directory!\n");
     Serial.println(*errorMessage);
     return;
   }
-  File file = root.openNextFile();
-  while (file) {
-    if (file.isDirectory()) {
-      String gamePath = String(GAMES_ROOT_DIR) + "/" + file.name() + "/";
-      GameCacheEntry entry;
-      entry.gamePath = gamePath;
-      entry.gameIniExists = SD_MMC.exists(gamePath + "gameconfig.ini");
-      String ignoreErrors;
-      if (entry.gameIniExists) {
-        readGameConfig(gamePath, &entry.config, &ignoreErrors);
-        if (!ignoreErrors.isEmpty()) {
-          Serial.println(ignoreErrors);
-        }
+  GameDirListing listing;
+  for (const String& gameDirPath : gameDirs) {
+    String gamePath = gameDirPath + "/";
+    GameCacheEntry entry;
+    entry.gamePath = gamePath;
+    listDirectoryPaths(gamePath, listing.gameDir, false);
+    listing.listedSubDir = "";
+    entry.gameIniExists = listingHasFile(listing.gameDir, GAME_CONFIG_INI_NAME);
+    String ignoreErrors;
+    if (entry.gameIniExists) {
+      readGameConfigWithListing(gamePath, &entry.config, &ignoreErrors, &listing);
+      if (!ignoreErrors.isEmpty()) {
+        Serial.println(ignoreErrors);
       }
-      uint32_t gameTaskTypes = 0;
-      if (entry.config.templateName == "monster" || entry.config.templateName == "race") {
-        gameTaskTypes = REQUIRED_TASK_TYPE_SHORTBLOWS | REQUIRED_TASK_TYPE_LONGBLOWS | REQUIRED_TASK_TYPE_EQUALBLOWS | REQUIRED_TASK_TYPE_TRAMPOLINE;
-      } else {
-        for (uint32_t bit = 0; bit < GAME_SCRIPT_PATH_COUNT; bit++) {
-          String* scriptPath = gameScriptPathField(&entry.config, bit);
-          if (!scriptPath->isEmpty() && SD_MMC.exists(gamePath + *scriptPath)) {
-            gameTaskTypes |= (1 << bit);
-          }
-        }
-      }
-      entry.gameTaskTypes = gameTaskTypes;
-      if (entry.gameIniExists && entry.config.isHidden) {
-        hiddenGamePresent = true;
-      }
-      gameCache.push_back(entry);
     }
-    file.close();
-    file = root.openNextFile();
+    uint32_t gameTaskTypes = 0;
+    if (entry.config.templateName == "monster" || entry.config.templateName == "race") {
+      gameTaskTypes = REQUIRED_TASK_TYPE_SHORTBLOWS | REQUIRED_TASK_TYPE_LONGBLOWS | REQUIRED_TASK_TYPE_EQUALBLOWS | REQUIRED_TASK_TYPE_TRAMPOLINE;
+    } else {
+      for (uint32_t bit = 0; bit < GAME_SCRIPT_PATH_COUNT; bit++) {
+        String* scriptPath = gameScriptPathField(&entry.config, bit);
+        if (!scriptPath->isEmpty() && gameFileExists(&listing, gamePath, *scriptPath)) {
+          gameTaskTypes |= (1 << bit);
+        }
+      }
+    }
+    entry.gameTaskTypes = gameTaskTypes;
+    if (entry.gameIniExists && entry.config.isHidden) {
+      hiddenGamePresent = true;
+    }
+    gameCache.push_back(entry);
   }
-  root.close();
   Serial.print("Cached games: ");
   Serial.println(gameCache.size());
 }
 
-const GameCacheEntry* getCachedGame(String gamePath, String* errorMessage) {
-  if (!gamePath.endsWith("/")) {
-    gamePath += "/";
+static const GameCacheEntry* findCachedGame(const String& gamePath) {
+  String path = gamePath;
+  if (!path.endsWith("/")) {
+    path += "/";
   }
-  buildGameCache(errorMessage);
   for (const GameCacheEntry& entry : gameCache) {
-    if (entry.gamePath == gamePath) {
+    if (entry.gamePath == path) {
       return &entry;
     }
   }
   return nullptr;
+}
+
+const GameCacheEntry* getCachedGame(const String& gamePath, String* errorMessage) {
+  buildGameCache(errorMessage);
+  return findCachedGame(gamePath);
 }
 
 void initSD(String* errorMessage) {
@@ -110,7 +245,7 @@ void initSD(String* errorMessage) {
     Serial.println("SD init success");
     Serial.printf("? Detected SdCard insert: %.2f GB\r\n", SD_MMC.cardSize() / 1024.0 / 1024.0 / 1024.0);
   }
-  invalidateGameCache();
+  invalidateFileCaches();
   Serial.println("done");
 }
 
@@ -182,14 +317,45 @@ void readSystemConfig(SystemConfig* systemConfig, String* errorMessage) {
   
 }
 
+// The header test has to mirror getIniSection exactly: the whole line must be the
+// section name, so no leading or trailing whitespace, and a \r counts as the line end.
+static uint32_t countProfileSectionsInImage(const char* image) {
+  uint32_t count = 0;
+  char expected[24];
+  const char* pos = image;
+  while (*pos != 0) {
+    if (*pos == '\r' || *pos == '\n') {
+      pos++;
+      continue;
+    }
+    snprintf(expected, sizeof(expected), "[profile_%u]", (unsigned)count);
+    uint16_t expectedLen = strlen(expected);
+    if (strncmp(pos, expected, expectedLen) == 0 && (pos[expectedLen] == 0 || pos[expectedLen] == '\r' || pos[expectedLen] == '\n')) {
+      count++;
+    }
+    while (*pos != 0 && *pos != '\n') {
+      pos++;
+    }
+    if (*pos == '\n') {
+      pos++;
+    }
+  }
+  return count;
+}
+
 uint32_t getNumberOfProfiles(String* errorMessage) {
   uint32_t count = 0;
-  String ignoreErrors = "";
-  char resBuffer[1024];
-  while (ignoreErrors.isEmpty()) {
-    getIniSection(PROFILE_DATA_INI_PATH, "[profile_" + String(count) + "]", resBuffer, 1024, &ignoreErrors);
-    if (ignoreErrors.isEmpty()) {
-      count++;
+  const char* image = profileIniImageData();
+  if (image != nullptr) {
+    count = countProfileSectionsInImage(image);
+  } else {
+    String ignoreErrors = "";
+    char resBuffer[1024];
+    while (ignoreErrors.isEmpty()) {
+      getIniSection(PROFILE_DATA_INI_PATH, "[profile_" + String(count) + "]", resBuffer, 1024, &ignoreErrors);
+      if (ignoreErrors.isEmpty()) {
+        count++;
+      }
     }
   }
   #ifndef INIT_MODE
@@ -275,6 +441,13 @@ void readProfileData(uint32_t profileId, ProfileData* profileData, String* error
   }
 }
 
+static bool entrySupportsTaskTypes(const GameCacheEntry& entry, uint32_t requiredTaskTypes) {
+  if (!entry.gameIniExists || entry.config.isHidden) {
+    return false;
+  }
+  return (requiredTaskTypes & ~entry.gameTaskTypes) == 0;
+}
+
 bool gameIsHidden(String gamePath, String* errorMessage) {
   const GameCacheEntry* cached = getCachedGame(gamePath, errorMessage);
   if (cached == nullptr) {
@@ -285,20 +458,10 @@ bool gameIsHidden(String gamePath, String* errorMessage) {
 
 bool gameSupportsTaskTypesAndIsNotHidden(String gamePath, uint32_t requiredTaskTypes, String* errorMessage) {
   const GameCacheEntry* cached = getCachedGame(gamePath, errorMessage);
-  if (cached == nullptr || !cached->gameIniExists) {
+  if (cached == nullptr) {
     return false;
   }
-  if (cached->config.isHidden) {
-    return false;
-  }
-  uint32_t gameTaskTypes = cached->gameTaskTypes;
-  /*Serial.print("Game task types: ");
-  Serial.print(gameTaskTypes, BIN);
-  Serial.print(", required task types: ");
-  Serial.print(requiredTaskTypes, BIN);
-  Serial.print(", result: ");
-  Serial.println((requiredTaskTypes & ~gameTaskTypes) == 0);*/
-  return (requiredTaskTypes & ~gameTaskTypes) == 0;
+  return entrySupportsTaskTypes(*cached, requiredTaskTypes);
 }
 
 uint16_t getNumberOfGames(String* errorMessage, uint32_t requiredTaskTypes) {
@@ -315,9 +478,9 @@ uint16_t getNumberOfGames(String* errorMessage, uint32_t requiredTaskTypes) {
     }
     Serial.print("Found game directory ");
     Serial.println(entry.gamePath);
-    if (gameSupportsTaskTypesAndIsNotHidden(entry.gamePath, requiredTaskTypes, errorMessage)) {
+    if (entrySupportsTaskTypes(entry, requiredTaskTypes)) {
       gameCount++;
-    } else if (gameIsHidden(entry.gamePath, errorMessage) && errorMessage->isEmpty()) {
+    } else if (entry.config.isHidden) {
       Serial.println("Game " + entry.gamePath + " is hidden.");
       hiddenGamePresent = true;
     } else {
@@ -340,13 +503,13 @@ String getGamePath(int16_t gameId, uint32_t requiredTaskTypes, String* errorMess
       continue;
     }
     if (gameId == HIDDEN_GAME_ID) {
-      if (gameIsHidden(entry.gamePath, errorMessage)) {
+      if (entry.config.isHidden) {
         Serial.printf("Hidden game ini returned: %s\n", entry.gamePath.c_str());
         return entry.gamePath;
       }
       continue;
     }
-    if (gameSupportsTaskTypesAndIsNotHidden(entry.gamePath, requiredTaskTypes, errorMessage)) {
+    if (entrySupportsTaskTypes(entry, requiredTaskTypes)) {
       if (gameCount == gameId) {
         Serial.printf("Game ini returned: %s\n", entry.gamePath.c_str());
         return entry.gamePath;
@@ -359,11 +522,15 @@ String getGamePath(int16_t gameId, uint32_t requiredTaskTypes, String* errorMess
 }
 
 void readGameConfig(String gamePath, GameConfig* gameConfig, String* errorMessage) {
+  readGameConfigWithListing(gamePath, gameConfig, errorMessage, nullptr);
+}
+
+static void readGameConfigWithListing(String gamePath, GameConfig* gameConfig, String* errorMessage, GameDirListing* gameDirListing) {
   char resBuffer[1024];
   if (!gamePath.endsWith("/")) {
     gamePath += "/";
   }
-  getIniSection(gamePath+"gameconfig.ini", "[game]", resBuffer, 1024, errorMessage);
+  getIniSection(gamePath+GAME_CONFIG_INI_NAME, "[game]", resBuffer, 1024, errorMessage);
   getIniValueFromSection(resBuffer, "name",           &(gameConfig->name),           errorMessage);
   getIniValueFromSection(resBuffer, "template",       &(gameConfig->templateName),   errorMessage);
   getIniValueFromSection(resBuffer, "prefsNamespace", &(gameConfig->prefsNamespace), errorMessage);
@@ -380,20 +547,107 @@ void readGameConfig(String gamePath, GameConfig* gameConfig, String* errorMessag
   Serial.print(" -> ");
   Serial.println(gameConfig->isHidden);
 
-  if (!SD_MMC.exists(gamePath+gameConfig->winScreenScriptPath)) {
+  bool winScreenScriptExists;
+  if (gameDirListing != nullptr) {
+    winScreenScriptExists = gameFileExists(gameDirListing, gamePath, gameConfig->winScreenScriptPath);
+  } else {
+    winScreenScriptExists = SD_MMC.exists(gamePath+gameConfig->winScreenScriptPath);
+  }
+  if (!winScreenScriptExists) {
     gameConfig->winScreenScriptPath = "";
   }
 }
 
-#define INI_READ_CHUNK_LEN 256
+#define INI_READ_CHUNK_LEN 512
+
+struct IniSectionScanner {
+  const String* section;
+  char* resultBuffer;
+  char* resultLinePointer;
+  uint16_t resultUsed;
+  uint16_t resultCapacity;
+  char lineBuffer[INI_LINE_BUFFER_LEN];
+  int16_t i;
+  bool inCorrectSection;
+  bool sectionFinished;
+};
+
+static void initIniSectionScanner(IniSectionScanner* scanner, const String* section, char* resultBuffer, uint16_t len) {
+  scanner->section = section;
+  scanner->resultBuffer = resultBuffer;
+  scanner->resultLinePointer = resultBuffer;
+  scanner->resultUsed = 0;
+  scanner->resultCapacity = len;
+  scanner->i = 0;
+  scanner->inCorrectSection = false;
+  scanner->sectionFinished = false;
+  resultBuffer[0] = 0;
+}
+
+static void feedIniSectionScanner(IniSectionScanner* scanner, const char* data, uint32_t len, bool lastChunk) {
+  for (uint32_t k = 0; k < len && !scanner->sectionFinished; k++) {
+    if (scanner->i < INI_LINE_BUFFER_LEN - 2) {
+      scanner->lineBuffer[scanner->i] = data[k];
+      scanner->lineBuffer[scanner->i+1] = 0;
+      if (lastChunk && k == len-1 && scanner->lineBuffer[scanner->i] != '\n') { // Add a \n at the end of the file if it's missing
+        scanner->lineBuffer[scanner->i+1] = '\n';
+        scanner->lineBuffer[scanner->i+2] = 0;
+        scanner->i = scanner->i + 1;
+      }
+      if (scanner->lineBuffer[scanner->i] == '\n' || scanner->lineBuffer[scanner->i] == '\r') {
+        scanner->lineBuffer[scanner->i] = '\n';
+        if (scanner->lineBuffer[0] != '#' && scanner->inCorrectSection) {
+          if (scanner->lineBuffer[0] == '[') {
+            scanner->sectionFinished = true; // Correct section finished
+            break;
+          }
+          if (scanner->resultUsed + scanner->i + 2 <= scanner->resultCapacity) {
+            strcpy(scanner->resultLinePointer, scanner->lineBuffer);
+            scanner->resultLinePointer += scanner->i+1;
+            scanner->resultLinePointer[0] = 0;
+            scanner->resultUsed += scanner->i+1;
+          }
+        } else if (scanner->lineBuffer[0] == '[') {
+          if (strcmp(scanner->section->c_str(), scanner->lineBuffer) == 0) {
+            scanner->inCorrectSection = true;
+          }
+        }
+        scanner->i = -1;
+        scanner->lineBuffer[0] = 0;
+      }
+      scanner->i++;
+    }
+  }
+}
+
+static void reportMissingIniSection(IniSectionScanner* scanner, const String& iniPath, String* errorMessage) {
+  if (!scanner->inCorrectSection) {
+    errorMessage->concat("Section ");
+    errorMessage->concat(*scanner->section);
+    errorMessage->concat(" not found in INI file ");
+    errorMessage->concat(iniPath);
+    errorMessage->concat("\n");
+    Serial.println(*errorMessage);
+  }
+}
 
 void getIniSection(String iniPath, String section, char* resultBuffer, uint16_t len, String* errorMessage) {
-  char lineBuffer[INI_LINE_BUFFER_LEN];
-  char readBuffer[INI_READ_CHUNK_LEN];
   if (section.c_str()[0] != '[') {
     section = "[" + section + "]";
   }
   section = section + "\n";
+
+  IniSectionScanner scanner;
+  initIniSectionScanner(&scanner, &section, resultBuffer, len);
+
+  if (iniPath == PROFILE_DATA_INI_PATH) {
+    const char* image = profileIniImageData();
+    if (image != nullptr) {
+      feedIniSectionScanner(&scanner, image, profileIniImageLen, true);
+      reportMissingIniSection(&scanner, iniPath, errorMessage);
+      return;
+    }
+  }
 
   File file = SD_MMC.open(iniPath);
   if (!file) {
@@ -403,59 +657,39 @@ void getIniSection(String iniPath, String section, char* resultBuffer, uint16_t 
     Serial.println(*errorMessage);
     return;
   }
-  uint16_t i = 0;
-  char* resultLinePointer = resultBuffer;
-  bool inCorrectSection = false;
-  bool sectionFinished = false;
-  while (file.available()) {
-    // One SD read per chunk instead of one per character
+  uint32_t fileSize = file.size();
+  uint32_t bytesRead = 0;
+  if (fileSize > 0 && fileSize <= INI_IMAGE_MAX_LEN) {
+    char* image = (char*)heap_caps_malloc(fileSize + 1, MALLOC_CAP_SPIRAM);
+    if (image != nullptr) {
+      bytesRead = file.readBytes(image, fileSize);
+      if (bytesRead == fileSize) {
+        file.close();
+        image[fileSize] = 0;
+        feedIniSectionScanner(&scanner, image, fileSize, true);
+        free(image);
+        reportMissingIniSection(&scanner, iniPath, errorMessage);
+        return;
+      }
+      // A short read is not the end of the file: feed what arrived and let the
+      // chunked loop continue from the current position.
+      if (bytesRead > 0) {
+        feedIniSectionScanner(&scanner, image, bytesRead, false);
+      }
+      free(image);
+    }
+  }
+  char readBuffer[INI_READ_CHUNK_LEN];
+  while (bytesRead < fileSize && !scanner.sectionFinished) {
     size_t readLen = file.read((uint8_t*)readBuffer, INI_READ_CHUNK_LEN);
     if (readLen == 0) {
       break;
     }
-    bool lastChunk = !file.available();
-    for (size_t k = 0; k < readLen && !sectionFinished; k++) {
-      if (i < INI_LINE_BUFFER_LEN - 2) {
-        lineBuffer[i] = readBuffer[k];
-        lineBuffer[i+1] = 0;
-        if (lastChunk && k == readLen-1 && lineBuffer[i] != '\n') { // Add a \n at the end of the file if it's missing
-          lineBuffer[i+1] = '\n';
-          lineBuffer[i+2] = 0;
-          i = i + 1;
-        }
-        if (lineBuffer[i] == '\n' || lineBuffer[i] == '\r') {
-          lineBuffer[i] = '\n';
-          if (lineBuffer[0] != '#' && inCorrectSection) {
-            if (lineBuffer[0] == '[') {
-              sectionFinished = true; // Correct section finished
-              break;
-            }
-            if (resultLinePointer - resultBuffer + i + 2 <= len) {
-              strcpy(resultLinePointer, lineBuffer);
-              resultLinePointer += i+1;
-              resultLinePointer[0] = 0;
-            }
-          } else if (lineBuffer[0] == '[') {
-            if (strcmp(section.c_str(), lineBuffer) == 0) {
-              inCorrectSection = true;
-            }
-          }
-          i = -1;
-          lineBuffer[0] = 0;
-        }
-        i++;
-      }
-    }
+    bytesRead += readLen;
+    feedIniSectionScanner(&scanner, readBuffer, readLen, bytesRead >= fileSize);
   }
   file.close();
-  if (!inCorrectSection) {
-    errorMessage->concat("Section ");
-    errorMessage->concat(section);
-    errorMessage->concat(" not found in INI file ");
-    errorMessage->concat(iniPath);
-    errorMessage->concat("\n");
-    Serial.println(*errorMessage);
-  }
+  reportMissingIniSection(&scanner, iniPath, errorMessage);
 }
 
 bool isKeyInSection(char* sectionData, String key) {
@@ -496,13 +730,19 @@ void getIniValueFromSection(char* sectionData, String key, String* output, Strin
   int16_t keyEndMarker = -1;
   int16_t valStartMarker = -1;
   int16_t i = 0;
-  char buffer[INI_BUFFER_LEN];
+  char buffer[INI_LINE_BUFFER_LEN];
   while (sectionData[i]!=0) {
     if (sectionData[i] == '\n') {
       if (keyEndMarker!=-1) {
         if (key.length() == keyEndMarker-lineStartMarker+1 && strncmp(key.c_str(), sectionData + lineStartMarker, key.length()) == 0) {
-          strncpy(buffer, sectionData + valStartMarker, i-valStartMarker);
-          buffer[i-valStartMarker] = 0;
+          int16_t valLen = i-valStartMarker;
+          if (valLen < 0) {
+            valLen = 0;
+          } else if (valLen > INI_LINE_BUFFER_LEN - 1) {
+            valLen = INI_LINE_BUFFER_LEN - 1;
+          }
+          strncpy(buffer, sectionData + valStartMarker, valLen);
+          buffer[valLen] = 0;
           output->clear();
           output->concat(buffer);
           return;
@@ -531,73 +771,52 @@ void getIniValueFromSection(char* sectionData, String key, String* output, Strin
   output->clear();
 }
 
-void scanForWinScreens(String gamePath, String* errorMessage) {
+// Win screens get listed once per game and the paths stay in RAM for the whole game,
+// so winning again costs no SD access.
+static const std::vector<String>* listWinScreens(String gamePath, String* errorMessage) {
+  if (!gamePath.endsWith("/")) {
+    gamePath += "/";
+  }
+  if (winScreenCacheGamePath == gamePath) {
+    return &winScreenCachePaths;
+  }
   String gameWinScreenDir = gamePath + WIN_SCREEN_PATH;
-  numberOfWinScreens = 0;
   Serial.printf("Searching directory for winscreens: %s\n", gameWinScreenDir.c_str());
 
-  File root = SD_MMC.open(gameWinScreenDir.c_str());
-  if (!root) {
+  DirListingResult listing = listDirectoryPaths(gameWinScreenDir, winScreenCachePaths, false);
+  if (listing == DIR_LISTING_NOT_FOUND) {
     errorMessage->concat("Failed to open directory ");
     errorMessage->concat(gameWinScreenDir);
     errorMessage->concat("\n");
+    releaseWinScreenCache();
     Serial.println(*errorMessage);
-    return;
+    return &winScreenCachePaths;
   }
-  if (!root.isDirectory()) {
+  if (listing == DIR_LISTING_NOT_A_DIR) {
     errorMessage->concat(gameWinScreenDir);
-    errorMessage->concat(" is not a directory!");
-    errorMessage->concat("\n");
+    errorMessage->concat(" is not a directory!\n");
+    releaseWinScreenCache();
     Serial.println(*errorMessage);
-    return;
+    return &winScreenCachePaths;
   }
 
-  File file = root.openNextFile();
-  while (file) {
-    if (!file.isDirectory()) {
-      numberOfWinScreens++;
-    }
-    file = root.openNextFile();
-  }
-  file.close();
+  winScreenCacheGamePath = gamePath;
+  numberOfWinScreens = winScreenCachePaths.size();
+  return &winScreenCachePaths;
+}
+
+void scanForWinScreens(String gamePath, String* errorMessage) {
+  numberOfWinScreens = listWinScreens(gamePath, errorMessage)->size();
 }
 
 String getRandomWinScreenPath(String gamePath, String* errorMessage) {
-  String gameWinScreenDir = gamePath + WIN_SCREEN_PATH;
-  if (numberOfWinScreens == 0) {
-    scanForWinScreens(gamePath, errorMessage);
-  }
-  uint32_t selectedWinScreenNumber = random(0,numberOfWinScreens);
-  Serial.printf("Getting winscreen number %lu/%lu path from directory: %s\n", selectedWinScreenNumber, numberOfWinScreens, gameWinScreenDir.c_str());
-
-  File root = SD_MMC.open(gameWinScreenDir.c_str());
-  if (!root) {
-    errorMessage->concat("Failed to open directory ");
-    errorMessage->concat(gameWinScreenDir);
-    errorMessage->concat("\n");
-    Serial.println(*errorMessage);
+  const std::vector<String>* winScreens = listWinScreens(gamePath, errorMessage);
+  if (winScreens->empty()) {
     return "";
   }
-  if (!root.isDirectory()) {
-    errorMessage->concat(gameWinScreenDir);
-    errorMessage->concat(" is not a directory!\n");
-    Serial.println(*errorMessage);
-    return "";
-  }
-
-  uint32_t i = 0;
-  File file = root.openNextFile();
-  while (file) {
-    if (!file.isDirectory()) {
-      if (i == selectedWinScreenNumber) {
-        return gameWinScreenDir + "/" + file.name();
-      }
-      i++;
-    }
-    file = root.openNextFile();
-  }
-  root.close();
-  return "";
+  uint32_t selectedWinScreenNumber = random(0, winScreens->size());
+  Serial.printf("Getting winscreen number %lu/%u: %s\n", selectedWinScreenNumber, (unsigned)winScreens->size(), winScreens->at(selectedWinScreenNumber).c_str());
+  return winScreens->at(selectedWinScreenNumber);
 }
 
 char* readFileToNewPSBuffer(const char *path) {
@@ -612,11 +831,31 @@ char* readFileToNewPSBuffer(const char *path) {
   uint32_t fileSize = file.size();
   //Serial.println("File size: "+String(fileSize));
   char* buffer = (char*)heap_caps_malloc(fileSize+1, MALLOC_CAP_SPIRAM);
-  file.readBytes(buffer, fileSize);
-  buffer[fileSize] = 0;
+  if (buffer == nullptr) {
+    Serial.print("Failed to allocate ");
+    Serial.print(fileSize);
+    Serial.print(" bytes to read ");
+    Serial.println(path);
+    file.close();
+    return nullptr;
+  }
+  size_t readLen = file.readBytes(buffer, fileSize);
   file.close();
+  if (readLen != (size_t)fileSize) {
+    Serial.print("Short read on ");
+    Serial.print(path);
+    Serial.print(": got ");
+    Serial.print(readLen);
+    Serial.print(" of ");
+    Serial.println(fileSize);
+    free(buffer);
+    return nullptr;
+  }
+  buffer[fileSize] = 0;
   return buffer;
 }
+
+#define FILE_READ_CHUNK_LEN 512
 
 String readFileLineToString(const char *path, uint32_t lineNr) {
   File file = SD_MMC.open(path);
@@ -629,14 +868,20 @@ String readFileLineToString(const char *path, uint32_t lineNr) {
 
   uint32_t currentLineNr = 0;
   String s;
-  while (file.available()) {
-    char charRead = file.read();
-    if (charRead == '\n') {
-      currentLineNr++;
-    } else if (currentLineNr == lineNr) {
-      s += charRead;
-    } else if (currentLineNr > lineNr) {
-      break;
+  char readBuffer[FILE_READ_CHUNK_LEN];
+  size_t readLen;
+  while ((readLen = file.read((uint8_t*)readBuffer, FILE_READ_CHUNK_LEN)) > 0) {
+    for (size_t k = 0; k < readLen; k++) {
+      char charRead = readBuffer[k];
+      if (charRead == '\n') {
+        currentLineNr++;
+        if (currentLineNr > lineNr) {
+          file.close();
+          return s;
+        }
+      } else if (currentLineNr == lineNr) {
+        s += charRead;
+      }
     }
   }
   file.close();
@@ -681,17 +926,9 @@ void logExecutionToSD(ProfileData* profileData, String ntpDateString, String ntp
   if (writeHeader) {
     file.println("profileName;executionDate;executionTime;successes;fails;duration");
   }
-  file.print(profileData->name);
-  file.print(";");
-  file.print(ntpDateString);
-  file.print(";");
-  file.print(ntpTimeString);
-  file.print(";");
-  file.print(successes);
-  file.print(";");
-  file.print(fails);
-  file.print(";");
-  file.print(duration);
-  file.print("\n");
+  char logLine[256];
+  snprintf(logLine, sizeof(logLine), "%s;%s;%s;%u;%u;%u\n", profileData->name.c_str(), ntpDateString.c_str(), ntpTimeString.c_str(),
+           (unsigned)successes, (unsigned)fails, (unsigned)duration);
+  file.write((const uint8_t*)logLine, strlen(logLine));
   file.close();
 }

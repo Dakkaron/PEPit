@@ -743,13 +743,13 @@ TEST_CASE("engine3d: draws into the active buffer of a double-buffered display",
         drawWorld3D(&disp);
         const uint16_t* fb = (const uint16_t*)disp.getPointer();
         if (frame > 0)
-            CHECK(fb != prevFb);  // pushSpriteFast flipped the active buffer
+            CHECK(fb != prevFb);  // pushSpriteI80 flipped the active buffer
         int lit = 0;
         for (int i = 0; i < 320 * 240; i++)
             if (fb[i]) lit++;
         CHECK(lit > 5000);  // the buffer about to be pushed holds this frame's scene
         prevFb = fb;
-        disp.pushSpriteFast(0, 0);
+        disp.pushSpriteI80(0, 0);
     }
     disp.deleteSprite();
     resetWorld3D();

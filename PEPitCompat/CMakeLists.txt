@@ -23,7 +23,6 @@ set(SHIM_LIB_SOURCES
     shim/sensor.cpp
     shim/joystick.cpp
     shim/touch.cpp
-    shim/autonav.cpp
     shim/thread.cpp
     shim/instances.cpp
     shim/appinit.cpp
@@ -45,6 +44,8 @@ set(TFT_ESPI_SOURCES
 # ============================================================
 
 set(ORIGINAL_SOURCES
+    src/autoSelection.cpp
+    src/autoSelection.h
     src/constants.h
     src/main.cpp
     src/pins.h

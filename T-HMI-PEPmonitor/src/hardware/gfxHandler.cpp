@@ -14,6 +14,7 @@
 #include "systemStateHandler.h"
 #include "hardware/wifiHandler.h"
 #include "systemconfig.h"
+#include "autoSelection.h"
 #include "joystickHandler.h"
 #include "hardware/engine3d.hpp"
 
@@ -80,7 +81,8 @@ static uint32_t read32(fs::File &f) {
 
 static void parseBitmapLine(File* bmpFS, uint8_t* lineBuffer, uint16_t bytesPerPixel, uint16_t w, bool hasAlpha, uint16_t padding, uint16_t maskingColor, bool enableDitherTransparency, bool oddRow) {
   uint8_t r, g, b, a;
-  memset(lineBuffer, 0, w * bytesPerPixel);
+  // No zeroing here: the conversion loop below writes a value for every one of the
+  // w pixels, and the trailing bmp row padding is never read back.
   bmpFS->read(lineBuffer, w * bytesPerPixel);
   uint8_t*  bptr = lineBuffer;
   uint16_t* tptr = (uint16_t*)lineBuffer;
@@ -1084,6 +1086,8 @@ int16_t displayGameSelection(DISPLAY_T* display, uint16_t nr, uint32_t requiredT
     lastMs = ms;
     ms = millis();
     handleSerial();
+    int32_t autoSelection = checkAutoSelection(AUTO_STAGE_GAME, selectionNames, nr);
+    if (autoSelection != -1) return autoSelection;
     int32_t previousJoystickSelection = joystickSelection;
     boolean joystickSelected = updateJoystickSelection(&joystickSelection, nr-1);
     if (joystickSelection != previousJoystickSelection && joystickSelection >= 0
@@ -1104,7 +1108,7 @@ int16_t displayGameSelection(DISPLAY_T* display, uint16_t nr, uint32_t requiredT
     display->fillSprite(TFT_BLACK);
     drawGameSelectionPage(display, startNr, _min(nr - startNr, 8), startNr>0, (nr-startNr)>8, requiredTaskTypes, joystickSelection, errorMessage);
     doSystemTasks();
-    display->pushSpriteFast(0,0);
+    display->pushSpriteI80(0,0);
     if (millis()>GAME_SELECTION_POWEROFF_TIMEOUT) {
       power_off();
     }
@@ -1290,6 +1294,9 @@ bool displayGameDescription(DISPLAY_T* display, String gamePath) {
   int32_t dragRemainder = 0;
   int32_t lastTouchY = -1;
   bool touchPressed = false;
+  // The touch that selected the game may still be down on a button: only
+  // start reacting to touches after one whole frame without any touch.
+  bool touchArmed = false;
   int32_t focusedButton = isJoystickPresent() ? 1 : -1;
   boolean joystickClickUnlocked = false;
   boolean joystickMoved = false;
@@ -1299,6 +1306,10 @@ bool displayGameDescription(DISPLAY_T* display, String gamePath) {
 
   while (true) {
     handleSerial();
+
+    if (!isTouchInZone(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT)) {
+      touchArmed = true;
+    }
 
     if (isJoystickPresent()) {
       float x;
@@ -1325,7 +1336,7 @@ bool displayGameDescription(DISPLAY_T* display, String gamePath) {
       }
     }
 
-    if (touch.pressed()) {
+    if (touchArmed && touch.pressed()) {
       int32_t tx = touch.X();
       int32_t ty = touch.Y();
       if (isTouchInZone(DESCRIPTION_CANCEL_X, DESCRIPTION_BUTTON_Y, DESCRIPTION_CANCEL_WIDTH, DESCRIPTION_BUTTON_HEIGHT)) {
@@ -1391,7 +1402,7 @@ bool displayGameDescription(DISPLAY_T* display, String gamePath) {
     drawDescriptionButton(display, "Spielen", DESCRIPTION_PLAY_X, DESCRIPTION_BUTTON_Y, DESCRIPTION_PLAY_WIDTH, DESCRIPTION_BUTTON_HEIGHT, focusedButton == 1);
 
     doSystemTasks();
-    display->pushSpriteFast(0, 0);
+    display->pushSpriteI80(0, 0);
     if (millis() > GAME_SELECTION_POWEROFF_TIMEOUT) {
       power_off();
     }
@@ -1429,6 +1440,8 @@ int16_t displayProfileSelection(DISPLAY_T* display, uint16_t nr, String* errorMe
     lastMs = ms;
     ms = millis();
     handleSerial();
+    int32_t autoSelection = checkAutoSelection(AUTO_STAGE_PROFILE, selectionNames, nr);
+    if (autoSelection != -1) return autoSelection;
     if (systemupdateAvailableStatus == FIRMWARE_UPDATE_CHECK_RUNNING) {
       String throbber = "";
       uint32_t throbNr = (millis()/300L)%4;
@@ -1465,7 +1478,7 @@ int16_t displayProfileSelection(DISPLAY_T* display, uint16_t nr, String* errorMe
     display->fillSprite(TFT_BLACK);
     drawProfileSelectionPage(display, startNr, _min(nr - startNr, 8), startNr>0, (nr-startNr)>8, systemupdateAvailableStatus, joystickSelection, errorMessage);
     doSystemTasks();
-    display->pushSpriteFast(0,0);
+    display->pushSpriteI80(0,0);
     if (millis()>GAME_SELECTION_POWEROFF_TIMEOUT) {
       power_off();
     }
@@ -1690,7 +1703,7 @@ void checkKeyboard(DISPLAY_T* display, String* output, uint32_t maxCharacters, u
           Serial.println(*output);
           display->setTextDatum(textDatumBak);
           display->setTextColor(textColorBak);
-          display->pushSpriteFast(0,0);
+          display->pushSpriteI80(0,0);
           while (touch.pressed()) {}
         }
       }
@@ -1722,7 +1735,7 @@ void checkSoftFailWithMessage(String message, uint8_t textSize) {
     spr.setTextSize(textSize);
     spr.println("FEHLER:");
     spr.println(message);
-    spr.pushSpriteFast(0, 0);
+    spr.pushSpriteI80(0, 0);
     delay(5000);
   }
 }
@@ -1733,7 +1746,7 @@ void displayFullscreenMessage(String message, uint8_t textSize) {
   spr.setCursor(1, 30);
   spr.setTextSize(textSize);
   spr.println(message);
-  spr.pushSpriteFast(0, 0);
+  spr.pushSpriteI80(0, 0);
 }
 
 static bool touchPressed = false;
@@ -1822,7 +1835,7 @@ void displayDateTimeSelection() {
       touchPressed = false;
     }
     
-    spr.pushSpriteFast(0, 0);
+    spr.pushSpriteI80(0, 0);
   }
 
   setTime(year, month, day, hour, minute, 0);

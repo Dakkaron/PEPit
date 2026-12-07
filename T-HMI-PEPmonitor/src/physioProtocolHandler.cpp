@@ -12,6 +12,7 @@
 #include "constants.h"
 #include "updateHandler.h"
 #include "systemStateHandler.h"
+#include "autoSelection.h"
 #include "hardware/joystickHandler.h"
 
 #define INHALE_ICON_PATH "/gfx/inhale.bmp"
@@ -31,7 +32,7 @@ uint32_t lastMs = 0;
 
 void runGameSelection(uint32_t requiredTaskTypes, bool showGameDescription) {
   spr.fillSprite(TFT_BLACK);
-  spr.pushSpriteFast(0,0);
+  spr.pushSpriteI80(0,0);
   spr.fillSprite(TFT_BLACK);
   tft.fillScreen(TFT_BLACK);
   String errorMessage;
@@ -47,12 +48,12 @@ void runGameSelection(uint32_t requiredTaskTypes, bool showGameDescription) {
       int16_t gameId = displayGameSelection(&spr, numberOfGames, requiredTaskTypes, &errorMessage);
       gamePath = getGamePath(gameId, requiredTaskTypes, &errorMessage);
       checkFailWithMessage(errorMessage);
-      if (gameId == HIDDEN_GAME_ID || !showGameDescription || displayGameDescription(&spr, gamePath)) {
+      if (gameId == HIDDEN_GAME_ID || !showGameDescription || consumeAutoSelectionMatch(AUTO_STAGE_GAME) || displayGameDescription(&spr, gamePath)) {
         break;
       }
     }
     freeGameSelectionResources();
-    invalidateGameCache();
+    releaseSelectionCaches();
   }
   checkFailWithMessage(errorMessage);
   Serial.print("Game path: ");
@@ -68,7 +69,7 @@ uint32_t runProfileSelection() {
   uint32_t requiredTaskTypes = 0;
   while (!profileSuccessfullyLoaded) {
     spr.fillSprite(TFT_BLACK);
-    spr.pushSpriteFast(0,0);
+    spr.pushSpriteI80(0,0);
     spr.fillSprite(TFT_BLACK);
     tft.fillScreen(TFT_BLACK);
     uint32_t totalNumberOfProfiles = getNumberOfProfiles(&errorMessage);
@@ -84,7 +85,7 @@ uint32_t runProfileSelection() {
         lastMs = ms;
         ms = millis();
         doSystemTasks();
-        spr.pushSpriteFast(0,0);
+        spr.pushSpriteI80(0,0);
         spr.fillSprite(TFT_BLACK);
         handleSerial();
         vTaskDelay(1); // watchdog
@@ -96,7 +97,7 @@ uint32_t runProfileSelection() {
       continue;
     } else if (selectedProfileId == EXECUTION_LIST_SELECTION_ID) {
       spr.fillSprite(TFT_BLACK);
-      spr.pushSpriteFast(0,0);
+      spr.pushSpriteI80(0,0);
       tft.fillScreen(TFT_BLACK);
       char* executionLog;
       if (SD_MMC.exists(EXECUTION_LOG_PATH)) {
@@ -111,7 +112,7 @@ uint32_t runProfileSelection() {
         lastMs = ms;
         ms = millis();
         doSystemTasks();
-        spr.pushSpriteFast(0,0);
+        spr.pushSpriteI80(0,0);
         spr.fillSprite(TFT_BLACK);
         handleSerial();
         vTaskDelay(1); // watchdog
@@ -119,7 +120,7 @@ uint32_t runProfileSelection() {
       delete(executionLog);
     } else if (selectedProfileId == SYSTEM_UPDATE_SELECTION_ID) {
       spr.fillSprite(TFT_BLACK);
-      spr.pushSpriteFast(0,0);
+      spr.pushSpriteI80(0,0);
       tft.fillScreen(TFT_BLACK);
       downloadAndRunSystemUpdate(&errorMessage, false);
       checkFailWithMessage(errorMessage);
@@ -128,6 +129,7 @@ uint32_t runProfileSelection() {
     }
     checkFailWithMessage(errorMessage);
     readProfileData(selectedProfileId, &profileData, &errorMessage);
+    releaseProfileIniCache();
     for (uint32_t i=0;i<profileData.tasks;i++) {
       if (profileData.taskType[i] == PROFILE_TASK_TYPE_SHORTBLOWS) {
         requiredTaskTypes |= REQUIRED_TASK_TYPE_SHORTBLOWS;
@@ -142,7 +144,7 @@ uint32_t runProfileSelection() {
       } else if (profileData.taskType[i] == PROFILE_TASK_TYPE_TRAMPOLINE) {
         requiredTaskTypes |= REQUIRED_TASK_TYPE_TRAMPOLINE;
         spr.fillSprite(TFT_BLACK);
-        spr.pushSpriteFast(0,0);
+        spr.pushSpriteI80(0,0);
         spr.fillSprite(TFT_BLACK);
         tft.fillScreen(TFT_BLACK);
         if (!connectToTrampoline(false)) {
@@ -278,7 +280,7 @@ static void drawManometerModeDisplay() {
     }
   }
   doSystemTasks();
-  spr.pushSpriteFast(0, 0);
+  spr.pushSpriteI80(0, 0);
 }
 
 static void drawInhalationDisplay() {
@@ -309,7 +311,7 @@ static void drawInhalationDisplay() {
   }
 
   doSystemTasks();
-  spr.pushSpriteFast(0, 0);
+  spr.pushSpriteI80(0, 0);
 }
 
 static void drawInhaleExhaleIcons(BlowData* blowData) {
@@ -405,7 +407,7 @@ static void handleLogExecutions() {
   spr.drawString("Datum und Uhrzeit", 20, 100);
   spr.drawString("werden abgerufen.", 20, 120);
   spr.drawString("Bitte warten...", 20, 140);
-  spr.pushSpriteFast(0,0);
+  spr.pushSpriteI80(0,0);
 
   String errorMessage = "";
   String ntpDateString, ntpTimeString;
@@ -429,7 +431,7 @@ static void handleLogExecutions() {
   spr.drawString("Schreibe Log auf SD-Karte", 160, 120);
   spr.drawString("NICHT AUSSCHALTEN!", 160, 140);
   spr.setTextDatum(textDatumBak);
-  spr.pushSpriteFast(0,0);
+  spr.pushSpriteI80(0,0);
 
   logExecutionToSD(&profileData, ntpDateString, ntpTimeString, blowData.successes, blowData.fails, blowData.totalTimeSpentBreathing, &errorMessage);
   checkFailWithMessage(errorMessage);
@@ -461,13 +463,13 @@ static void drawFinished() {
     spr.fillSprite(TFT_BLACK);
     spr.frameBuffer(2);
     spr.fillSprite(TFT_BLACK);
-    spr.pushSpriteFast(0,0);
+    spr.pushSpriteI80(0,0);
     tft.fillScreen(TFT_BLACK);
     Serial.print("##### start displaying win screen: ");
     Serial.println(millis());
     while (displayWinScreen(&spr, &errorMessage) && millis() < winscreenTimeout) {
       checkFailWithMessage(errorMessage);
-      spr.pushSpriteFast(0,0);
+      spr.pushSpriteI80(0,0);
       spr.fillSprite(TFT_BLACK);
       handleSerial();
       doSystemTasks();
@@ -500,7 +502,7 @@ static void drawFinished() {
       while (millis() < beforeShowUpdateTimeout) {
         spr.fillRect(32,0,66,20,TFT_BLACK);
         doSystemTasks();
-        spr.pushSpriteFast(0,0);
+        spr.pushSpriteI80(0,0);
         vTaskDelay(1); // watchdog
       }
       Serial.println("Ending update timeout.");
@@ -536,7 +538,7 @@ static void drawFinished() {
         Serial.println(isUpdateStarted);
         spr.fillRect(32,0,66,20,TFT_BLACK);
         doSystemTasks();
-        spr.pushSpriteFast(0,0);
+        spr.pushSpriteI80(0,0);
         vTaskDelay(1); // watchdog
       }
       Serial.print("Ending winscreen timeout: ");
@@ -572,7 +574,7 @@ static void drawFinished() {
   }
   spr.fillRect(32,0,66,20,TFT_BLACK);
   doSystemTasks();
-  spr.pushSpriteFast(0,0);
+  spr.pushSpriteI80(0,0);
 }
 
 void displayPhysioRotateScreen() {
@@ -581,13 +583,13 @@ void displayPhysioRotateScreen() {
     return;
   }
   spr.fillSprite(TFT_BLACK);
-  spr.pushSpriteFast(0, 0);
+  spr.pushSpriteI80(0, 0);
   spr.fillSprite(TFT_BLACK);
   spr.setTextSize(4);
   drawBmp(profileData.taskChangeImagePath[currentTask], 0, 0);
   spr.setTextDatum(TL_DATUM);
   spr.drawString(profileData.taskChangeMessage[currentTask], 5, 5);
-  spr.pushSpriteFast(0, 0);
+  spr.pushSpriteI80(0, 0);
   uint32_t displayOkButtonMs = millis() + 5000;
   boolean joystickLocked = getJoystickButton();
 
@@ -597,7 +599,7 @@ void displayPhysioRotateScreen() {
     }
     if (displayOkButtonMs!=0 && millis() > displayOkButtonMs) {
       spr.fillSprite(TFT_BLACK);
-      spr.pushSpriteFast(0, 0);
+      spr.pushSpriteI80(0, 0);
       spr.fillSprite(TFT_BLACK);
       spr.setTextSize(4);
       drawBmp(profileData.taskChangeImagePath[currentTask], 0, 0);
@@ -610,7 +612,7 @@ void displayPhysioRotateScreen() {
         spr.fillRect(230, 170, 80, 60, 0x18db);
       }
       spr.drawString("OK", 245, 185);
-      spr.pushSpriteFast(0, 0);
+      spr.pushSpriteI80(0, 0);
       displayOkButtonMs = 0;
     }
     handleSerial();
@@ -620,7 +622,7 @@ void displayPhysioRotateScreen() {
   
   tft.fillScreen(TFT_BLACK);
   spr.fillScreen(TFT_BLACK);
-  spr.pushSpriteFast(0, 0);
+  spr.pushSpriteI80(0, 0);
   delay(200);
 }
 

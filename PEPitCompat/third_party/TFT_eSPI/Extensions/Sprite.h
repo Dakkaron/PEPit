@@ -124,6 +124,8 @@ class TFT_eSprite : public TFT_eSPI {
            // Optionally a "transparent" colour can be defined, pixels of that colour will not be rendered
   void     pushSprite(int32_t x, int32_t y);
   void     pushSpriteFast(int32_t x, int32_t y);
+
+  void     pushSpriteI80(int32_t x, int32_t y); // full-buffer DMA blit (see TFT_eSPI::pushRectI80)
   void     pushSprite(int32_t x, int32_t y, uint16_t transparent);
 
            // Push a windowed area of the sprite to the TFT at tx, ty

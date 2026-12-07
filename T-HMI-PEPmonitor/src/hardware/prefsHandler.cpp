@@ -7,9 +7,51 @@
 #define PREFS_BACKUP_FILE_PATH "/prefsBackup.bin"
 
 #define PREFS_BUFFER_LENGTH 10240
+#define PREFS_READ_CHUNK_LEN 512
 
 Preferences prefs;
 static String gamePrefsNamespace;
+
+// readBytesUntil reads one byte per SD call, which makes the prefs restore a few
+// hundred small SD transactions per stored entry.
+struct ChunkedLineReader {
+  File* file;
+  uint8_t buffer[PREFS_READ_CHUNK_LEN];
+  size_t len;
+  size_t pos;
+  bool eof;
+};
+
+static void initChunkedLineReader(ChunkedLineReader* reader, File* file) {
+  reader->file = file;
+  reader->len = 0;
+  reader->pos = 0;
+  reader->eof = false;
+}
+
+static size_t readUntil(ChunkedLineReader* reader, char term, char* out, size_t maxLen) {
+  size_t count = 0;
+  while (count < maxLen) {
+    if (reader->pos >= reader->len) {
+      if (reader->eof) {
+        break;
+      }
+      reader->len = reader->file->read(reader->buffer, PREFS_READ_CHUNK_LEN);
+      reader->pos = 0;
+      if (reader->len == 0) {
+        reader->eof = true;
+        break;
+      }
+    }
+    char c = (char)reader->buffer[reader->pos++];
+    if (c == term) {
+      break;
+    }
+    out[count++] = c;
+  }
+  out[count] = 0;
+  return count;
+}
 
 void printNamespaces() {
   Serial.println("Namespaces in NVS:\n");
@@ -167,9 +209,6 @@ void clearPreferences() {
 
 boolean backupAllPrefs() {
   Serial.println("Backing up prefs.");
-  if (SD_MMC.exists(PREFS_BACKUP_FILE_PATH)) {
-    SD_MMC.remove(PREFS_BACKUP_FILE_PATH);
-  }
   nvs_iterator_t it;
   nvs_entry_find(NVS_DEFAULT_PART_NAME, NULL, NVS_TYPE_ANY, &it);
   if (it == NULL) {
@@ -177,7 +216,26 @@ boolean backupAllPrefs() {
     return false;
   }
 
+  char* writeBuffer = (char*)heap_caps_malloc(PREFS_BUFFER_LENGTH, MALLOC_CAP_SPIRAM);
+  if (writeBuffer == nullptr) {
+    Serial.println("Could not allocate prefs backup buffer.");
+    return false;
+  }
+  size_t writeLen = 0;
   File file = SD_MMC.open(PREFS_BACKUP_FILE_PATH, FILE_WRITE, true);
+
+  auto appendField = [&](const char* data, size_t len) {
+    if (writeLen + len > PREFS_BUFFER_LENGTH) {
+      file.write((const uint8_t*)writeBuffer, writeLen);
+      writeLen = 0;
+    }
+    if (len > PREFS_BUFFER_LENGTH) {
+      file.write((const uint8_t*)data, len);
+      return;
+    }
+    memcpy(writeBuffer + writeLen, data, len);
+    writeLen += len;
+  };
   while (it != NULL) {
     nvs_entry_info_t info;
     nvs_entry_info(it, &info);
@@ -188,13 +246,15 @@ boolean backupAllPrefs() {
       nvs_entry_next(&it);
       continue;
     }
-    file.write((const uint8_t*)info.namespace_name, strlen(info.namespace_name));
+    appendField(info.namespace_name, strlen(info.namespace_name));
     prefs.begin(info.namespace_name, true);
-    file.write((const uint8_t*)"~", 1);
-    file.write((const uint8_t*)info.key, strlen(info.key));
-    file.write((const uint8_t*)"~", 1);
-    file.write((const uint8_t*)String((uint32_t)info.type).c_str(), String((uint32_t)info.type).length());
-    file.write((const uint8_t*)"~", 1);
+    appendField("~", 1);
+    appendField(info.key, strlen(info.key));
+    appendField("~", 1);
+    char typeStr[8];
+    int typeLen = snprintf(typeStr, sizeof(typeStr), "%u", (unsigned)info.type);
+    appendField(typeStr, typeLen);
+    appendField("~", 1);
     String value = "";
     switch (info.type) {
       case NVS_TYPE_U8:
@@ -255,11 +315,15 @@ boolean backupAllPrefs() {
         Serial.print("(unknown type)");
         break;
     }
-    file.write((uint8_t*)value.c_str(), value.length());
-    file.write('\n');
+    appendField(value.c_str(), value.length());
+    appendField("\n", 1);
     prefs.end();
     nvs_entry_next(&it);
   }
+  if (writeLen > 0) {
+    file.write((const uint8_t*)writeBuffer, writeLen);
+  }
+  free(writeBuffer);
   file.close();
   Serial.println("End of prefs dump.");
   return true;
@@ -273,27 +337,26 @@ bool restorePrefsBackup() {
   }
   File file = SD_MMC.open(PREFS_BACKUP_FILE_PATH, FILE_READ);
 
+  ChunkedLineReader reader;
+  initChunkedLineReader(&reader, &file);
+
   char* buffer = (char*)heap_caps_malloc(PREFS_BUFFER_LENGTH, MALLOC_CAP_SPIRAM);
   
   while (true) {
-    int32_t readBytes = file.readBytesUntil('~', buffer, PREFS_BUFFER_LENGTH-1);
+    int32_t readBytes = readUntil(&reader, '~', buffer, PREFS_BUFFER_LENGTH-1);
     if (readBytes <= 0) {
       break;
     }
-    buffer[readBytes] = 0;
     String prefsNamespace = buffer;
     
-    readBytes = file.readBytesUntil('~', buffer, PREFS_BUFFER_LENGTH-1);
-    buffer[readBytes] = 0;
+    readBytes = readUntil(&reader, '~', buffer, PREFS_BUFFER_LENGTH-1);
     String keyStr = buffer;
     const char* key = keyStr.c_str();
     
-    readBytes = file.readBytesUntil('~', buffer, PREFS_BUFFER_LENGTH-1);
-    buffer[readBytes] = 0;
+    readBytes = readUntil(&reader, '~', buffer, PREFS_BUFFER_LENGTH-1);
     nvs_type_t type = (nvs_type_t)atoi(buffer);
     
-    memset(buffer, 0, PREFS_BUFFER_LENGTH);
-    size_t bufferSize = file.readBytesUntil('\n', buffer, PREFS_BUFFER_LENGTH-1);
+    size_t bufferSize = readUntil(&reader, '\n', buffer, PREFS_BUFFER_LENGTH-1);
     
     prefs.begin(prefsNamespace.c_str());
     Serial.print("'");

@@ -47,9 +47,17 @@ cmake --build build -j$(nproc)
 | `-m, --media-dir <path>` | `/tmp` | Output directory for screenshots and video recordings (created if missing) |
 | `-W, --wip` | off | Use the repo's `WIPSDCardContent/` (git-ignored staging dir for games in progress) as the whole SD content root; found by searching cwd and up to 4 parents. `profiles.ini` and `prefs_*.dat` are seeded from the data dir when missing |
 | `-w, --wip-games` | off | Read `/games` from `WIPSDCardContent/games`; prefs, profiles and system files stay in the normal data dir |
+| `-p, --profile <name|id>` | off | Programmatic menu selection: the firmware resolves the profile page to this name (case-insensitive `name` from `profiles.ini`) or 0-based slot index instead of waiting for menu input |
+| `--game <name|id>` | off | Same for the game page (`name` from `gameconfig.ini`); a game resolved this way skips its description screen and starts directly |
 | `-h, --help` | — | Show help message |
 
 Keyboard keys use SDL scancode names: `A`, `S`, `LEFT`, `RIGHT`, `UP`, `DOWN`, `SPACE`, `RETURN`, etc.
+
+The same selection capability is firmware-side (`src/autoSelection.h`), so it also
+works on the device: send `startgame "<profile>" <game>` over serial, or `SELECT
+"<profile>" <game>` to the control file. The game is the rest of the line, so
+quote the profile when its name contains a space. A stage given as `-` stays
+interactive.
 
 Press **Escape** or **Ctrl+C** to exit at any time. Press **P** (configurable
 via `--shot-key`) to save the current screen to `pepit_shot.raw` in the media

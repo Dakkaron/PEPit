@@ -42,7 +42,7 @@ public:
     // Read operations
     uint8_t read();                                    // Read single byte
     size_t read(uint8_t* buffer, size_t len);          // Read bytes into buffer
-    void readBytes(char* buffer, size_t len);          // Read bytes as chars (for INI parsing)
+    size_t readBytes(char* buffer, size_t len);        // Read bytes as chars, returns count read (for INI parsing)
     size_t readBytesUntil(char term, char* buffer, size_t len);  // Read until terminator (for prefs parsing)
     
     // Write operations
@@ -57,6 +57,9 @@ public:
     size_t println(int num);                           // Print integer + newline
     size_t println(uint32_t num);                      // Print unsigned int + newline
     
+    // Buffering
+    bool setBufferSize(size_t size);                   // Size of the stdio buffer backing read/write
+
     // File position and status
     bool available();                                  // More data available to read?
     void seek(uint32_t pos);                           // Seek to absolute position
@@ -69,6 +72,8 @@ public:
     // Directory operations
     bool isDirectory();                                // Check if this is a directory
     File openNextFile();                               // Get next entry in directory
+    String getNextFileName();                          // Next entry path without opening the entry
+    String getNextFileName(bool* isDir);               // ... reporting whether it is a directory
     
     // Close file/directory
     void close();

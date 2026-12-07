@@ -17,10 +17,12 @@
 
 #define WIN_SCREEN_PATH "gfx/win"
 #define GAMES_ROOT_DIR "/games"
+#define GAME_CONFIG_INI_NAME "gameconfig.ini"
 
 #define GAME_SCRIPT_PATH_COUNT 7
+#define INI_IMAGE_MAX_LEN 32768
 
-// One SD visit per game: the ini is read once and the script paths are stat'ed once,
+// One SD visit per game: the directory is listed once and the ini is read once,
 // then everything the selection screen needs comes from RAM.
 struct GameCacheEntry {
   String gamePath;
@@ -30,8 +32,11 @@ struct GameCacheEntry {
 };
 
 void invalidateGameCache();
+void releaseProfileIniCache();
+void releaseSelectionCaches();
+void invalidateFileCaches();
 void buildGameCache(String* errorMessage);
-const GameCacheEntry* getCachedGame(String gamePath, String* errorMessage);
+const GameCacheEntry* getCachedGame(const String& gamePath, String* errorMessage);
 
 void initSD(String* errorMessage);
 void checkForPrefsReset();

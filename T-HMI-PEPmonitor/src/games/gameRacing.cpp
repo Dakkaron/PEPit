@@ -17,28 +17,47 @@ static uint8_t nitro;
 static String racerGamePath;
 static String racerGameIniPath;
 
-static TFT_eSprite playerCarSprite[] =    {TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft),
-                                           TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft)};
-static TFT_eSprite pitstopCarSprite[] =   {TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft)};
-static TFT_eSprite pitstopWheelSprite =    TFT_eSprite(&tft);
-static TFT_eSprite enemyCarSprite[][4] = {{TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft)},
-                                          {TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft)},
-                                          {TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft)},
-                                          {TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft)}};
-static TFT_eSprite nitroLSprite =          TFT_eSprite(&tft);
-static TFT_eSprite nitroSSprite =          TFT_eSprite(&tft);
-static TFT_eSprite nitroEffectSprite[] =  {TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft)};
+// TFT_eSprite derives from TFT_eSPI, so every sprite object carries a ~1.4 KB
+// copy of the display state. Kept in PSRAM from game start instead of .bss,
+// because games that never use them would still pay for them in internal RAM.
+static TFT_eSprite* playerCarSprite;
+static TFT_eSprite* pitstopCarSprite;
+static TFT_eSprite* pitstopWheelSprite;
+static TFT_eSprite (*enemyCarSprite)[4];
+static TFT_eSprite* nitroLSprite;
+static TFT_eSprite* nitroSSprite;
+static TFT_eSprite* nitroEffectSprite;
+
+static TFT_eSprite* allocGameSprites(size_t count) {
+  TFT_eSprite* sprites = (TFT_eSprite*) heap_caps_malloc(sizeof(TFT_eSprite) * count, MALLOC_CAP_SPIRAM);
+  if (sprites == nullptr) return nullptr;
+  for (size_t i = 0; i < count; i++) {
+    new (&sprites[i]) TFT_eSprite(&tft);
+  }
+  return sprites;
+}
 
 void initGames_racing(String gamePath, GameConfig* gameConfig, String* errorMessage) {
   Serial.print("Game path: ");
   Serial.println(gamePath);
+  playerCarSprite = allocGameSprites(10);
+  pitstopCarSprite = allocGameSprites(4);
+  pitstopWheelSprite = allocGameSprites(1);
+  nitroLSprite = allocGameSprites(1);
+  nitroSSprite = allocGameSprites(1);
+  nitroEffectSprite = allocGameSprites(5);
+  enemyCarSprite = (TFT_eSprite (*)[4]) allocGameSprites(16);
+  if (!playerCarSprite || !pitstopCarSprite || !pitstopWheelSprite || !nitroLSprite || !nitroSSprite || !nitroEffectSprite || !enemyCarSprite) {
+    checkFailWithMessage("Failed to allocate racing sprites in PSRAM!");
+    return;
+  }
   racerGamePath = gamePath;
   racerGameIniPath = gamePath + "gameconfig.ini";
   setGamePrefsNamespace(gameConfig->prefsNamespace.c_str());
   nitro = prefs.getUInt("nitro", 0);
   for (int8_t i=0; i<4; i++) {
     loadBmp(&pitstopCarSprite[i], racerGamePath + "gfx/car"+i+"_top.bmp", FLIPPED_H);
-    loadBmp(&pitstopWheelSprite, racerGamePath + "gfx/wheel.bmp");
+    loadBmp(pitstopWheelSprite, racerGamePath + "gfx/wheel.bmp");
     loadBmp(&enemyCarSprite[i][0], racerGamePath + "gfx/car"+i+"_0_0.bmp");
     loadBmp(&enemyCarSprite[i][1], racerGamePath + "gfx/car"+i+"_0.75.bmp");
     loadBmp(&enemyCarSprite[i][2], racerGamePath + "gfx/car"+i+"_0.5.bmp");
@@ -52,8 +71,8 @@ void initGames_racing(String gamePath, GameConfig* gameConfig, String* errorMess
     &nitroEffectSprite[4],
   };
   loadBmpAnim(nitroSpriteRefs, racerGamePath + "gfx/nitroEffect.bmp", 5);
-  loadBmp(&nitroLSprite, racerGamePath + "gfx/nitroL.bmp");
-  loadBmp(&nitroSSprite, racerGamePath + "gfx/nitroS.bmp");
+  loadBmp(nitroLSprite, racerGamePath + "gfx/nitroL.bmp");
+  loadBmp(nitroSSprite, racerGamePath + "gfx/nitroS.bmp");
   loadBmp(&playerCarSprite[0], racerGamePath + "gfx/car0_0_0.bmp");
   loadBmp(&playerCarSprite[1], racerGamePath + "gfx/car0_0_1.bmp");
   loadBmp(&playerCarSprite[2], racerGamePath + "gfx/car0_1_0.bmp");
@@ -298,32 +317,32 @@ void drawShortBlowGame_racing(DISPLAY_T* display, BlowData* blowData, String* er
   }
   if (animTime <= 2000 && !(blowData->lastBlowStatus & LAST_BLOW_FAILED)) {
     if (blowData->blowCount==1) {
-      pitstopWheelSprite.pushToSprite(display, 15, 40 + animTime/40, 0x0000);
+      pitstopWheelSprite->pushToSprite(display, 15, 40 + animTime/40, 0x0000);
     }
     if (blowData->blowCount==2) {
-      pitstopWheelSprite.pushToSprite(display, 85, 40 + animTime/40, 0x0000);
+      pitstopWheelSprite->pushToSprite(display, 85, 40 + animTime/40, 0x0000);
     }
     if (blowData->blowCount==3) {
-      pitstopWheelSprite.pushToSprite(display, 15, 140 - animTime/40, 0x0000);
+      pitstopWheelSprite->pushToSprite(display, 15, 140 - animTime/40, 0x0000);
     }
     if (blowData->blowCount==4) {
-      pitstopWheelSprite.pushToSprite(display, 85, 140 - animTime/40, 0x0000);
+      pitstopWheelSprite->pushToSprite(display, 85, 140 - animTime/40, 0x0000);
     }
     if (blowData->blowCount==5) {
       pitstopCarSprite[0].pushToSprite(display, animTime*animTime/5000, 70, 0x0000);
     }
   }
   if (blowData->blowCount<1) {
-    pitstopWheelSprite.pushToSprite(display, 15, 40, 0x0000);
+    pitstopWheelSprite->pushToSprite(display, 15, 40, 0x0000);
   }
   if (blowData->blowCount<2) {
-    pitstopWheelSprite.pushToSprite(display, 85, 40, 0x0000);
+    pitstopWheelSprite->pushToSprite(display, 85, 40, 0x0000);
   }
   if (blowData->blowCount<3) {
-    pitstopWheelSprite.pushToSprite(display, 15, 140, 0x0000);
+    pitstopWheelSprite->pushToSprite(display, 15, 140, 0x0000);
   }
   if (blowData->blowCount<4) {
-    pitstopWheelSprite.pushToSprite(display, 85, 140, 0x0000);
+    pitstopWheelSprite->pushToSprite(display, 85, 140, 0x0000);
   }
   if (blowData->blowCount<5) {
     pitstopCarSprite[0].pushToSprite(display, 0, 70, 0x0000);
@@ -370,7 +389,7 @@ void drawLongBlowGame_racing(DISPLAY_T* display, BlowData* blowData, String* err
     display->setCursor(247, 12);
     display->setTextSize(3);
     printShaded(display, (nitro<10 ? " " : "") + String(nitro) + "x");
-    nitroSSprite.pushToSprite(display, 300, 5, 0x0000);
+    nitroSSprite->pushToSprite(display, 300, 5, 0x0000);
   }
 
   if (blowData->cycleNumber==blowData->totalCycleNumber-1 && blowData->blowCount==blowData->totalLongBlowRepetitions+blowData->totalEqualBlowRepetitions-1 && !savedBlows) {
@@ -389,12 +408,12 @@ void drawEqualBlowGame_racing(DISPLAY_T* display, BlowData* blowData, String* er
 void drawTrampolineGame_racing(DISPLAY_T* display, JumpData* jumpData, String* errorMessage) {
   static bool saved=false;
   uint8_t earnedNitro = (jumpData->jumpCount / 100);
-  int32_t bottleSpacingX = (nitroLSprite.width()+5);
+  int32_t bottleSpacingX = (nitroLSprite->width()+5);
   for (uint8_t currentBottle=0; currentBottle<earnedNitro; currentBottle++) {
-    nitroLSprite.pushToSprite(display, 50 + bottleSpacingX*currentBottle, 70, 0x0000);
+    nitroLSprite->pushToSprite(display, 50 + bottleSpacingX*currentBottle, 70, 0x0000);
   }
-  nitroLSprite.pushToSprite(display, 50 + bottleSpacingX*(earnedNitro), 70, 0x0000);
-  display->fillRect(50+bottleSpacingX*(earnedNitro), 70, nitroLSprite.width(), nitroLSprite.height()*(100-(jumpData->jumpCount%100))/100, 0x0000);
+  nitroLSprite->pushToSprite(display, 50 + bottleSpacingX*(earnedNitro), 70, 0x0000);
+  display->fillRect(50+bottleSpacingX*(earnedNitro), 70, nitroLSprite->width(), nitroLSprite->height()*(100-(jumpData->jumpCount%100))/100, 0x0000);
   if (!saved && jumpData->msLeft<0) {
     saved = true;
     nitro += earnedNitro;

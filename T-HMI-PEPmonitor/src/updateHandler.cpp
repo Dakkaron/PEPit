@@ -158,6 +158,27 @@ static void unpackTARGZAppUpdate(String* errorMessage, bool writeProfilesAndSyst
   }
 }
 
+// A full-screen message costs a 150 KB sprite fill plus a full SPI push, so it may only be
+// drawn when the shown percentage really changed: the download chunks fire the callback every
+// 10 KB and the flash writer every 4 KB, which is hundreds of identical redraws per update.
+static void showUpdateProgress(String title, int progress, int total) {
+  // lastTitle keys the skip per phase, so a new phase redraws even when it
+  // starts at the percent the previous phase ended at.
+  static String lastTitle = "";
+  static int lastPercent = -1;
+  // Button polling and the system stats draw live in displayFullscreenMessage; a skipped
+  // redraw must not also skip them or the update loop stops responding to the buttons.
+  doSystemTasks();
+  int percent = total > 0 ? (int)(((int64_t)progress * 100) / total) : 0;
+  if (title == lastTitle && percent == lastPercent) {
+    return;
+  }
+  lastTitle = title;
+  lastPercent = percent;
+  displayFullscreenMessage(title + "\n\n    " + String(percent) + "%");
+  Serial.printf("Progress: %d%%\r", percent);
+}
+
 void downloadAndRunSystemUpdate(String* errorMessage, bool writeProfilesAndSystemconfig) {
   fetchReleaseUrl();
   if (systemUpdateReleaseUrl.equals("")) {
@@ -169,8 +190,7 @@ void downloadAndRunSystemUpdate(String* errorMessage, bool writeProfilesAndSyste
   displayFullscreenMessage("Firmware-Download\nwird initialisiert...");
   Serial.println("Downloading firmware update from " + systemUpdateReleaseUrl + FIRMWARE_FILE_NAME);
   downloadFile(systemUpdateReleaseUrl + FIRMWARE_FILE_NAME, String("/") + FIRMWARE_FILE_NAME, errorMessage, [](int progress, int total) {
-    displayFullscreenMessage("Update herunterladen\n\n    "+String(progress / (total / 100))+"%");
-    Serial.printf("Progress: %d%%\r", (progress / (total / 100)));
+    showUpdateProgress("Update herunterladen", progress, total);
   });
   if (errorMessage->length() > 0) {
     return;
@@ -179,8 +199,7 @@ void downloadAndRunSystemUpdate(String* errorMessage, bool writeProfilesAndSyste
   displayFullscreenMessage("App-Download\nwird initialisiert...");
   Serial.println("Downloading sdcard update from " + systemUpdateReleaseUrl + SDCARD_CONTENT_FILE_NAME);
   downloadFile(systemUpdateReleaseUrl + SDCARD_CONTENT_FILE_NAME, String("/") + SDCARD_CONTENT_FILE_NAME, errorMessage, [](int progress, int total) {
-    displayFullscreenMessage("App-Update herunterladen\n\n    "+String(progress / (total / 100))+"%");
-    Serial.printf("Progress: %d%%\r", (progress / (total / 100)));
+    showUpdateProgress("App-Update herunterladen", progress, total);
   });
   if (errorMessage->length() > 0) {
     return;
@@ -204,8 +223,7 @@ void checkForAndRunUpdateFromSD(String* errorMessage, bool writeProfilesAndSyste
 
 
   Update.onProgress([](int progress, int total) {
-    displayFullscreenMessage("Update installieren\n\n    "+String(progress / (total / 100))+"%");
-    Serial.printf("Progress: %d%%\r", (progress / (total / 100)));
+    showUpdateProgress("Update installieren", progress, total);
   });
   displayFullscreenMessage("Update wird\ninstalliert...");
   Serial.println("Starting update");
@@ -214,8 +232,7 @@ void checkForAndRunUpdateFromSD(String* errorMessage, bool writeProfilesAndSyste
   Update.writeStream(fileStream);
 
   Update.onProgress([](int progress, int total) {
-    displayFullscreenMessage("App-Update installieren\n\n    "+String(progress / (total / 100))+"%");
-    Serial.printf("Progress: %d%%\r", (progress / (total / 100)));
+    showUpdateProgress("App-Update installieren", progress, total);
   });
 
   displayFullscreenMessage("App-Update wird\ninstalliert...");
@@ -225,6 +242,8 @@ void checkForAndRunUpdateFromSD(String* errorMessage, bool writeProfilesAndSyste
   } else {
     unpackTARAppUpdate(errorMessage, writeProfilesAndSystemconfig);
   }
+  // The unpack overwrites profiles.ini and the game directories in place.
+  invalidateFileCaches();
   if (errorMessage->length() > 0) {
     return;
   }

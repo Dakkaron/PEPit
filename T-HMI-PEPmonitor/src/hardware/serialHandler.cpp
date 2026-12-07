@@ -2,6 +2,10 @@
 #include "serialHandler.h"
 #include "prefsHandler.h"
 #include "powerHandler.h"
+#include "sdHandler.h"
+#include "autoSelection.h"
+#include "gfxHandler.hpp"
+#include "engine3d.hpp"
 
 static uint8_t* blockBuffer = nullptr;
 
@@ -198,6 +202,7 @@ void handleUploadFileBlocksMode(Transport& t) {
 
   SD_MMC.rename(path + ".tmp", path);
   t.println("Renamed tmp file to final file");
+  invalidateFileCaches();
 }
 
 void handleUploadFileModeMedium(Transport& t) {
@@ -253,6 +258,7 @@ void handleUploadFileModeMedium(Transport& t) {
   file.close();
   t.println();
   t.println("Done writing file");
+  invalidateFileCaches();
 }
 
 void handleUploadFileModeSlow(Transport& t) {
@@ -292,6 +298,7 @@ void handleUploadFileModeSlow(Transport& t) {
   file.close();
   t.println();
   t.println("Done writing file");
+  invalidateFileCaches();
 }
 
 void handlePrintVersion(Transport& t) {
@@ -325,6 +332,7 @@ void handleRmdir(Transport& t) {
   if (!SD_MMC.rmdir(path)) {
     t.println("Error: could not delete directory!");
   }
+  invalidateFileCaches();
 }
 
 void handleRm(Transport& t) {
@@ -333,6 +341,14 @@ void handleRm(Transport& t) {
   if (!SD_MMC.remove(path)) {
     t.println("Error: could not delete file!");
   }
+  invalidateFileCaches();
+}
+
+// startgame <profile> <game> arms the menu stages for programmatic selection. The
+// profile may be quoted when it contains a space; the rest of the line is the game.
+// "-" or a missing half leaves that stage interactive (see armFromSelectionLine).
+void handleStartGame(Transport& t) {
+  armFromSelectionLine(t.readLine().c_str());
 }
 
 void handleCommands(Transport& t, CommandReader& commandReader) {
@@ -374,8 +390,18 @@ void handleCommands(Transport& t, CommandReader& commandReader) {
     } else if (strcasecmp(commandReader.buffer, "restoreprefs ") == 0) {
       t.println("Called restoring prefs");
       restorePrefsBackup();
+    } else if (strcasecmp(commandReader.buffer, "startgame ") == 0) {
+      handleStartGame(t);
     } else if (strcasecmp(commandReader.buffer, "reset ") == 0) {
       deepSleepReset();
+    } else if (strcasecmp(commandReader.buffer, "panelinit ") == 0) {
+      // Field diagnostic for a blank/white frozen panel: re-runs the panel
+      // software reset + init sequence without rebooting the firmware. If the
+      // picture comes back, the panel had lost its init state; if it stays
+      // blank, the fault is electrical.
+      t.println("Re-initialising TFT panel");
+      quiesceWorld3DBlit3D();
+      tft.init();
     }
 
     if (charRead == 32 || charRead == 0 || charRead == 10) { // Check for space, \n or \0

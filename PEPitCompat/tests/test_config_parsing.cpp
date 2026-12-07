@@ -241,6 +241,28 @@ TEST_CASE("getNumberOfProfiles: counts until the first missing profile section",
     REQUIRE(err.isEmpty());
 }
 
+TEST_CASE("getNumberOfProfiles: a gap in the numbering stops the count", "[config]") {
+    auto root = makeSdRoot("profile-count-gap");
+    writeSdFile(root, "profiles.ini",
+                "[profile_0]\nname=A\n"
+                "[profile_2]\nname=C\n");
+
+    String err;
+    REQUIRE(getNumberOfProfiles(&err) == 1);
+    REQUIRE(err.isEmpty());
+}
+
+TEST_CASE("getNumberOfProfiles: CRLF headers are counted like getIniSection reads them", "[config]") {
+    auto root = makeSdRoot("profile-count-crlf");
+    writeSdFile(root, "profiles.ini",
+                "[profile_0]\r\nname=A\r\n"
+                "[profile_1]\r\nname=B\r\n");
+
+    String err;
+    REQUIRE(getNumberOfProfiles(&err) == 2);
+    REQUIRE(err.isEmpty());
+}
+
 TEST_CASE("getNumberOfProfiles: empty file yields 0 and an error message", "[config]") {
     auto root = makeSdRoot("profile-count-empty");
     writeSdFile(root, "profiles.ini", "");

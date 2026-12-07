@@ -198,7 +198,7 @@ void power_off() {
     spr.fillSprite(TFT_GREEN);
     spr.frameBuffer(2);
     spr.fillSprite(TFT_BLACK);
-    spr.pushSpriteFast(0,0);
+    spr.pushSpriteI80(0,0);
     int32_t numberOfChecksForButtonStable = 0;
 
     while (readBatteryVoltage()>4200) { // Charging display
@@ -206,7 +206,7 @@ void power_off() {
         doSystemTasks();
         lastMs = ms;
         ms = millis();
-        spr.pushSpriteFast(0,0);
+        spr.pushSpriteI80(0,0);
         handleSerial();
         vTaskDelay(1); // watchdog
         if (!buttonListenerRegistered) {
