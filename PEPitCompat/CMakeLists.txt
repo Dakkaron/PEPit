@@ -147,6 +147,7 @@ target_compile_definitions(pepit_core PUBLIC
     VERBOSE                              # Enable log_v (used by EspLuaEngine)
     PROCESSOR_INCLUDE="Processors/TFT_eSDL.h"  # Tell TFT_eSPI to use our SDL2 processor
     DISABLE_ALL_LIBRARY_WARNINGS         # Suppress hardware-specific warnings
+    ENGINE3D_OVERDRAW_STATS=1           # Host measurement build: raster write-count histogram (strip-streaming Phase 0 gate)
 )
 
 target_link_libraries(pepit_core PUBLIC

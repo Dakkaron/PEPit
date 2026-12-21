@@ -348,6 +348,18 @@ static void setupDefaultCamera3D() {
 #ifndef ENGINE3D_SIMD_GRID
 #define ENGINE3D_SIMD_GRID 1
 #endif
+#ifndef ENGINE3D_OVERDRAW_STATS
+#define ENGINE3D_OVERDRAW_STATS 0
+#endif
+#if ENGINE3D_OVERDRAW_STATS
+// Measurement build (host-compat): counts every scene-raster pixel write so the
+// 3D-on-3D overdraw can be measured without hardware. Counts only — the
+// framebuffer is never touched by this path.
+static uint8_t* overdrawBuf3D = nullptr;
+#define OVERDRAW_COUNT(row, x) (overdrawBuf3D[(size_t)((row) - fb3D) + (size_t)(x)]++)
+#else
+#define OVERDRAW_COUNT(row, x) ((void)0)
+#endif
 
 #if ENGINE3D_TEXCACHE
 /* Small-texture IRAM cache: raster reads from an internal-RAM copy of
@@ -412,6 +424,9 @@ static bool ensureWorld3D() {
   }
 #if ENGINE3D_TEXCACHE
   texCacheInit3D();
+#endif
+#if ENGINE3D_OVERDRAW_STATS
+  if (!overdrawBuf3D) overdrawBuf3D = (uint8_t*)heap_caps_malloc(320 * 240, MALLOC_CAP_SPIRAM);
 #endif
   for (int16_t i = 0; i < TEXTURE3D_LIMIT; i++) {
     new (&textureSprites3D[i]) TFT_eSprite(&tft);
@@ -2023,6 +2038,25 @@ void setWorld3DDebug3D(bool enabled) {
 
 void getWorld3DPerf3D(World3DPerf3D* out) {
   if (out) *out = perf3D;
+}
+
+void getWorld3DOverdrawStats3D(World3DOverdrawStats3D* out) {
+  if (!out) return;
+  memset(out, 0, sizeof(*out));
+#if ENGINE3D_OVERDRAW_STATS
+  if (!overdrawBuf3D) return;
+  int32_t n = fbW3D * fbH3D;
+  for (int32_t i = 0; i < n; i++) {
+    uint8_t c = overdrawBuf3D[i];
+    if (!c) continue;
+    out->uniquePixels++;
+    out->shadedWrites += c;
+    if (c == 2) out->hist2++;
+    else if (c == 3) out->hist3++;
+    else if (c >= 4) out->hist4plus++;
+  }
+  out->overwrittenWrites = out->shadedWrites - out->uniquePixels;
+#endif
 }
 
 void resetWorld3DPerf3D() {
@@ -4404,7 +4438,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
 
     switch (mode) {
       case 0: {
-        for (int32_t x = px0; x <= px1; x++) row[x] = flat565;
+        for (int32_t x = px0; x <= px1; x++) { row[x] = flat565; OVERDRAW_COUNT(row, x); }
         break;
       }
       case 1: {
@@ -4425,7 +4459,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
           if (r8 < 0) r8 = 0; else if (r8 > 255) r8 = 255;
           if (g8 < 0) g8 = 0; else if (g8 > 255) g8 = 255;
           if (b8 < 0) b8 = 0; else if (b8 > 255) b8 = 255;
-          row[x] = __builtin_bswap16((uint16_t)(((r8 >> 3) << 11) | ((g8 >> 2) << 5) | (b8 >> 3)));
+          row[x] = __builtin_bswap16((uint16_t)(((r8 >> 3) << 11) | ((g8 >> 2) << 5) | (b8 >> 3))); OVERDRAW_COUNT(row, x);
           curR += dR;
           curG += dG;
           curB += dB;
@@ -4459,7 +4493,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
           uint32_t r5 = (((smp >> 11) & 31) * (uint32_t)lightR5) >> 5;
           uint32_t g6 = (((smp >> 5) & 63) * (uint32_t)lightG6) >> 6;
           uint32_t b5 = ((smp & 31) * (uint32_t)lightB5) >> 5;
-          row[x] = __builtin_bswap16((uint16_t)((r5 << 11) | (g6 << 5) | b5));
+          row[x] = __builtin_bswap16((uint16_t)((r5 << 11) | (g6 << 5) | b5)); OVERDRAW_COUNT(row, x);
           curUw += dUw; curVw += dVw; curW += dW;
         }
         if (keyed && runStart >= 0) markSpanMask3D(sy, runStart, px1);
@@ -4537,7 +4571,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
           uint32_t r5 = (((smp >> 11) & 31) * (uint32_t)lr + 128) >> 8;
           uint32_t g6 = (((smp >> 5) & 63) * (uint32_t)lg + 128) >> 8;
           uint32_t b5 = ((smp & 31) * (uint32_t)lb + 128) >> 8;
-          row[x] = __builtin_bswap16((uint16_t)((r5 << 11) | (g6 << 5) | b5));
+          row[x] = __builtin_bswap16((uint16_t)((r5 << 11) | (g6 << 5) | b5)); OVERDRAW_COUNT(row, x);
           curUw += dUw; curVw += dVw; curW += dW;
           for (int ch = 0; ch < 3; ch++) for (int kk = 0; kk < 3; kk++) {
             errHY[ch][kk] += dHYi[ch][kk];
@@ -4653,7 +4687,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
           uint32_t r5 = (((smp >> 11) & 31) * (uint32_t)lr + 128) >> 8;
           uint32_t g6 = (((smp >> 5) & 63) * (uint32_t)lg + 128) >> 8;
           uint32_t b5 = ((smp & 31) * (uint32_t)lb + 128) >> 8;
-          row[x] = __builtin_bswap16((uint16_t)((r5 << 11) | (g6 << 5) | b5));
+          row[x] = __builtin_bswap16((uint16_t)((r5 << 11) | (g6 << 5) | b5)); OVERDRAW_COUNT(row, x);
           curUw += dUw; curVw += dVw; curW += dW;
           curXw += dXw; curYw += dYw;
         }
@@ -4808,7 +4842,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
                 const uint32_t r5 = (uint32_t)smMod3D[0][k];
                 const uint32_t g6 = (uint32_t)smMod3D[1][k];
                 const uint32_t b5 = (uint32_t)smMod3D[2][k];
-                row[xs + k] = __builtin_bswap16((uint16_t)((r5 << 11) | (g6 << 5) | b5));
+                row[xs + k] = __builtin_bswap16((uint16_t)((r5 << 11) | (g6 << 5) | b5)); OVERDRAW_COUNT(row, xs + k);
               }
               k0 = k1;
             }
@@ -4872,7 +4906,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
           uint32_t r5 = (((smp >> 11) & 31) * (uint32_t)lr + 128) >> 8;
           uint32_t g6 = (((smp >> 5) & 63) * (uint32_t)lg + 128) >> 8;
           uint32_t b5 = ((smp & 31) * (uint32_t)lb + 128) >> 8;
-          row[x] = __builtin_bswap16((uint16_t)((r5 << 11) | (g6 << 5) | b5));
+          row[x] = __builtin_bswap16((uint16_t)((r5 << 11) | (g6 << 5) | b5)); OVERDRAW_COUNT(row, x);
           curUw += dUw; curVw += dVw; curW += dW;
           if (++xc >= gstep) { xc = 0; if (c0g < cMax - 1) c0g++; }
         }
@@ -4924,7 +4958,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
           uint32_t r5 = (((smp >> 11) & 31) * (uint32_t)(r8 >> 3)) >> 5;
           uint32_t g6 = (((smp >> 5) & 63) * (uint32_t)(g8 >> 2)) >> 6;
           uint32_t b5 = ((smp & 31) * (uint32_t)(b8 >> 3)) >> 5;
-          row[x] = __builtin_bswap16((uint16_t)((r5 << 11) | (g6 << 5) | b5));
+          row[x] = __builtin_bswap16((uint16_t)((r5 << 11) | (g6 << 5) | b5)); OVERDRAW_COUNT(row, x);
           curR += dR;
           curG += dG;
           curB += dB;
@@ -4959,6 +4993,9 @@ void drawWorld3D(DISPLAY_T* display) {
   resolveViewport3D(fbW3D, fbH3D); // raster clip must match the update's projection
   w3dDrawMask3D = currentDrawMask3D(display);
   barrierWorld3DFill3D(); // rasterizer is the first writer of this frame's buffer
+#if ENGINE3D_OVERDRAW_STATS
+  if (overdrawBuf3D) memset(overdrawBuf3D, 0, (size_t)fbW3D * fbH3D);
+#endif
   w3d3DFrameActive3D = true;
   for (int32_t bucket = BUCKET3D_COUNT - 1; bucket >= 0; bucket--) {
     int16_t idx = bucketHeads3D[bucket];

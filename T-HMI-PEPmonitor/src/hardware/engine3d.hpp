@@ -196,6 +196,19 @@ typedef struct {
 void setWorld3DDebug3D(bool enabled);
 void getWorld3DPerf3D(World3DPerf3D* out);
 void resetWorld3DPerf3D();
+// Measurement build (ENGINE3D_OVERDRAW_STATS): per-pixel count of scene-raster
+// writes in the last frame — sizes the 3D-on-3D overdraw that per-strip early-Z
+// would cut (TASK_INFO/stripstreaming Phase 0 gate). Zeroes when built with
+// stats off.
+struct World3DOverdrawStats3D {
+  uint32_t shadedWrites;      // scene-raster pixel writes in the frame
+  uint32_t uniquePixels;      // pixels written at least once
+  uint32_t overwrittenWrites; // shadedWrites - uniquePixels
+  uint32_t hist2;             // pixels written exactly 2x
+  uint32_t hist3;             // pixels written exactly 3x
+  uint32_t hist4plus;         // pixels written 4x or more
+};
+void getWorld3DOverdrawStats3D(World3DOverdrawStats3D* out);
 // Call once per rendered frame with the time the display push took, in microseconds.
 void reportWorld3DFrame3D(int32_t pushUs);
 
