@@ -33,11 +33,9 @@ using pepit_test::makeSdRoot;
 
 namespace {
 
-std::vector<uint16_t> renderGfx2d(const GfxScene& scene) {
-  std::vector<uint16_t> fb((size_t)320 * 240, 0);
-  gfx2d::Target t = gfx2d::makeTarget(fb.data(), 320, 240);
-  for (int i = 0; i < scene.opCount; i++) {
-    const GfxOp& op = scene.ops[i];
+void renderOps(gfx2d::Target& t, const GfxScene& scene, const GfxOp* ops, int count) {
+  for (int i = 0; i < count; i++) {
+    const GfxOp& op = ops[i];
     switch (op.kind) {
       case OP_FILLScreen: gfx2d::fillScreen(t, op.color); break;
       case OP_FILLRECT: gfx2d::fillRect(t, op.p[0], op.p[1], op.p[2], op.p[3], op.color); break;
@@ -81,6 +79,18 @@ std::vector<uint16_t> renderGfx2d(const GfxScene& scene) {
       }
     }
   }
+}
+
+std::vector<uint16_t> renderGfx2d(const GfxScene& scene) {
+  std::vector<uint16_t> fb((size_t)320 * 240, 0);
+  gfx2d::Target t = gfx2d::makeTarget(fb.data(), 320, 240);
+  if (scene.preCount > 0) {
+    // Offscreen immediate path: primitives straight into the sprite buffer.
+    gfx2d::Sprite& s = gfx2d::gfxSpriteAt(scene.preSlot);
+    gfx2d::Target st = gfx2d::makeTarget(s.pixels, s.w, s.h);
+    renderOps(st, scene, scene.preOps, scene.preCount);
+  }
+  renderOps(t, scene, scene.ops, scene.opCount);
   return fb;
 }
 
@@ -235,6 +245,13 @@ TEST_CASE("gfx2d recorder replay reproduces goldens byte-for-byte", "[gfx2d][rec
     const GfxScene& scene = kScenes[s];
     std::vector<uint16_t> golden = loadGolden(scene.name);
     loadSceneSprites(sdRoot, scene);
+    if (scene.preCount > 0) {
+      // Offscreen draws are immediate (never recorded); apply before replay
+      // exactly as the record pass would.
+      gfx2d::Sprite& s = gfx2d::gfxSpriteAt(scene.preSlot);
+      gfx2d::Target st = gfx2d::makeTarget(s.pixels, s.w, s.h);
+      renderOps(st, scene, scene.preOps, scene.preCount);
+    }
 
     gfx2d::Gfx2DRecorder rec;
     REQUIRE(gfx2d::gfxRecorderInit(rec, 8192, 4096));
@@ -264,6 +281,11 @@ TEST_CASE("gfx2d recorder band-clipped replay matches goldens", "[gfx2d][recorde
     const GfxScene& scene = kScenes[s];
     std::vector<uint16_t> golden = loadGolden(scene.name);
     loadSceneSprites(sdRoot, scene);
+    if (scene.preCount > 0) {
+      gfx2d::Sprite& s = gfx2d::gfxSpriteAt(scene.preSlot);
+      gfx2d::Target st = gfx2d::makeTarget(s.pixels, s.w, s.h);
+      renderOps(st, scene, scene.preOps, scene.preCount);
+    }
 
     gfx2d::Gfx2DRecorder rec;
     REQUIRE(gfx2d::gfxRecorderInit(rec, 8192, 4096));

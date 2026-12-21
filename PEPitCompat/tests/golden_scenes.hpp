@@ -57,6 +57,11 @@ struct GfxScene {
   // frameW, frameH}; alpha/flags from the op.
   const char* spriteFiles[4];
   int spriteCount;
+  // Offscreen immediate path (spec 4.3): primitives drawn directly into
+  // sprite slot preSlot BEFORE the main ops (immediate, not recorded).
+  const GfxOp* preOps;
+  int preCount;
+  int preSlot;
 };
 
 namespace golden_scenes {
@@ -402,6 +407,26 @@ inline constexpr GfxOp kBlitTransformed[] = {
   ops::blitXform(1, 350, 20, 0.52359877559829887f),            // mostly off-screen right
 };
 
+// ---- offscreen immediate path: primitives drawn into sprite slot 1,
+// then blitted to the screen (spec 4.3: immediate, full-buffer, no band clip).
+inline constexpr GfxOp kOffscreenPre[] = {
+  ops::fillRect(8, 8, 48, 24, 0x0000),
+  ops::drawRect(4, 4, 56, 40, 0xF800),
+  ops::hline(2, 50, 60, 0x001F),
+  ops::vline(60, 2, 60, 0x07E0),
+  ops::line(0, 0, 63, 63, 0xFFE0),
+  ops::circle(32, 32, 12, 0x0000),
+  ops::fcircle(52, 12, 6, 0xF81F),
+  ops::triangle(4, 60, 20, 44, 36, 60, 0x001F),
+};
+
+inline constexpr GfxOp kOffscreenBlit[] = {
+  ops::kBase,
+  ops::blit(1, 20, 20, -1, 1.0f),        // opaque drawn sprite
+  ops::blit(1, 150, 80, -1, 0.5f),       // half-blended drawn sprite
+  ops::blit(0, 240, 20, 0x0000, 1.0f),   // keyed flame untouched
+};
+
 inline constexpr GfxScene kScenes[] = {
   {"fillrect_basic", kFillRectBasic, sizeof(kFillRectBasic)/sizeof(GfxOp), "", 0xFFFF, 1, 0, {"", "", "", ""}, 0},
   {"fillrect_clip", kFillRectClip, sizeof(kFillRectClip)/sizeof(GfxOp), "", 0xFFFF, 1, 0, {"", "", "", ""}, 0},
@@ -438,6 +463,9 @@ inline constexpr GfxScene kScenes[] = {
    {"flame_sprite.bmp", "wood.bmp", "", ""}, 2},
   {"blit_transformed", kBlitTransformed, sizeof(kBlitTransformed)/sizeof(GfxOp), "", 0xFFFF, 1, 0,
    {"flame_sprite.bmp", "wood.bmp", "", ""}, 2},
+  {"offscreen_draw", kOffscreenBlit, sizeof(kOffscreenBlit)/sizeof(GfxOp), "", 0xFFFF, 1, 0,
+   {"flame_sprite.bmp", "wood.bmp", "", ""}, 2,
+   kOffscreenPre, sizeof(kOffscreenPre)/sizeof(GfxOp), 1},
 };
 
 constexpr int kSceneCount = sizeof(kScenes) / sizeof(GfxScene);

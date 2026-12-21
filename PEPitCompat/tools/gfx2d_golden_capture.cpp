@@ -58,59 +58,58 @@ static void freeSceneSprites(const GfxScene& scene) {
   }
 }
 
-static void runScene(const GfxScene& scene, uint16_t* fb) {
-  (void)fb;
-  for (int i = 0; i < scene.opCount; i++) {
-    const GfxOp& op = scene.ops[i];
+static void runOps(TFT_eSprite& spr, const GfxScene& scene, const GfxOp* ops, int count) {
+  for (int i = 0; i < count; i++) {
+    const GfxOp& op = ops[i];
     switch (op.kind) {
       case OP_FILLScreen:
         // fillSprite, not fillScreen: the fork's fillScreen uses the raw
         // _width member (host TFT_WIDTH=240 portrait default), which does not
         // fill a 320x240 sprite on the host. fillSprite fills the viewport
         // (= whole sprite) and is what the firmware tests use.
-        capSpr.fillSprite(op.color);
+        spr.fillSprite(op.color);
         break;
       case OP_FILLRECT:
-        capSpr.fillRect(op.p[0], op.p[1], op.p[2], op.p[3], op.color);
+        spr.fillRect(op.p[0], op.p[1], op.p[2], op.p[3], op.color);
         break;
       case OP_DRAWRECT:
-        capSpr.drawRect(op.p[0], op.p[1], op.p[2], op.p[3], op.color);
+        spr.drawRect(op.p[0], op.p[1], op.p[2], op.p[3], op.color);
         break;
       case OP_HLINE:
-        capSpr.drawFastHLine(op.p[0], op.p[1], op.p[2], op.color);
+        spr.drawFastHLine(op.p[0], op.p[1], op.p[2], op.color);
         break;
       case OP_VLINE:
-        capSpr.drawFastVLine(op.p[0], op.p[1], op.p[2], op.color);
+        spr.drawFastVLine(op.p[0], op.p[1], op.p[2], op.color);
         break;
       case OP_LINE:
-        capSpr.drawLine(op.p[0], op.p[1], op.p[2], op.p[3], op.color);
+        spr.drawLine(op.p[0], op.p[1], op.p[2], op.p[3], op.color);
         break;
       case OP_CIRCLE:
-        capSpr.drawCircle(op.p[0], op.p[1], op.p[2], op.color);
+        spr.drawCircle(op.p[0], op.p[1], op.p[2], op.color);
         break;
       case OP_FCIRCLE:
-        capSpr.fillCircle(op.p[0], op.p[1], op.p[2], op.color);
+        spr.fillCircle(op.p[0], op.p[1], op.p[2], op.color);
         break;
       case OP_TRIANGLE:
-        fillTriangle(&capSpr, op.p[0], op.p[1], op.p[2], op.p[3], op.p[4], op.p[5], op.color);
+        fillTriangle(&spr, op.p[0], op.p[1], op.p[2], op.p[3], op.p[4], op.p[5], op.color);
         break;
       case OP_TEXT: {
         uint8_t size = op.p[2] > 0 ? (uint8_t)op.p[2] : scene.textSize;
         uint8_t datum = op.p[3] >= 0 ? (uint8_t)op.p[3] : scene.textDatum;
-        capSpr.setTextColor(op.color);
-        capSpr.setTextSize(size);
-        capSpr.setTextDatum(datum);
-        capSpr.drawString(scene.strings + op.strIdx, op.p[0], op.p[1]);
+        spr.setTextColor(op.color);
+        spr.setTextSize(size);
+        spr.setTextDatum(datum);
+        spr.drawString(scene.strings + op.strIdx, op.p[0], op.p[1]);
         break;
       }
       case OP_BLIT:
-        drawSprite(&capSpr, &capSprs[op.p[0]], op.p[1], op.p[2], op.p[3], op.alpha,
+        drawSprite(&spr, &capSprs[op.p[0]], op.p[1], op.p[2], op.p[3], op.alpha,
                    op.p[4], op.p[5], op.p[6], op.p[7], op.flags);
         break;
       case OP_BLIT_SCALED: {
         Vector2D pos = {op.f[0], op.f[1]};
         Vector2D scale = {op.f[2], op.f[3]};
-        drawSpriteScaled(&capSpr, &capSprs[op.p[0]], &pos, &scale, op.flags,
+        drawSpriteScaled(&spr, &capSprs[op.p[0]], &pos, &scale, op.flags,
                          (uint16_t)op.p[3], op.p[4], op.p[5], op.p[6], op.alpha);
         break;
       }
@@ -119,12 +118,18 @@ static void runScene(const GfxScene& scene, uint16_t* fb) {
         float c = cosf(op.f[2]), s = sinf(op.f[2]);
         Matrix2D m = {c * op.f[3], -s, s, c * op.f[4]};
         Vector2D pos = {op.f[0], op.f[1]};
-        drawSpriteTransformed(&capSpr, &capSprs[op.p[0]], &pos, &m, op.flags,
+        drawSpriteTransformed(&spr, &capSprs[op.p[0]], &pos, &m, op.flags,
                               (uint16_t)op.p[3], op.p[4], op.p[5], op.p[6], op.alpha);
         break;
       }
     }
   }
+}
+
+static void runScene(const GfxScene& scene, uint16_t* fb) {
+  (void)fb;
+  if (scene.preCount > 0) runOps(capSprs[scene.preSlot], scene, scene.preOps, scene.preCount);
+  runOps(capSpr, scene, scene.ops, scene.opCount);
 }
 
 int main(int argc, char** argv) {
