@@ -64,6 +64,25 @@ void gfxSpriteFree(Sprite& s);
 bool gfxSpriteLoadBmp(Sprite& s, const char* path, uint8_t options, uint16_t maskColor);
 bool gfxSpriteLoadAnim(Sprite& s, const char* path, int16_t animFrames,
                        uint8_t options, uint16_t maskColor);
+// N consecutive records from one BMP whose height = N*frameH (gfxHandler
+// loadBmpAnim semantics; gfxSpriteLoadBmp is the N=1 case).
+bool gfxSpriteLoadAnimBmp(Sprite* records, int16_t count, const char* path,
+                          uint8_t options, uint16_t maskColor);
+
+// ---- blit (gfxHandler::drawSprite semantics) ----
+// Blit flags mirror gfxHandler.hpp ALIGN_*/TRANSP_MASK.
+#define GFX2D_ALIGN_H_CENTER 0x01
+#define GFX2D_ALIGN_H_RIGHT  0x02
+#define GFX2D_ALIGN_V_CENTER 0x04
+#define GFX2D_ALIGN_V_BOTTOM 0x08
+#define GFX2D_TRANSP_MASK    0x10
+
+// maskColor == -1 => opaque path. alpha <= 0 no-op; alpha < 1 blends.
+// frameW/frameH < 0 => clamp to source edge (fork drawSprite rule).
+void gfxBlitSprite(Target& t, const Sprite& s, int32_t dstX, int32_t dstY,
+                   int32_t maskColor, float alpha,
+                   int32_t srcX, int32_t srcY, int32_t frameW, int32_t frameH,
+                   uint32_t flags);
 
 // ---- text (FreeFont path; datum/size/color state per call) ----
 struct TextStyle {

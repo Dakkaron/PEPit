@@ -39,6 +39,7 @@ target_include_directories(pepit_tests PRIVATE
 
 target_compile_definitions(pepit_tests PRIVATE
     GFX2D_GOLDEN_DIR="${CMAKE_SOURCE_DIR}/tests/golden"
+    GFX2D_FIXTURE_DIR="${CMAKE_SOURCE_DIR}/../SDCardContent/games/dragon/gfx"
 )
 
 target_link_libraries(pepit_tests PRIVATE pepit_core)

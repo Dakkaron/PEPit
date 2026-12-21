@@ -190,6 +190,10 @@ target_include_directories(gfx2d_golden_capture PRIVATE
     ${CMAKE_SOURCE_DIR}/tests
 )
 
+target_compile_definitions(gfx2d_golden_capture PRIVATE
+    GFX2D_FIXTURE_DIR="${CMAKE_SOURCE_DIR}/../SDCardContent/games/dragon/gfx"
+)
+
 target_link_libraries(gfx2d_golden_capture PRIVATE pepit_core)
 
 # NOTE: the app's setup()/loop() call graph references every module, so all

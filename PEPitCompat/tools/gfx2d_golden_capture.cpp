@@ -14,15 +14,48 @@
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include <unistd.h>
 
 #include "Arduino.h"
 #include "TFT_eSPI.h"
-#include "gfxHandler.hpp"  // fillTriangle
+#include "SD_MMC.h"
+#include "gfxHandler.hpp"  // fillTriangle, loadBmp, drawSprite
+#include "sdHandler.h"     // invalidateFileCaches
 #include "golden_scenes.hpp"
 
 using namespace golden_scenes;
 
 static TFT_eSprite capSpr = TFT_eSprite(&tft);
+static TFT_eSprite capSprs[4] = {
+    TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft)};
+
+static void setupSd() {
+  std::filesystem::path dir = std::filesystem::temp_directory_path() /
+      ("gfx2d_golden_" + std::to_string((long)::getpid())) / "sdroot";
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+  SD_MMC.setRootDir(dir.generic_string() + "/");
+  SD_MMC.setFactorySeeding(false);
+  SD_MMC.begin(nullptr, false);
+  invalidateFileCaches();
+  copySceneFixtures(dir.generic_string());
+}
+
+static void loadSceneSprites(const GfxScene& scene) {
+  for (int i = 0; i < scene.spriteCount; i++) {
+    std::string path = "/" + std::string(scene.spriteFiles[i]);
+    if (!loadBmp(&capSprs[i], path.c_str())) {
+      fprintf(stderr, "failed to load fixture %s\n", path.c_str());
+      exit(1);
+    }
+  }
+}
+
+static void freeSceneSprites(const GfxScene& scene) {
+  for (int i = 0; i < scene.spriteCount; i++) {
+    capSprs[i].deleteSprite();
+  }
+}
 
 static void runScene(const GfxScene& scene, uint16_t* fb) {
   (void)fb;
@@ -66,6 +99,10 @@ static void runScene(const GfxScene& scene, uint16_t* fb) {
         capSpr.setTextDatum(scene.textDatum);
         capSpr.drawString(scene.strings + op.strIdx, op.p[0], op.p[1]);
         break;
+      case OP_BLIT:
+        drawSprite(&capSpr, &capSprs[op.p[0]], op.p[1], op.p[2], op.p[3], op.alpha,
+                   op.p[4], op.p[5], op.p[6], op.p[7], op.flags);
+        break;
     }
   }
 }
@@ -73,6 +110,8 @@ static void runScene(const GfxScene& scene, uint16_t* fb) {
 int main(int argc, char** argv) {
   std::string outDir = (argc > 1) ? argv[1] : "tests/golden";
   std::filesystem::create_directories(outDir);
+
+  setupSd();
 
   capSpr.setColorDepth(16);
   uint16_t* fb = (uint16_t*)capSpr.createSprite(320, 240);
@@ -82,7 +121,9 @@ int main(int argc, char** argv) {
   }
 
   for (int s = 0; s < kSceneCount; s++) {
+    loadSceneSprites(kScenes[s]);
     runScene(kScenes[s], fb);
+    freeSceneSprites(kScenes[s]);
     std::string path = outDir + "/" + kScenes[s].name + ".rgb565";
     FILE* f = fopen(path.c_str(), "wb");
     if (!f) {

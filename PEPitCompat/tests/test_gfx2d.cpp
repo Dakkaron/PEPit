@@ -12,12 +12,17 @@
 #include <cstdio>
 #include <filesystem>
 #include <ios>
+#include <string>
 #include <vector>
 
 #include "gfx2d.hpp"
+#include "SD_MMC.h"
+#include "sdHandler.h"
 #include "golden_scenes.hpp"
+#include "test_helpers.h"
 
 using namespace golden_scenes;
+using pepit_test::makeSdRoot;
 
 #ifndef GFX2D_GOLDEN_DIR
 #define GFX2D_GOLDEN_DIR "tests/golden"
@@ -42,12 +47,31 @@ std::vector<uint16_t> renderGfx2d(const GfxScene& scene) {
       case OP_TRIANGLE:
         gfx2d::fillTriangle(t, op.p[0], op.p[1], op.p[2], op.p[3], op.p[4], op.p[5], op.color);
         break;
+      case OP_BLIT:
+        gfx2d::gfxBlitSprite(t, gfx2d::gfxSpriteAt(op.p[0]), op.p[1], op.p[2], op.p[3],
+                             op.alpha, op.p[4], op.p[5], op.p[6], op.p[7], op.flags);
+        break;
       case OP_TEXT:
         // Text parity lands with the gfx2d text renderer (Phase 1, later step).
         break;
     }
   }
   return fb;
+}
+
+void loadSceneSprites(const std::string& sdRoot, const GfxScene& scene) {
+  for (int i = 0; i < scene.spriteCount; i++) {
+    std::string path = "/" + std::string(scene.spriteFiles[i]);
+    if (!gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(i), path.c_str(), 0, 0)) {
+      FAIL("failed to load fixture: " + path);
+    }
+  }
+}
+
+void freeSceneSprites(const GfxScene& scene) {
+  for (int i = 0; i < scene.spriteCount; i++) {
+    gfx2d::gfxSpriteFree(gfx2d::gfxSpriteAt(i));
+  }
 }
 
 std::vector<uint16_t> loadGolden(const std::string& name) {
@@ -68,10 +92,15 @@ std::vector<uint16_t> loadGolden(const std::string& name) {
 }  // namespace
 
 TEST_CASE("gfx2d primitives match fork goldens byte-for-byte", "[gfx2d][parity]") {
+  std::string sdRoot = makeSdRoot("gfx2d_parity");
+  copySceneFixtures(sdRoot);
+
   for (int s = 0; s < kSceneCount; s++) {
     const GfxScene& scene = kScenes[s];
     std::vector<uint16_t> golden = loadGolden(scene.name);
+    loadSceneSprites(sdRoot, scene);
     std::vector<uint16_t> got = renderGfx2d(scene);
+    freeSceneSprites(scene);
 
     size_t diffs = 0;
     int firstX = -1, firstY = -1;

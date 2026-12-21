@@ -2,6 +2,11 @@
 #define GOLDEN_SCENES_HPP
 
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <string>
+
+#include "gfx2d.hpp"  // GFX2D_ALIGN_* / GFX2D_TRANSP_MASK flag values
 
 // Scene ops are interpreted identically by two runners — this is the parity
 // gate (spec §7 Phase 1):
@@ -20,6 +25,7 @@ enum GfxOpKind : uint8_t {
   OP_FCIRCLE,
   OP_TRIANGLE,
   OP_TEXT,
+  OP_BLIT,
 };
 
 struct GfxOp {
@@ -27,6 +33,8 @@ struct GfxOp {
   int32_t p[8];
   uint32_t color;
   uint32_t strIdx;  // byte offset into GfxScene::strings
+  float alpha;
+  uint32_t flags;
 };
 
 struct GfxScene {
@@ -37,6 +45,12 @@ struct GfxScene {
   uint16_t textColor;
   uint8_t textSize;
   uint8_t textDatum;
+  // BMP fixtures loaded into sprite slots 0..spriteCount-1 before the ops
+  // run (SD-root-relative paths; copied from GFX2D_FIXTURE_DIR by the
+  // runner). OP_BLIT p[] = {slot, dstX, dstY, maskColor, srcX, srcY,
+  // frameW, frameH}; alpha/flags from the op.
+  const char* spriteFiles[4];
+  int spriteCount;
 };
 
 namespace golden_scenes {
@@ -44,35 +58,41 @@ namespace golden_scenes {
 namespace ops {
 
 // Every scene starts white; drawn shapes use saturated, distinct colors.
-constexpr GfxOp kBase = {OP_FILLScreen, {0,0,0,0,0,0,0,0}, 0xFFFF, 0};
+constexpr GfxOp kBase = {OP_FILLScreen, {0,0,0,0,0,0,0,0}, 0xFFFF, 0, 1.0f, 0};
 
 inline constexpr GfxOp fillRect(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t c) {
-  return {OP_FILLRECT, {x, y, w, h, 0, 0, 0, 0}, c, 0};
+  return {OP_FILLRECT, {x, y, w, h, 0, 0, 0, 0}, c, 0, 1.0f, 0};
 }
 inline constexpr GfxOp drawRect(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t c) {
-  return {OP_DRAWRECT, {x, y, w, h, 0, 0, 0, 0}, c, 0};
+  return {OP_DRAWRECT, {x, y, w, h, 0, 0, 0, 0}, c, 0, 1.0f, 0};
 }
 inline constexpr GfxOp hline(int32_t x, int32_t y, int32_t w, uint32_t c) {
-  return {OP_HLINE, {x, y, w, 0, 0, 0, 0, 0}, c, 0};
+  return {OP_HLINE, {x, y, w, 0, 0, 0, 0, 0}, c, 0, 1.0f, 0};
 }
 inline constexpr GfxOp vline(int32_t x, int32_t y, int32_t h, uint32_t c) {
-  return {OP_VLINE, {x, y, h, 0, 0, 0, 0, 0}, c, 0};
+  return {OP_VLINE, {x, y, h, 0, 0, 0, 0, 0}, c, 0, 1.0f, 0};
 }
 inline constexpr GfxOp line(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint32_t c) {
-  return {OP_LINE, {x0, y0, x1, y1, 0, 0, 0, 0}, c, 0};
+  return {OP_LINE, {x0, y0, x1, y1, 0, 0, 0, 0}, c, 0, 1.0f, 0};
 }
 inline constexpr GfxOp circle(int32_t x, int32_t y, int32_t r, uint32_t c) {
-  return {OP_CIRCLE, {x, y, r, 0, 0, 0, 0, 0}, c, 0};
+  return {OP_CIRCLE, {x, y, r, 0, 0, 0, 0, 0}, c, 0, 1.0f, 0};
 }
 inline constexpr GfxOp fcircle(int32_t x, int32_t y, int32_t r, uint32_t c) {
-  return {OP_FCIRCLE, {x, y, r, 0, 0, 0, 0, 0}, c, 0};
+  return {OP_FCIRCLE, {x, y, r, 0, 0, 0, 0, 0}, c, 0, 1.0f, 0};
 }
 inline constexpr GfxOp triangle(int32_t x0, int32_t y0, int32_t x1, int32_t y1,
                                 int32_t x2, int32_t y2, uint32_t c) {
-  return {OP_TRIANGLE, {x0, y0, x1, y1, x2, y2, 0, 0}, c, 0};
+  return {OP_TRIANGLE, {x0, y0, x1, y1, x2, y2, 0, 0}, c, 0, 1.0f, 0};
 }
 inline constexpr GfxOp text(uint32_t strIdx, int32_t x, int32_t y, uint32_t c) {
-  return {OP_TEXT, {x, y, 0, 0, 0, 0, 0, 0}, c, strIdx};
+  return {OP_TEXT, {x, y, 0, 0, 0, 0, 0, 0}, c, strIdx, 1.0f, 0};
+}
+inline constexpr GfxOp blit(int32_t slot, int32_t dstX, int32_t dstY, int32_t maskColor,
+                            float alpha, int32_t srcX = 0, int32_t srcY = 0,
+                            int32_t frameW = -1, int32_t frameH = -1, uint32_t flags = 0) {
+  return {OP_BLIT, {slot, dstX, dstY, maskColor, srcX, srcY, frameW, frameH},
+          0, 0, alpha, flags};
 }
 
 }  // namespace ops
@@ -218,21 +238,106 @@ inline constexpr GfxOp kMixedFrame[] = {
   ops::circle(280, 20, 15, 0x07E0),
 };
 
+// ---- blit scenes (fixtures: slot 0 = flame_sprite.bmp 32x48,
+// slot 1 = wood.bmp 64x64; wood key color 0x5A27 occurs often) ----
+
+inline constexpr GfxOp kBlitBasic[] = {
+  ops::kBase,
+  ops::blit(0, 10, 10, -1, 1.0f),                // opaque flame
+  ops::blit(1, 100, 50, -1, 1.0f),               // opaque wood
+  ops::blit(1, 280, 200, -1, 1.0f),              // clipped bottom-right corner
+  ops::blit(0, -10, 100, -1, 1.0f),              // clipped left edge
+  ops::blit(1, 50, -20, -1, 1.0f),               // clipped top edge
+  ops::blit(0, 400, 100, -1, 1.0f),              // fully off-screen right
+  ops::blit(0, -100, -100, -1, 1.0f),            // fully off-screen top-left
+  ops::blit(1, 160, 120, -1, 1.0f, 0, 0, -1, -1, GFX2D_ALIGN_H_CENTER | GFX2D_ALIGN_V_CENTER),
+  ops::blit(1, 310, 50, -1, 1.0f, 0, 0, -1, -1, GFX2D_ALIGN_H_RIGHT),
+};
+
+inline constexpr GfxOp kBlitKeyed[] = {
+  ops::kBase,
+  ops::fillRect(0, 0, 320, 240, 0x07E0),         // green backdrop shows through key holes
+  ops::blit(1, 20, 20, 0x5A27, 1.0f),            // keyed wood: 0x5A27 pixels skipped
+  ops::blit(1, 150, 20, 0x39E7, 1.0f),           // different key color
+  ops::blit(0, 250, 30, 0x0000, 1.0f),           // flame: black background keyed out
+};
+
+inline constexpr GfxOp kBlitAlpha[] = {
+  ops::kBase,
+  ops::fillRect(0, 100, 320, 140, 0xF800),       // red field for blending
+  ops::blit(1, 20, 20, -1, 1.0f),                // opaque wood (no blend)
+  ops::blit(1, 100, 120, -1, 0.5f),              // half-blended wood over red
+  ops::blit(1, 180, 120, -1, 0.25f),             // quarter wood
+  ops::blit(0, 250, 120, -1, 0.75f),             // flame mostly opaque
+  ops::blit(1, 20, 120, -1, 0.0f),               // alpha 0 -> no-op
+  ops::blit(1, 60, 120, -1, -0.5f),              // negative alpha -> no-op
+};
+
+inline constexpr GfxOp kBlitSubRect[] = {
+  ops::kBase,
+  // wood 64x64 treated as a 2x2 grid of 32x32 frames
+  ops::blit(1, 10, 10, -1, 1.0f, 0, 0, 32, 32),    // frame 0
+  ops::blit(1, 80, 10, -1, 1.0f, 32, 0, 32, 32),   // frame 1
+  ops::blit(1, 150, 10, -1, 1.0f, 0, 32, 32, 32),  // frame 2
+  ops::blit(1, 220, 10, -1, 1.0f, 32, 32, 32, 32), // frame 3
+  ops::blit(1, 10, 80, -1, 1.0f, 16, 16, 40, 40),  // arbitrary sub-rect
+  ops::blit(1, 100, 80, -1, 1.0f, 48, 48, 32, 32), // sub-rect clipped by source edge
+  ops::blit(1, 200, 80, -1, 1.0f, 60, 60, 10, 10), // tiny corner sub-rect
+};
+
+inline constexpr GfxOp kBlitOverlap[] = {
+  ops::kBase,
+  ops::fillRect(50, 50, 200, 140, 0x001F),       // blue panel under everything
+  ops::blit(1, 60, 60, -1, 1.0f),                // wood
+  ops::blit(0, 100, 90, 0x0000, 1.0f),           // flame keyed, overlapping wood
+  ops::blit(1, 150, 100, -1, 0.6f),              // blended wood over wood+flame
+  ops::circle(250, 100, 30, 0xFFE0),             // primitive over blits
+  ops::blit(0, 230, 150, -1, 0.5f),              // blended flame over circle
+};
+
 inline constexpr GfxScene kScenes[] = {
-  {"fillrect_basic", kFillRectBasic, sizeof(kFillRectBasic)/sizeof(GfxOp), "", 0xFFFF, 1, 0},
-  {"fillrect_clip", kFillRectClip, sizeof(kFillRectClip)/sizeof(GfxOp), "", 0xFFFF, 1, 0},
-  {"drawrect_basic", kDrawRectBasic, sizeof(kDrawRectBasic)/sizeof(GfxOp), "", 0xFFFF, 1, 0},
-  {"drawrect_clip", kDrawRectClip, sizeof(kDrawRectClip)/sizeof(GfxOp), "", 0xFFFF, 1, 0},
-  {"lines_basic", kLinesBasic, sizeof(kLinesBasic)/sizeof(GfxOp), "", 0xFFFF, 1, 0},
-  {"lines_clip", kLinesClip, sizeof(kLinesClip)/sizeof(GfxOp), "", 0xFFFF, 1, 0},
-  {"hline_vline", kHLineVLine, sizeof(kHLineVLine)/sizeof(GfxOp), "", 0xFFFF, 1, 0},
-  {"circles_outline", kCirclesOutline, sizeof(kCirclesOutline)/sizeof(GfxOp), "", 0xFFFF, 1, 0},
-  {"circles_fill", kCirclesFill, sizeof(kCirclesFill)/sizeof(GfxOp), "", 0xFFFF, 1, 0},
-  {"triangles", kTriangles, sizeof(kTriangles)/sizeof(GfxOp), "", 0xFFFF, 1, 0},
-  {"mixed_frame", kMixedFrame, sizeof(kMixedFrame)/sizeof(GfxOp), "", 0xFFFF, 1, 0},
+  {"fillrect_basic", kFillRectBasic, sizeof(kFillRectBasic)/sizeof(GfxOp), "", 0xFFFF, 1, 0, {"", "", "", ""}, 0},
+  {"fillrect_clip", kFillRectClip, sizeof(kFillRectClip)/sizeof(GfxOp), "", 0xFFFF, 1, 0, {"", "", "", ""}, 0},
+  {"drawrect_basic", kDrawRectBasic, sizeof(kDrawRectBasic)/sizeof(GfxOp), "", 0xFFFF, 1, 0, {"", "", "", ""}, 0},
+  {"drawrect_clip", kDrawRectClip, sizeof(kDrawRectClip)/sizeof(GfxOp), "", 0xFFFF, 1, 0, {"", "", "", ""}, 0},
+  {"lines_basic", kLinesBasic, sizeof(kLinesBasic)/sizeof(GfxOp), "", 0xFFFF, 1, 0, {"", "", "", ""}, 0},
+  {"lines_clip", kLinesClip, sizeof(kLinesClip)/sizeof(GfxOp), "", 0xFFFF, 1, 0, {"", "", "", ""}, 0},
+  {"hline_vline", kHLineVLine, sizeof(kHLineVLine)/sizeof(GfxOp), "", 0xFFFF, 1, 0, {"", "", "", ""}, 0},
+  {"circles_outline", kCirclesOutline, sizeof(kCirclesOutline)/sizeof(GfxOp), "", 0xFFFF, 1, 0, {"", "", "", ""}, 0},
+  {"circles_fill", kCirclesFill, sizeof(kCirclesFill)/sizeof(GfxOp), "", 0xFFFF, 1, 0, {"", "", "", ""}, 0},
+  {"triangles", kTriangles, sizeof(kTriangles)/sizeof(GfxOp), "", 0xFFFF, 1, 0, {"", "", "", ""}, 0},
+  {"mixed_frame", kMixedFrame, sizeof(kMixedFrame)/sizeof(GfxOp), "", 0xFFFF, 1, 0, {"", "", "", ""}, 0},
+  {"blit_basic", kBlitBasic, sizeof(kBlitBasic)/sizeof(GfxOp), "", 0xFFFF, 1, 0,
+   {"flame_sprite.bmp", "wood.bmp", "", ""}, 2},
+  {"blit_keyed", kBlitKeyed, sizeof(kBlitKeyed)/sizeof(GfxOp), "", 0xFFFF, 1, 0,
+   {"flame_sprite.bmp", "wood.bmp", "", ""}, 2},
+  {"blit_alpha", kBlitAlpha, sizeof(kBlitAlpha)/sizeof(GfxOp), "", 0xFFFF, 1, 0,
+   {"flame_sprite.bmp", "wood.bmp", "", ""}, 2},
+  {"blit_subrect", kBlitSubRect, sizeof(kBlitSubRect)/sizeof(GfxOp), "", 0xFFFF, 1, 0,
+   {"flame_sprite.bmp", "wood.bmp", "", ""}, 2},
+  {"blit_overlap", kBlitOverlap, sizeof(kBlitOverlap)/sizeof(GfxOp), "", 0xFFFF, 1, 0,
+   {"flame_sprite.bmp", "wood.bmp", "", ""}, 2},
 };
 
 constexpr int kSceneCount = sizeof(kScenes) / sizeof(GfxScene);
+
+#ifndef GFX2D_FIXTURE_DIR
+#define GFX2D_FIXTURE_DIR ""
+#endif
+
+// Copy a scene's fixture BMPs from GFX2D_FIXTURE_DIR into the SD root
+// (idempotent; call after setting the SD root, before loading sprites).
+inline void copySceneFixtures(const std::string& sdRoot) {
+  for (int s = 0; s < kSceneCount; s++) {
+    for (int i = 0; i < kScenes[s].spriteCount; i++) {
+      std::string src = std::string(GFX2D_FIXTURE_DIR) + "/" + kScenes[s].spriteFiles[i];
+      std::string dst = sdRoot + "/" + kScenes[s].spriteFiles[i];
+      if (!std::filesystem::exists(dst)) {
+        std::filesystem::copy_file(src, dst, std::filesystem::copy_options::none);
+      }
+    }
+  }
+}
 
 }  // namespace golden_scenes
 
