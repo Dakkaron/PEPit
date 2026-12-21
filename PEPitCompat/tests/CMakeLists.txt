@@ -26,6 +26,7 @@ add_executable(pepit_tests
     test_engine3d_shading.cpp
     test_engine3d_perf.cpp
     test_engine3d_overdraw.cpp
+    test_gfx2d.cpp
     test_groundtruth.cpp
     test_engine3d_clipstress.cpp
     ${CMAKE_SOURCE_DIR}/third_party/Catch2/catch_amalgamated.cpp
@@ -34,6 +35,10 @@ add_executable(pepit_tests
 target_include_directories(pepit_tests PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_SOURCE_DIR}/third_party/Catch2
+)
+
+target_compile_definitions(pepit_tests PRIVATE
+    GFX2D_GOLDEN_DIR="${CMAKE_SOURCE_DIR}/tests/golden"
 )
 
 target_link_libraries(pepit_tests PRIVATE pepit_core)

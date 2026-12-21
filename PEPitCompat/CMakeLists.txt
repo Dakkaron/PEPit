@@ -114,6 +114,15 @@ set(ESPLUA_SOURCES
 )
 
 # ============================================================
+# gfx2d — unified 2D engine (strip-streaming Phase 1; symlinked
+# from T-HMI-PEPmonitor/lib/gfx2d so device and host share one source)
+# ============================================================
+
+set(GFX2D_SOURCES
+    third_party/gfx2d/gfx2d.cpp
+)
+
+# ============================================================
 # Shared core library: shims + real TFT_eSPI + original sources + Lua
 #
 # Linked by both the app executable and the test executable.
@@ -122,6 +131,7 @@ set(ESPLUA_SOURCES
 add_library(pepit_core STATIC
     ${SHIM_LIB_SOURCES}
     ${TFT_ESPI_SOURCES}
+    ${GFX2D_SOURCES}
     ${ORIGINAL_SOURCES}
     ${LUA_SOURCES}
     ${ESPLUA_SOURCES}
@@ -131,6 +141,7 @@ target_include_directories(pepit_core PUBLIC
     ${CMAKE_SOURCE_DIR}/compat                                    # 1. Shims (highest priority — intercept ESP32 headers)
     ${CMAKE_SOURCE_DIR}/shim                                      # 2. Shim implementation headers (internal)
     ${CMAKE_SOURCE_DIR}/third_party/TFT_eSPI                     # 3. Real TFT_eSPI lib root (User_Setup_Select.h, Processors/, etc.)
+    ${CMAKE_SOURCE_DIR}/third_party/gfx2d                        # 3b. gfx2d unified 2D engine
     ${CMAKE_SOURCE_DIR}/third_party/ArduinoJson                   # 4. ArduinoJson root (provides <ArduinoJson.h>)
     ${CMAKE_SOURCE_DIR}/third_party/ArduinoJson/src               # 5. ArduinoJson internals (<ArduinoJson/Array/...>)
     ${CMAKE_SOURCE_DIR}/third_party/EspLuaEngine/src             # 6. EspLuaEngine + Lua (provides lua-5.4.7/src/lua.hpp)
@@ -165,6 +176,21 @@ add_executable(pepit_compat
 )
 
 target_link_libraries(pepit_compat PRIVATE pepit_core)
+
+# ============================================================
+# gfx2d golden capture (Phase 1 parity gate tooling)
+# Renders tests/golden_scenes.hpp through the fork -> tests/golden/*.rgb565
+# ============================================================
+
+add_executable(gfx2d_golden_capture
+    tools/gfx2d_golden_capture.cpp
+)
+
+target_include_directories(gfx2d_golden_capture PRIVATE
+    ${CMAKE_SOURCE_DIR}/tests
+)
+
+target_link_libraries(gfx2d_golden_capture PRIVATE pepit_core)
 
 # NOTE: the app's setup()/loop() call graph references every module, so all
 # objects (and their global constructors) are pulled in from the archive.
