@@ -593,17 +593,21 @@ void gfxBlitSprite(Target& t, const Sprite& s, int32_t dstX, int32_t dstY,
     return;
   }
 
-  // Alpha path: fork drawSprite blend loop (clips right/bottom only —
-  // negative dstX/dstY wrap, matching the fork's address arithmetic).
+  // Alpha path: fork drawSprite blend loop. Divergence: the fork clips
+  // right/bottom only (negative dst wraps); gfx2d intersects with the clip
+  // rect so band-clipped replay (strip presenter) is safe. No game scene
+  // combines alpha < 1 with off-screen dst.
   int32_t dstW = t.w;
-  int32_t dstH = t.h;
-  int32_t w = frameW < dstW - dstX ? frameW : dstW - dstX;
-  int32_t h = frameH < dstH - dstY ? frameH : dstH - dstY;
+  int32_t xs = dstX < t.cx0 ? t.cx0 : dstX;
+  int32_t xe = dstX + frameW > t.cx1 + 1 ? t.cx1 + 1 : dstX + frameW;
+  int32_t ys = dstY < t.cy0 ? t.cy0 : dstY;
+  int32_t ye = dstY + frameH > t.cy1 + 1 ? t.cy1 + 1 : dstY + frameH;
   float invAlpha = 1.0f - alpha;
-  for (int32_t y = 0; y < h; y++) {
-    for (int32_t x = 0; x < w; x++) {
-      uint32_t dstAddr = (uint32_t)((dstY + y) * dstW + (dstX + x));
-      uint32_t srcPixel = swapBytes16(s.pixels[(size_t)(srcY + y) * srcW + (srcX + x)]);
+  for (int32_t y = ys; y < ye; y++) {
+    int32_t srcRow = (srcY + (y - dstY)) * srcW;
+    for (int32_t x = xs; x < xe; x++) {
+      uint32_t dstAddr = (uint32_t)(y * dstW + x);
+      uint32_t srcPixel = swapBytes16(s.pixels[(size_t)(srcRow + srcX + (x - dstX))]);
       if (srcPixel != (uint32_t)maskColor) {
         uint32_t origPixel = swapBytes16(t.pixels[dstAddr]);
         t.pixels[dstAddr] = swapBytes16(alphaBlendPixel(origPixel, srcPixel, alpha, invAlpha));

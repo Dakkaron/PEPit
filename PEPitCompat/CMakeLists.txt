@@ -120,6 +120,7 @@ set(ESPLUA_SOURCES
 
 set(GFX2D_SOURCES
     third_party/gfx2d/gfx2d.cpp
+    third_party/gfx2d/gfx2d_record.cpp
 )
 
 # ============================================================

@@ -128,6 +128,88 @@ void gfxBlitSpriteTransformed(Target& t, const Sprite& s, const Gfx2DVector2D* p
                               int16_t maskColor, int16_t frameWidth, int16_t frameHeight,
                               int16_t frameNr, float alpha);
 
+// ---- command recorder + replay (spec 4.6) ----
+// Command = {u8 op, u8 layer, u16 flags} + int32 payload words (floats
+// bit-cast). Strings copy into a string region (Lua strings are GC'd).
+// Replay re-walks the list against a Target; the strip presenter passes a
+// band-clipped view, so replay stays deterministic per strip.
+
+enum Gfx2DLayer : uint8_t {
+  GFX2D_LAYER_UNDER = 0,  // rendered before 3D
+  GFX2D_LAYER_OVER = 1,   // rendered after 3D
+};
+
+enum Gfx2DOp : uint8_t {
+  GFX2D_OP_BG = 0,  // clears target; recording it resets the list
+  GFX2D_OP_FILL_RECT,
+  GFX2D_OP_DRAW_RECT,
+  GFX2D_OP_LINE,
+  GFX2D_OP_HLINE,
+  GFX2D_OP_VLINE,
+  GFX2D_OP_CIRCLE,
+  GFX2D_OP_FCIRCLE,
+  GFX2D_OP_TRIANGLE,
+  GFX2D_OP_BLIT,
+  GFX2D_OP_BLIT_SCALED,
+  GFX2D_OP_BLIT_XFORM,
+  GFX2D_OP_TEXT,
+  GFX2D_OP_MODE7 = 16,  // reserved: Phase 4 native ports (Q4)
+  GFX2D_OP_RACE_OUTDOOR,
+  GFX2D_OP_RACE_TUNNEL,
+};
+
+#define GFX2D_CMD_BUDGET 4096  // per-frame command cap (drop+count overflow)
+
+struct Gfx2DRecorder {
+  uint8_t* pool = nullptr;  // [cmdCap command bytes][strCap string bytes]
+  uint32_t cmdCap = 0;
+  uint32_t strCap = 0;
+  uint32_t cmdBytes = 0;
+  uint32_t cmdCount = 0;
+  uint32_t strUsed = 0;
+  uint32_t dropped = 0;  // commands dropped on overflow
+};
+
+bool gfxRecorderInit(Gfx2DRecorder& r, uint32_t cmdBytes, uint32_t strBytes);
+void gfxRecorderFree(Gfx2DRecorder& r);
+void gfxRecorderReset(Gfx2DRecorder& r);  // new frame; keeps allocation
+
+// Record calls; false => dropped (budget or pool exceeded, dropped++).
+bool gfxRecBG(Gfx2DRecorder& r, uint8_t layer, uint32_t color);
+bool gfxRecFillRect(Gfx2DRecorder& r, uint8_t layer, int32_t x, int32_t y,
+                    int32_t w, int32_t h, uint32_t color);
+bool gfxRecDrawRect(Gfx2DRecorder& r, uint8_t layer, int32_t x, int32_t y,
+                    int32_t w, int32_t h, uint32_t color);
+bool gfxRecLine(Gfx2DRecorder& r, uint8_t layer, int32_t x0, int32_t y0,
+                int32_t x1, int32_t y1, uint32_t color);
+bool gfxRecHLine(Gfx2DRecorder& r, uint8_t layer, int32_t x, int32_t y,
+                 int32_t w, uint32_t color);
+bool gfxRecVLine(Gfx2DRecorder& r, uint8_t layer, int32_t x, int32_t y,
+                 int32_t h, uint32_t color);
+bool gfxRecCircle(Gfx2DRecorder& r, uint8_t layer, int32_t cx, int32_t cy,
+                  int32_t radius, uint32_t color);
+bool gfxRecFCircle(Gfx2DRecorder& r, uint8_t layer, int32_t cx, int32_t cy,
+                   int32_t radius, uint32_t color);
+bool gfxRecTriangle(Gfx2DRecorder& r, uint8_t layer, int32_t x0, int32_t y0,
+                    int32_t x1, int32_t y1, int32_t x2, int32_t y2, uint32_t color);
+bool gfxRecBlit(Gfx2DRecorder& r, uint8_t layer, int32_t slot, int32_t dstX,
+                int32_t dstY, int32_t maskColor, float alpha, int32_t srcX,
+                int32_t srcY, int32_t frameW, int32_t frameH, uint32_t flags);
+bool gfxRecBlitScaled(Gfx2DRecorder& r, uint8_t layer, int32_t slot, float posX,
+                      float posY, float scaleX, float scaleY, uint32_t flags,
+                      int32_t maskColor, int16_t frameW, int16_t frameH,
+                      int16_t frameNr, float alpha);
+bool gfxRecBlitXform(Gfx2DRecorder& r, uint8_t layer, int32_t slot, float posX,
+                     float posY, const Gfx2DMatrix2D& m, uint32_t flags,
+                     int16_t maskColor, int16_t frameW, int16_t frameH,
+                     int16_t frameNr, float alpha);
+bool gfxRecText(Gfx2DRecorder& r, uint8_t layer, const char* str, int32_t x,
+                int32_t y, uint32_t color, uint8_t size, uint8_t datum);
+
+// Replay: walks the list, executes commands whose layer bit is set in
+// layerMask (1 = UNDER only, 2 = OVER only, 3 = both). BG fills the target.
+void gfxReplay(const Gfx2DRecorder& r, Target& t, uint32_t layerMask);
+
 }  // namespace gfx2d
 
 #endif  // GFX2D_HPP

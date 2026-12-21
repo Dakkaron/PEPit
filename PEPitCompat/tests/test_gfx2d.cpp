@@ -114,6 +114,77 @@ std::vector<uint16_t> loadGolden(const std::string& name) {
   return buf;
 }
 
+// Scene -> recorder calls. Everything lands on UNDER; replay with both
+// layers set must reproduce the immediate-render pixels exactly.
+bool recordScene(gfx2d::Gfx2DRecorder& rec, const GfxScene& scene) {
+  constexpr uint8_t L = gfx2d::GFX2D_LAYER_UNDER;
+  for (int i = 0; i < scene.opCount; i++) {
+    const GfxOp& op = scene.ops[i];
+    switch (op.kind) {
+      case OP_FILLScreen:
+        if (!gfx2d::gfxRecBG(rec, L, op.color)) return false;
+        break;
+      case OP_FILLRECT:
+        if (!gfx2d::gfxRecFillRect(rec, L, op.p[0], op.p[1], op.p[2], op.p[3], op.color)) return false;
+        break;
+      case OP_DRAWRECT:
+        if (!gfx2d::gfxRecDrawRect(rec, L, op.p[0], op.p[1], op.p[2], op.p[3], op.color)) return false;
+        break;
+      case OP_HLINE:
+        if (!gfx2d::gfxRecHLine(rec, L, op.p[0], op.p[1], op.p[2], op.color)) return false;
+        break;
+      case OP_VLINE:
+        if (!gfx2d::gfxRecVLine(rec, L, op.p[0], op.p[1], op.p[2], op.color)) return false;
+        break;
+      case OP_LINE:
+        if (!gfx2d::gfxRecLine(rec, L, op.p[0], op.p[1], op.p[2], op.p[3], op.color)) return false;
+        break;
+      case OP_CIRCLE:
+        if (!gfx2d::gfxRecCircle(rec, L, op.p[0], op.p[1], op.p[2], op.color)) return false;
+        break;
+      case OP_FCIRCLE:
+        if (!gfx2d::gfxRecFCircle(rec, L, op.p[0], op.p[1], op.p[2], op.color)) return false;
+        break;
+      case OP_TRIANGLE:
+        if (!gfx2d::gfxRecTriangle(rec, L, op.p[0], op.p[1], op.p[2], op.p[3],
+                                   op.p[4], op.p[5], op.color)) return false;
+        break;
+      case OP_BLIT:
+        if (!gfx2d::gfxRecBlit(rec, L, op.p[0], op.p[1], op.p[2], op.p[3], op.alpha,
+                               op.p[4], op.p[5], op.p[6], op.p[7], op.flags)) return false;
+        break;
+      case OP_BLIT_SCALED:
+        if (!gfx2d::gfxRecBlitScaled(rec, L, op.p[0], op.f[0], op.f[1], op.f[2], op.f[3],
+                                     op.flags, op.p[3], op.p[4], op.p[5], op.p[6], op.alpha))
+          return false;
+        break;
+      case OP_BLIT_XFORM: {
+        float c = cosf(op.f[2]), s = sinf(op.f[2]);
+        gfx2d::Gfx2DMatrix2D m = {c * op.f[3], -s, s, c * op.f[4]};
+        if (!gfx2d::gfxRecBlitXform(rec, L, op.p[0], op.f[0], op.f[1], m, op.flags,
+                                    op.p[3], op.p[4], op.p[5], op.p[6], op.alpha))
+          return false;
+        break;
+      }
+      case OP_TEXT: {
+        uint8_t size = op.p[2] > 0 ? (uint8_t)op.p[2] : (uint8_t)scene.textSize;
+        uint8_t datum = op.p[3] >= 0 ? (uint8_t)op.p[3] : (uint8_t)scene.textDatum;
+        if (!gfx2d::gfxRecText(rec, L, scene.strings + op.strIdx, op.p[0], op.p[1],
+                               op.color, size, datum))
+          return false;
+        break;
+      }
+    }
+  }
+  return true;
+}
+
+size_t diffPixels(const std::vector<uint16_t>& a, const std::vector<uint16_t>& b) {
+  size_t diffs = 0;
+  for (size_t i = 0; i < a.size(); i++) diffs += (a[i] != b[i]);
+  return diffs;
+}
+
 }  // namespace
 
 TEST_CASE("gfx2d primitives match fork goldens byte-for-byte", "[gfx2d][parity]") {
@@ -153,4 +224,95 @@ TEST_CASE("gfx2d primitives match fork goldens byte-for-byte", "[gfx2d][parity]"
     INFO("differing pixels: " << diffs << " / " << golden.size());
     REQUIRE(diffs == 0);
   }
+}
+
+TEST_CASE("gfx2d recorder replay reproduces goldens byte-for-byte", "[gfx2d][recorder]") {
+  std::string sdRoot = makeSdRoot("gfx2d_recorder");
+  copySceneFixtures(sdRoot);
+  gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
+
+  for (int s = 0; s < kSceneCount; s++) {
+    const GfxScene& scene = kScenes[s];
+    std::vector<uint16_t> golden = loadGolden(scene.name);
+    loadSceneSprites(sdRoot, scene);
+
+    gfx2d::Gfx2DRecorder rec;
+    REQUIRE(gfx2d::gfxRecorderInit(rec, 8192, 4096));
+    REQUIRE(recordScene(rec, scene));
+    REQUIRE(rec.dropped == 0);
+    REQUIRE(rec.cmdCount == (uint32_t)scene.opCount);
+
+    std::vector<uint16_t> fb((size_t)320 * 240, 0);
+    gfx2d::Target t = gfx2d::makeTarget(fb.data(), 320, 240);
+    gfx2d::gfxReplay(rec, t, 3);  // both layers
+
+    freeSceneSprites(scene);
+    gfx2d::gfxRecorderFree(rec);
+
+    INFO("scene: " << scene.name);
+    REQUIRE(diffPixels(golden, fb) == 0);
+  }
+}
+
+TEST_CASE("gfx2d recorder band-clipped replay matches goldens", "[gfx2d][recorder]") {
+  std::string sdRoot = makeSdRoot("gfx2d_bands");
+  copySceneFixtures(sdRoot);
+  gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
+
+  constexpr int16_t kHStrip = 16;  // Q7
+  for (int s = 0; s < kSceneCount; s++) {
+    const GfxScene& scene = kScenes[s];
+    std::vector<uint16_t> golden = loadGolden(scene.name);
+    loadSceneSprites(sdRoot, scene);
+
+    gfx2d::Gfx2DRecorder rec;
+    REQUIRE(gfx2d::gfxRecorderInit(rec, 8192, 4096));
+    REQUIRE(recordScene(rec, scene));
+
+    // Strip presenter order: top->bottom bands, each replay clip-limited.
+    std::vector<uint16_t> fb((size_t)320 * 240, 0);
+    gfx2d::Target t = gfx2d::makeTarget(fb.data(), 320, 240);
+    for (int16_t y0 = 0; y0 < 240; y0 += kHStrip) {
+      int16_t y1 = (uint16_t)(y0 + kHStrip - 1) > 239 ? 239 : (int16_t)(y0 + kHStrip - 1);
+      gfx2d::setClip(t, 0, y0, 319, y1);
+      gfx2d::gfxReplay(rec, t, 3);
+    }
+
+    freeSceneSprites(scene);
+    gfx2d::gfxRecorderFree(rec);
+
+    INFO("scene: " << scene.name);
+    REQUIRE(diffPixels(golden, fb) == 0);
+  }
+}
+
+TEST_CASE("gfx2d recorder overflow drops commands and counts them", "[gfx2d][recorder]") {
+  gfx2d::Gfx2DRecorder rec;
+  // Command region holds exactly one 5-word FillRect (4 + 20 = 24 B) +
+  // slack for a 4-word HLine (20 B); anything larger must drop.
+  REQUIRE(gfx2d::gfxRecorderInit(rec, 48, 64));
+  REQUIRE(gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_UNDER, 0, 0, 10, 10, 0xF800));
+  REQUIRE(gfx2d::gfxRecHLine(rec, gfx2d::GFX2D_LAYER_OVER, 0, 0, 5, 0x07E0));
+  REQUIRE_FALSE(gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_UNDER, 0, 0, 10, 10, 0x001F));
+  REQUIRE(rec.dropped == 1);
+  REQUIRE(rec.cmdCount == 2);
+
+  // Command-count budget: tiny pool, many cheap ops.
+  gfx2d::Gfx2DRecorder small;
+  REQUIRE(gfx2d::gfxRecorderInit(small, 80, 16));  // 4 HLines (20 B each) max
+  for (int i = 0; i < 20; i++) {
+    gfx2d::gfxRecHLine(small, gfx2d::GFX2D_LAYER_UNDER, 0, i, 1, 0xFFFF);
+  }
+  REQUIRE(small.cmdCount == 4);
+  REQUIRE(small.dropped == 16);
+
+  // Text string pool exhaustion drops with counter, list stays walkable.
+  gfx2d::Gfx2DRecorder txt;
+  REQUIRE(gfx2d::gfxRecorderInit(txt, 4096, 12));  // "0123456789\0" = 11 B fits
+  REQUIRE(gfx2d::gfxRecText(txt, gfx2d::GFX2D_LAYER_UNDER, "0123456789", 0, 0, 0, 1, 0));
+  REQUIRE_FALSE(gfx2d::gfxRecText(txt, gfx2d::GFX2D_LAYER_UNDER, "more", 0, 0, 0, 1, 0));
+  REQUIRE(txt.dropped == 1);
+  gfx2d::gfxRecorderFree(txt);
+  gfx2d::gfxRecorderFree(small);
+  gfx2d::gfxRecorderFree(rec);
 }
