@@ -84,16 +84,49 @@ void gfxBlitSprite(Target& t, const Sprite& s, int32_t dstX, int32_t dstY,
                    int32_t srcX, int32_t srcY, int32_t frameW, int32_t frameH,
                    uint32_t flags);
 
-// ---- text (FreeFont path; datum/size/color state per call) ----
-struct TextStyle {
-  uint16_t color = 0xFFFF;
-  uint8_t size = 1;
-  uint8_t datum = 0;  // fork datum codes: 0 TL ... (see fork setTextDatum)
+// ---- text (FreeFont port of the fork's GFXFF path) ----
+// Adafruit GFXfont layout — identical to the fork's Fonts/GFXFF/gfxfont.h.
+// gfxSetFreeFont accepts the firmware font objects (e.g. &Font5x7Fixed).
+struct Gfx2DGlyph {
+  uint32_t bitmapOffset;
+  uint8_t width, height;
+  uint8_t xAdvance;
+  int8_t xOffset, yOffset;
 };
 
-void gfxSetFreeFont(const void* gfxFont);  // Font5x7Fixed etc.
+struct Gfx2DFont {
+  const uint8_t* bitmap;
+  const Gfx2DGlyph* glyph;
+  uint16_t first, last;
+  uint8_t yAdvance;
+};
+
+// Fork setTextColor(c) sets fg==bg; both kept for fidelity. Datum codes:
+// TL_DATUM=0 .. BR_DATUM=8, L_BASELINE=9 .. R_BASELINE=11 (fork values).
+struct TextStyle {
+  uint16_t color = 0xFFFF;
+  uint16_t bgColor = 0xFFFF;
+  uint8_t size = 1;
+  uint8_t datum = 0;
+};
+
+void gfxSetFreeFont(const Gfx2DFont* font);
 void gfxDrawString(Target& t, const char* str, int32_t x, int32_t y, const TextStyle& style);
-void gfxMeasureString(const char* str, const TextStyle& style, int32_t* w, int32_t* h);
+// Fork textWidth FreeFont branch — note: NOT size-scaled (matches fork).
+int32_t gfxTextWidth(const char* str);
+
+// ---- scaled / transformed blits (gfxHandler drawSpriteScaled/Transformed) ----
+struct Gfx2DMatrix2D { float a, b, c, d; };
+struct Gfx2DVector2D { float x, y; };
+
+void gfxBlitSpriteScaled(Target& t, const Sprite& s, const Gfx2DVector2D* position,
+                         const Gfx2DVector2D* scale, uint32_t flags, int32_t maskColor,
+                         int16_t frameWidth, int16_t frameHeight, int16_t frameNr, float alpha);
+
+void gfxBlitSpriteTransformed(Target& t, const Sprite& s, const Gfx2DVector2D* pos,
+                              const Gfx2DMatrix2D* transform, uint32_t flags,
+                              int16_t maskColor, int16_t frameWidth, int16_t frameHeight,
+                              int16_t frameNr, float alpha);
 
 }  // namespace gfx2d
 

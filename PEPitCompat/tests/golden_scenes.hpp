@@ -26,6 +26,8 @@ enum GfxOpKind : uint8_t {
   OP_TRIANGLE,
   OP_TEXT,
   OP_BLIT,
+  OP_BLIT_SCALED,
+  OP_BLIT_XFORM,
 };
 
 struct GfxOp {
@@ -35,6 +37,10 @@ struct GfxOp {
   uint32_t strIdx;  // byte offset into GfxScene::strings
   float alpha;
   uint32_t flags;
+  // Per-kind float payload:
+  //   OP_BLIT_SCALED: f = {posX, posY, scaleX, scaleY}
+  //   OP_BLIT_XFORM:  f = {posX, posY, angleRad, scaleX, scaleY}
+  float f[6];
 };
 
 struct GfxScene {
@@ -85,14 +91,28 @@ inline constexpr GfxOp triangle(int32_t x0, int32_t y0, int32_t x1, int32_t y1,
                                 int32_t x2, int32_t y2, uint32_t c) {
   return {OP_TRIANGLE, {x0, y0, x1, y1, x2, y2, 0, 0}, c, 0, 1.0f, 0};
 }
-inline constexpr GfxOp text(uint32_t strIdx, int32_t x, int32_t y, uint32_t c) {
-  return {OP_TEXT, {x, y, 0, 0, 0, 0, 0, 0}, c, strIdx, 1.0f, 0};
+inline constexpr GfxOp text(uint32_t strIdx, int32_t x, int32_t y, uint32_t c,
+                            int32_t sizeOverride = 0, int32_t datumOverride = -1) {
+  return {OP_TEXT, {x, y, sizeOverride, datumOverride, 0, 0, 0, 0}, c, strIdx, 1.0f, 0};
 }
 inline constexpr GfxOp blit(int32_t slot, int32_t dstX, int32_t dstY, int32_t maskColor,
                             float alpha, int32_t srcX = 0, int32_t srcY = 0,
                             int32_t frameW = -1, int32_t frameH = -1, uint32_t flags = 0) {
   return {OP_BLIT, {slot, dstX, dstY, maskColor, srcX, srcY, frameW, frameH},
           0, 0, alpha, flags};
+}
+inline constexpr GfxOp blitScaled(int32_t slot, float posX, float posY, float scaleX, float scaleY,
+                                  int32_t maskColor = -1, int32_t frameW = -1, int32_t frameH = -1,
+                                  int32_t frameNr = 0, float alpha = 1.0f, uint32_t flags = 0) {
+  return {OP_BLIT_SCALED, {slot, 0, 0, maskColor, frameW, frameH, frameNr, 0},
+          0, 0, alpha, flags, {posX, posY, scaleX, scaleY, 0, 0}};
+}
+inline constexpr GfxOp blitXform(int32_t slot, float posX, float posY, float angleRad,
+                                 float scaleX = 1.0f, float scaleY = 1.0f, int32_t maskColor = -1,
+                                 int32_t frameW = -1, int32_t frameH = -1, int32_t frameNr = 0,
+                                 float alpha = 1.0f, uint32_t flags = 0) {
+  return {OP_BLIT_XFORM, {slot, 0, 0, maskColor, frameW, frameH, frameNr, 0},
+          0, 0, alpha, flags, {posX, posY, angleRad, scaleX, scaleY, 0}};
 }
 
 }  // namespace ops
@@ -295,6 +315,93 @@ inline constexpr GfxOp kBlitOverlap[] = {
   ops::blit(0, 230, 150, -1, 0.5f),              // blended flame over circle
 };
 
+// ---- text scenes (Font5x7Fixed; runners load it before ops) ----
+// Text op p[] = {x, y, sizeOverride(0=scene), datumOverride(-1=scene)};
+// color from op.color; size/datum defaults from the scene.
+
+inline constexpr char kTextStrings[] =
+  "Hello World!\0"          // 0
+  "PEPit T-HMI\0"           // 13
+  "5x7 fixed font\0"        // 25
+  "The quick brown fox 0123456789\0"  // 40
+  "datum0datum1datum2datum4datum6datum7datum8datum10\0";  // 71
+
+inline constexpr GfxOp kTextBasic[] = {
+  ops::kBase,
+  ops::text(0, 10, 10, 0x0000),
+  ops::text(13, 100, 60, 0xF800),
+  ops::text(25, 180, 120, 0x001F),
+  ops::text(40, 10, 200, 0x07E0),
+};
+
+inline constexpr GfxOp kTextSizes[] = {
+  ops::kBase,
+  ops::text(0, 10, 20, 0x0000, 1),
+  ops::text(0, 10, 60, 0xF800, 2),
+  ops::text(0, 10, 120, 0x001F, 3),
+  ops::text(25, 10, 190, 0x07E0, 2),
+};
+
+inline constexpr GfxOp kTextDatums[] = {
+  ops::kBase,
+  ops::text(71, 160, 30, 0x0000, 1, 0),
+  ops::text(71 + 6, 160, 60, 0xF800, 1, 1),
+  ops::text(71 + 12, 160, 90, 0x001F, 1, 2),
+  ops::text(71 + 18, 160, 120, 0x07E0, 1, 4),
+  ops::text(71 + 24, 160, 150, 0xF81F, 1, 6),
+  ops::text(71 + 30, 160, 180, 0xFFE0, 1, 7),
+  ops::text(71 + 36, 160, 210, 0x0000, 1, 8),
+  ops::text(71 + 42, 160, 235, 0xF800, 1, 10),
+};
+
+inline constexpr GfxOp kTextClip[] = {
+  ops::kBase,
+  ops::text(0, -20, 10, 0x0000),        // clipped left
+  ops::text(13, 290, 40, 0xF800),       // clipped right
+  ops::text(25, 100, 232, 0x001F),      // clipped bottom
+  ops::text(40, 50, -8, 0x07E0),        // clipped top
+  ops::text(0, 400, 100, 0xF81F),       // fully off-screen
+  ops::fillRect(120, 100, 80, 40, 0x001F),
+  ops::text(25, 130, 110, 0xFFFF),      // white text on blue panel
+};
+
+inline constexpr GfxOp kTextOverBlit[] = {
+  ops::kBase,
+  ops::blit(1, 20, 20, -1, 1.0f),       // wood panel
+  ops::text(0, 30, 30, 0x0000),         // text over wood
+  ops::fcircle(220, 100, 60, 0x07E0),
+  ops::text(13, 160, 90, 0xFFFF),       // white over green circle
+  ops::text(25, 100, 150, 0xF800, 2),   // scaled text over white bg
+};
+
+// ---- scaled / transformed blit scenes ----
+// Matrix for the xform scenes follows the game wrapper formula
+// {c*scaleX, -s, s, c*scaleY} (runners build it from angleRad).
+
+inline constexpr GfxOp kBlitScaled[] = {
+  ops::kBase,
+  ops::blitScaled(1, 10, 10, 2.0f, 2.0f),                       // wood 2x
+  ops::blitScaled(1, 150, 10, 0.5f, 0.5f),                      // wood half
+  ops::blitScaled(1, 200, 10, -1.0f, 1.0f),                     // mirrored x
+  ops::blitScaled(1, 200, 100, 1.0f, -1.0f),                    // mirrored y
+  ops::blitScaled(1, 20, 120, 1.5f, 2.5f),                      // anisotropic
+  ops::blitScaled(0, 150, 120, 3.0f, 3.0f),                     // flame 3x
+  ops::blitScaled(1, 315, 60, 1.0f, 1.0f, -1, -1, -1, 1.0f, GFX2D_ALIGN_H_RIGHT),
+  ops::blitScaled(0, 100, 235, 2.0f, 2.0f, -1, -1, -1, 1.0f, GFX2D_ALIGN_V_BOTTOM),
+  ops::blitScaled(1, 60, 180, 1.0f, 1.0f, -1, -1, -1, 0.5f),    // half-alpha (clips into ground?)
+  ops::blitScaled(1, -20, 60, 2.0f, 2.0f),                      // partially off-screen left
+};
+
+inline constexpr GfxOp kBlitTransformed[] = {
+  ops::kBase,
+  ops::blitXform(1, 80, 80, 0.52359877559829887f),              // wood 30 deg
+  ops::blitXform(1, 220, 80, 1.5707963267948966f),             // wood 90 deg
+  ops::blitXform(1, 160, 180, 0.78539816339744831f, 1.5f, 1.5f), // 45 deg + scale
+  ops::blitXform(0, 290, 180, 0.52359877559829887f, 1.0f, 1.0f, 0x0000), // keyed flame
+  ops::blitXform(1, 40, 190, 0.52359877559829887f, 1.0f, 1.0f, -1, -1, -1, 0, 0.6f), // alpha 0.6
+  ops::blitXform(1, 350, 20, 0.52359877559829887f),            // mostly off-screen right
+};
+
 inline constexpr GfxScene kScenes[] = {
   {"fillrect_basic", kFillRectBasic, sizeof(kFillRectBasic)/sizeof(GfxOp), "", 0xFFFF, 1, 0, {"", "", "", ""}, 0},
   {"fillrect_clip", kFillRectClip, sizeof(kFillRectClip)/sizeof(GfxOp), "", 0xFFFF, 1, 0, {"", "", "", ""}, 0},
@@ -316,6 +423,20 @@ inline constexpr GfxScene kScenes[] = {
   {"blit_subrect", kBlitSubRect, sizeof(kBlitSubRect)/sizeof(GfxOp), "", 0xFFFF, 1, 0,
    {"flame_sprite.bmp", "wood.bmp", "", ""}, 2},
   {"blit_overlap", kBlitOverlap, sizeof(kBlitOverlap)/sizeof(GfxOp), "", 0xFFFF, 1, 0,
+   {"flame_sprite.bmp", "wood.bmp", "", ""}, 2},
+  {"text_basic", kTextBasic, sizeof(kTextBasic)/sizeof(GfxOp), kTextStrings, 0x0000, 1, 0,
+   {"", "", "", ""}, 0},
+  {"text_sizes", kTextSizes, sizeof(kTextSizes)/sizeof(GfxOp), kTextStrings, 0x0000, 1, 0,
+   {"", "", "", ""}, 0},
+  {"text_datums", kTextDatums, sizeof(kTextDatums)/sizeof(GfxOp), kTextStrings, 0x0000, 1, 0,
+   {"", "", "", ""}, 0},
+  {"text_clip", kTextClip, sizeof(kTextClip)/sizeof(GfxOp), kTextStrings, 0x0000, 1, 0,
+   {"", "", "", ""}, 0},
+  {"text_over_blit", kTextOverBlit, sizeof(kTextOverBlit)/sizeof(GfxOp), kTextStrings, 0x0000, 1, 0,
+   {"flame_sprite.bmp", "wood.bmp", "", ""}, 2},
+  {"blit_scaled", kBlitScaled, sizeof(kBlitScaled)/sizeof(GfxOp), "", 0xFFFF, 1, 0,
+   {"flame_sprite.bmp", "wood.bmp", "", ""}, 2},
+  {"blit_transformed", kBlitTransformed, sizeof(kBlitTransformed)/sizeof(GfxOp), "", 0xFFFF, 1, 0,
    {"flame_sprite.bmp", "wood.bmp", "", ""}, 2},
 };
 

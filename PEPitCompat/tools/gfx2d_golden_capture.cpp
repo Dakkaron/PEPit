@@ -19,8 +19,9 @@
 #include "Arduino.h"
 #include "TFT_eSPI.h"
 #include "SD_MMC.h"
-#include "gfxHandler.hpp"  // fillTriangle, loadBmp, drawSprite
+#include "gfxHandler.hpp"  // fillTriangle, loadBmp, drawSprite, drawSpriteScaled/Transformed
 #include "sdHandler.h"     // invalidateFileCaches
+#include "hardware/MyFont.h"  // Font5x7Fixed (const => internal linkage per TU)
 #include "golden_scenes.hpp"
 
 using namespace golden_scenes;
@@ -93,16 +94,35 @@ static void runScene(const GfxScene& scene, uint16_t* fb) {
       case OP_TRIANGLE:
         fillTriangle(&capSpr, op.p[0], op.p[1], op.p[2], op.p[3], op.p[4], op.p[5], op.color);
         break;
-      case OP_TEXT:
+      case OP_TEXT: {
+        uint8_t size = op.p[2] > 0 ? (uint8_t)op.p[2] : scene.textSize;
+        uint8_t datum = op.p[3] >= 0 ? (uint8_t)op.p[3] : scene.textDatum;
         capSpr.setTextColor(op.color);
-        capSpr.setTextSize(scene.textSize);
-        capSpr.setTextDatum(scene.textDatum);
+        capSpr.setTextSize(size);
+        capSpr.setTextDatum(datum);
         capSpr.drawString(scene.strings + op.strIdx, op.p[0], op.p[1]);
         break;
+      }
       case OP_BLIT:
         drawSprite(&capSpr, &capSprs[op.p[0]], op.p[1], op.p[2], op.p[3], op.alpha,
                    op.p[4], op.p[5], op.p[6], op.p[7], op.flags);
         break;
+      case OP_BLIT_SCALED: {
+        Vector2D pos = {op.f[0], op.f[1]};
+        Vector2D scale = {op.f[2], op.f[3]};
+        drawSpriteScaled(&capSpr, &capSprs[op.p[0]], &pos, &scale, op.flags,
+                         (uint16_t)op.p[3], op.p[4], op.p[5], op.p[6], op.alpha);
+        break;
+      }
+      case OP_BLIT_XFORM: {
+        // Game-wrapper matrix formula: {c*scaleX, -s, s, c*scaleY}.
+        float c = cosf(op.f[2]), s = sinf(op.f[2]);
+        Matrix2D m = {c * op.f[3], -s, s, c * op.f[4]};
+        Vector2D pos = {op.f[0], op.f[1]};
+        drawSpriteTransformed(&capSpr, &capSprs[op.p[0]], &pos, &m, op.flags,
+                              (uint16_t)op.p[3], op.p[4], op.p[5], op.p[6], op.alpha);
+        break;
+      }
     }
   }
 }
@@ -113,6 +133,7 @@ int main(int argc, char** argv) {
 
   setupSd();
 
+  capSpr.setFreeFont(&Font5x7Fixed);
   capSpr.setColorDepth(16);
   uint16_t* fb = (uint16_t*)capSpr.createSprite(320, 240);
   if (!fb) {

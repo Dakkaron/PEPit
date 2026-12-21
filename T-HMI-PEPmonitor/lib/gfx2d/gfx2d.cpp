@@ -3,7 +3,9 @@
 #include <SD_MMC.h>
 #include <FS.h>
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <utility>
 #include <vector>
 
@@ -607,6 +609,315 @@ void gfxBlitSprite(Target& t, const Sprite& s, int32_t dstX, int32_t dstY,
         t.pixels[dstAddr] = swapBytes16(alphaBlendPixel(origPixel, srcPixel, alpha, invAlpha));
       }
     }
+  }
+}
+
+// ---- scaled blit (port of gfxHandler::drawSpriteScaled) ----
+
+void gfxBlitSpriteScaled(Target& t, const Sprite& s, const Gfx2DVector2D* position,
+                         const Gfx2DVector2D* scale, uint32_t flags, int32_t maskColor,
+                         int16_t frameWidth, int16_t frameHeight, int16_t frameNr, float alpha) {
+  if (!s.pixels) return;
+  if (alpha <= 0.0f) {
+    return;
+  }
+  alpha = alpha < 1.0f ? alpha : 1.0f;
+  float inverseAlpha = 1.0f - alpha;
+  float spriteWScaled = fabs(frameWidth * scale->x);
+  float spriteHScaled = fabs(frameHeight * scale->y);
+  float drawPosX = position->x;
+  float drawPosY = position->y;
+  uint16_t* screenBuffer = t.pixels;
+  uint16_t* spriteBuffer = s.pixels;
+  if (flags & GFX2D_ALIGN_H_CENTER) {
+    drawPosX -= spriteWScaled * 0.5f;
+  } else if (flags & GFX2D_ALIGN_H_RIGHT) {
+    drawPosX -= spriteWScaled;
+  }
+  if (flags & GFX2D_ALIGN_V_CENTER) {
+    drawPosY -= spriteHScaled * 0.5f;
+  } else if (flags & GFX2D_ALIGN_V_BOTTOM) {
+    drawPosY -= spriteHScaled;
+  }
+  uint32_t displayW = t.w;
+  uint32_t displayH = t.h;
+  int32_t toX = (drawPosX + spriteWScaled) < (float)displayW ? (int32_t)(drawPosX + spriteWScaled) : (int32_t)displayW;
+  int32_t toY = (drawPosY + spriteHScaled) < (float)displayH ? (int32_t)(drawPosY + spriteHScaled) : (int32_t)displayH;
+  float inverseScaleX = fabs(1 / scale->x);
+  float inverseScaleY = fabs(1 / scale->y);
+  uint16_t mc = swapBytes16((uint32_t)(uint16_t)maskColor);
+  int32_t frameOffset = frameNr * frameHeight * frameWidth;
+  for (int32_t y = (drawPosY > 0 ? (int32_t)drawPosY : 0); y < toY; y++) {
+    int32_t addYScreen = y * displayW;
+    int32_t scaledSpriteY = (int32_t)((y - drawPosY) * inverseScaleY);
+    if (scaledSpriteY < 0) scaledSpriteY = 0;
+    if (scaledSpriteY > frameHeight - 1) scaledSpriteY = frameHeight - 1;
+    int32_t addYSprite;
+    if (scale->y >= 0) {
+      addYSprite = scaledSpriteY * frameWidth + frameOffset;
+    } else {
+      addYSprite = (frameHeight - scaledSpriteY - 1) * frameWidth + frameOffset;
+    }
+    for (int32_t x = (drawPosX > 0 ? (int32_t)drawPosX : 0); x < toX; x++) {
+      int32_t scaledSpriteX = (int32_t)((x - drawPosX) * inverseScaleX);
+      if (scaledSpriteX < 0) scaledSpriteX = 0;
+      if (scaledSpriteX > frameWidth - 1) scaledSpriteX = frameWidth - 1;
+      uint16_t color;
+      if (scale->x >= 0) {
+        color = spriteBuffer[scaledSpriteX + addYSprite];
+      } else {
+        color = spriteBuffer[frameWidth - scaledSpriteX - 1 + addYSprite];
+      }
+      if (!((flags & GFX2D_TRANSP_MASK) && color == mc)) {
+        if (alpha == 1) {
+          screenBuffer[x + addYScreen] = color;
+        } else {
+          uint32_t origPixel = screenBuffer[x + addYScreen];
+          screenBuffer[x + addYScreen] = swapBytes16(alphaBlendPixel(swapBytes16(origPixel), swapBytes16(color), alpha, inverseAlpha));
+        }
+      }
+    }
+  }
+}
+
+// ---- transformed blit (port of gfxHandler::drawSpriteTransformed) ----
+
+namespace {
+
+bool invertM2D(const Gfx2DMatrix2D* in, Gfx2DMatrix2D* out) {
+  float det = in->a * in->d - in->b * in->c;
+  if (fabs(det) < 1e-6) return false;  // Non-invertible
+  out->a = in->d / det;
+  out->b = -in->b / det;
+  out->c = -in->c / det;
+  out->d = in->a / det;
+  return true;
+}
+
+}  // namespace
+
+void gfxBlitSpriteTransformed(Target& t, const Sprite& s, const Gfx2DVector2D* pos,
+                              const Gfx2DMatrix2D* transform, uint32_t flags,
+                              int16_t maskColor, int16_t frameWidth, int16_t frameHeight,
+                              int16_t frameNr, float alpha) {
+  if (!s.pixels) return;
+  const int32_t spriteWidth = frameWidth;
+  const int32_t spriteHeight = frameHeight;
+  int32_t frameOffset = frameNr * frameHeight * frameWidth;
+  uint16_t* screenBuffer = t.pixels;
+  uint16_t* spriteBuffer = s.pixels + frameOffset;
+
+  uint16_t mc = swapBytes16((uint32_t)(uint16_t)maskColor);
+
+  int32_t xOffset = flags & GFX2D_ALIGN_H_CENTER ? -spriteWidth / 2 : (flags & GFX2D_ALIGN_H_RIGHT ? -spriteWidth : 0);
+  int32_t yOffset = flags & GFX2D_ALIGN_V_CENTER ? -spriteHeight / 2 : (flags & GFX2D_ALIGN_V_BOTTOM ? -spriteHeight : 0);
+
+  Gfx2DMatrix2D inv;
+  // Fork leaves inv uninitialized when non-invertible (UB); gfx2d bails out.
+  if (!invertM2D(transform, &inv)) return;
+
+  Gfx2DVector2D corners[4] = {
+    { (float)xOffset, (float)yOffset },
+    { (float)(xOffset + spriteWidth), (float)yOffset },
+    { (float)(xOffset + spriteWidth), (float)(yOffset + spriteHeight) },
+    { (float)xOffset, (float)(yOffset + spriteHeight) }
+  };
+
+  Gfx2DVector2D screenCorners[4];
+  for (int32_t i = 0; i < 4; ++i) {
+    screenCorners[i].x = transform->a * corners[i].x + transform->b * corners[i].y + pos->x;
+    screenCorners[i].y = transform->c * corners[i].x + transform->d * corners[i].y + pos->y;
+  }
+
+  float invAlpha = 1 - alpha;
+
+  float minX = screenCorners[0].x;
+  float maxX = screenCorners[0].x;
+  float minY = screenCorners[0].y;
+  float maxY = screenCorners[0].y;
+  for (int32_t i = 1; i < 4; ++i) {
+    minX = fmin(minX, screenCorners[i].x);
+    maxX = fmax(maxX, screenCorners[i].x);
+    minY = fmin(minY, screenCorners[i].y);
+    maxY = fmax(maxY, screenCorners[i].y);
+  }
+
+  int32_t startX = fmax(0.0f, (float)(int32_t)floor(minX));
+  int32_t endX = fmin((float)(t.w - 1), (float)(int32_t)ceil(maxX));
+  int32_t startY = fmax(0.0f, (float)(int32_t)floor(minY));
+  int32_t endY = fmin((float)(t.h - 1), (float)(int32_t)ceil(maxY));
+
+  for (int32_t y = startY; y <= endY; ++y) {
+    for (int32_t x = startX; x <= endX; ++x) {
+      float dx = x - pos->x;
+      float dy = y - pos->y;
+      float sx = inv.a * dx + inv.b * dy - xOffset;
+      float sy = inv.c * dx + inv.d * dy - yOffset;
+
+      int32_t yAddScreen = y * t.w;
+      int32_t yAddSprite = (int32_t)(sy) * spriteWidth;
+      if (sx >= 0 && sx < spriteWidth && sy >= 0 && sy < spriteHeight) {
+        uint16_t color = spriteBuffer[yAddSprite + (int32_t)sx];
+        if (!((flags & GFX2D_TRANSP_MASK) && color == mc)) {
+          uint32_t origPixel = swapBytes16(screenBuffer[yAddScreen + x]);
+          screenBuffer[yAddScreen + x] = swapBytes16(alphaBlendPixel(origPixel, swapBytes16(color), alpha, invAlpha));
+        }
+      }
+    }
+  }
+}
+
+// ---- text (port of the fork's FreeFont/GFXFF drawString path) ----
+
+namespace {
+
+const Gfx2DFont* g_gfxFont = nullptr;
+int32_t g_glyphAb = 0;
+int32_t g_glyphBb = 0;
+
+}  // namespace
+
+void gfxSetFreeFont(const Gfx2DFont* f) {
+  g_gfxFont = f;
+  g_glyphAb = 0;
+  g_glyphBb = 0;
+  if (!f) return;
+  uint16_t numChars = f->last - f->first;
+  for (uint16_t c = 0; c < numChars; c++) {
+    int8_t ab = (int8_t)(-f->glyph[c].yOffset);
+    if (ab > g_glyphAb) g_glyphAb = ab;
+    int8_t bb = (int8_t)(f->glyph[c].height - ab);
+    if (bb > g_glyphBb) g_glyphBb = bb;
+  }
+}
+
+int32_t gfxTextWidth(const char* string) {
+  if (!g_gfxFont) return 0;
+  const Gfx2DFont* font = g_gfxFont;
+  int32_t str_width = 0;
+  // Fork decodeUTF8 with _utf8 disabled (firmware never enables it) is the
+  // identity on bytes.
+  while (*string) {
+    uint16_t uniCode = (uint8_t)*string++;
+    if ((uniCode >= font->first) && (uniCode <= font->last)) {
+      const Gfx2DGlyph* glyph = &font->glyph[uniCode - font->first];
+      // Fork: not-last char (or isDigits, always false on this path) uses
+      // xAdvance; the last char uses xOffset+width (can exceed xAdvance).
+      if (*string) str_width += glyph->xAdvance;
+      else str_width += ((int8_t)glyph->xOffset + glyph->width);
+    }
+  }
+  return str_width;
+}
+
+namespace {
+
+// Fork drawChar 6-arg GFXFF branch: run-length glyph bitmap -> HLines/fills.
+int32_t gfxDrawChar(Target& t, uint16_t c, int32_t x, int32_t y, const TextStyle& style) {
+  if (!g_gfxFont) return 0;
+  const Gfx2DFont* font = g_gfxFont;
+  uint8_t size = style.size;
+
+  if ((c >= font->first) && (c <= font->last)) {
+    c -= font->first;
+    const Gfx2DGlyph* glyph = &(font->glyph[c]);
+    const uint8_t* bitmap = font->bitmap;
+
+    uint32_t bo = (uint16_t)glyph->bitmapOffset;  // fork reads 16 bits (pgm_read_word)
+    uint8_t w = glyph->width, h = glyph->height;
+    int8_t xo = glyph->xOffset, yo = glyph->yOffset;
+    uint8_t xx, yy, bits = 0, bit = 0;
+    int16_t xo16 = 0, yo16 = 0;
+
+    if (size > 1) {
+      xo16 = xo;
+      yo16 = yo;
+    }
+
+    uint16_t hpc = 0;  // Horizontal foreground pixel count
+    for (yy = 0; yy < h; yy++) {
+      for (xx = 0; xx < w; xx++) {
+        if (bit == 0) {
+          bits = bitmap[bo++];
+          bit = 0x80;
+        }
+        if (bits & bit) hpc++;
+        else {
+          if (hpc) {
+            if (size == 1) drawFastHLine(t, x + xo + xx - hpc, y + yo + yy, hpc, style.color);
+            else fillRect(t, x + (xo16 + xx - hpc) * size, y + (yo16 + yy) * size, size * hpc, size, style.color);
+            hpc = 0;
+          }
+        }
+        bit >>= 1;
+      }
+      if (hpc) {
+        if (size == 1) drawFastHLine(t, x + xo + xx - hpc, y + yo + yy, hpc, style.color);
+        else fillRect(t, x + (xo16 + xx - hpc) * size, y + (yo16 + yy) * size, size * hpc, size, style.color);
+        hpc = 0;
+      }
+    }
+    return (int32_t)glyph->xAdvance * size;
+  }
+  return 0;
+}
+
+}  // namespace
+
+void gfxDrawString(Target& t, const char* string, int32_t poX, int32_t poY, const TextStyle& style) {
+  if (!g_gfxFont) return;
+
+  int32_t cwidth = gfxTextWidth(string);
+  int32_t cheight = g_glyphAb * style.size;
+  poY += cheight;  // Adjust for baseline datum of free fonts
+  int32_t baseline = cheight;
+
+  // Fork: BL/BC/BR grow cheight by the below-baseline extent.
+  if ((style.datum == 6) || (style.datum == 7) || (style.datum == 8)) {
+    cheight += g_glyphBb * style.size;
+  }
+
+  // Datum adjustments (fork drawString switch; TL_DATUM=0 => none).
+  switch (style.datum) {
+    case 1:  poX -= cwidth / 2; break;                       // TC_DATUM
+    case 2:  poX -= cwidth; break;                           // TR_DATUM
+    case 3:  poY -= cheight / 2; break;                      // ML_DATUM
+    case 4:  poX -= cwidth / 2; poY -= cheight / 2; break;   // MC_DATUM
+    case 5:  poX -= cwidth; poY -= cheight / 2; break;       // MR_DATUM
+    case 6:  poY -= cheight; break;                          // BL_DATUM
+    case 7:  poX -= cwidth / 2; poY -= cheight; break;       // BC_DATUM
+    case 8:  poX -= cwidth; poY -= cheight; break;           // BR_DATUM
+    case 9:  poY -= baseline; break;                         // L_BASELINE
+    case 10: poX -= cwidth / 2; poY -= baseline; break;      // C_BASELINE
+    case 11: poX -= cwidth; poY -= baseline; break;          // R_BASELINE
+  }
+
+  // Background fill path (fork 5916): only when fg != bg. Firmware's
+  // setTextColor(c) sets fg==bg, so games never hit this; ported for fidelity.
+  if (style.color != style.bgColor) {
+    int8_t xo = 0;
+    cheight = (g_glyphAb + g_glyphBb) * style.size;
+    uint16_t c2 = 0;
+    uint16_t len = strlen(string);
+    uint16_t n = 0;
+    while (n < len && c2 == 0) c2 = (uint8_t)string[n++];
+    if ((c2 >= g_gfxFont->first) && (c2 <= g_gfxFont->last)) {
+      c2 -= g_gfxFont->first;
+      const Gfx2DGlyph* glyph = &(g_gfxFont->glyph[c2]);
+      xo = (int8_t)(glyph->xOffset * style.size);
+      if (xo > 0) xo = 0;
+      else cwidth -= xo;
+      fillRect(t, poX + xo, poY - g_glyphAb * style.size, cwidth, cheight, style.bgColor);
+    }
+  }
+
+  int32_t sumX = 0;
+  uint16_t len = strlen(string);
+  uint16_t n = 0;
+  while (n < len) {
+    uint16_t uniCode = (uint8_t)string[n++];  // _utf8 disabled: identity
+    if (!uniCode) break;
+    sumX += gfxDrawChar(t, uniCode, poX + sumX, poY, style);
   }
 }
 

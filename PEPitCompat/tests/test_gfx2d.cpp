@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cmath>
 #include <filesystem>
 #include <ios>
 #include <string>
@@ -18,6 +19,8 @@
 #include "gfx2d.hpp"
 #include "SD_MMC.h"
 #include "sdHandler.h"
+#include "TFT_eSPI.h"
+#include "hardware/MyFont.h"  // Font5x7Fixed (const => internal linkage per TU)
 #include "golden_scenes.hpp"
 #include "test_helpers.h"
 
@@ -51,9 +54,31 @@ std::vector<uint16_t> renderGfx2d(const GfxScene& scene) {
         gfx2d::gfxBlitSprite(t, gfx2d::gfxSpriteAt(op.p[0]), op.p[1], op.p[2], op.p[3],
                              op.alpha, op.p[4], op.p[5], op.p[6], op.p[7], op.flags);
         break;
-      case OP_TEXT:
-        // Text parity lands with the gfx2d text renderer (Phase 1, later step).
+      case OP_BLIT_SCALED: {
+        gfx2d::Gfx2DVector2D pos = {op.f[0], op.f[1]};
+        gfx2d::Gfx2DVector2D scale = {op.f[2], op.f[3]};
+        gfx2d::gfxBlitSpriteScaled(t, gfx2d::gfxSpriteAt(op.p[0]), &pos, &scale, op.flags,
+                                   op.p[3], op.p[4], op.p[5], op.p[6], op.alpha);
         break;
+      }
+      case OP_BLIT_XFORM: {
+        // Game-wrapper matrix formula: {c*scaleX, -s, s, c*scaleY}.
+        float c = cosf(op.f[2]), s = sinf(op.f[2]);
+        gfx2d::Gfx2DMatrix2D m = {c * op.f[3], -s, s, c * op.f[4]};
+        gfx2d::Gfx2DVector2D pos = {op.f[0], op.f[1]};
+        gfx2d::gfxBlitSpriteTransformed(t, gfx2d::gfxSpriteAt(op.p[0]), &pos, &m, op.flags,
+                                        op.p[3], op.p[4], op.p[5], op.p[6], op.alpha);
+        break;
+      }
+      case OP_TEXT: {
+        gfx2d::TextStyle style;
+        style.color = (uint16_t)op.color;
+        style.bgColor = (uint16_t)op.color;  // fork setTextColor(c) sets fg==bg
+        style.size = op.p[2] > 0 ? (uint8_t)op.p[2] : (uint8_t)scene.textSize;
+        style.datum = op.p[3] >= 0 ? (uint8_t)op.p[3] : (uint8_t)scene.textDatum;
+        gfx2d::gfxDrawString(t, scene.strings + op.strIdx, op.p[0], op.p[1], style);
+        break;
+      }
     }
   }
   return fb;
@@ -94,6 +119,7 @@ std::vector<uint16_t> loadGolden(const std::string& name) {
 TEST_CASE("gfx2d primitives match fork goldens byte-for-byte", "[gfx2d][parity]") {
   std::string sdRoot = makeSdRoot("gfx2d_parity");
   copySceneFixtures(sdRoot);
+  gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
 
   for (int s = 0; s < kSceneCount; s++) {
     const GfxScene& scene = kScenes[s];
