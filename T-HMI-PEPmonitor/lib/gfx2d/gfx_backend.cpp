@@ -2,9 +2,11 @@
 
 #if defined(ESP32) || defined(ESP_PLATFORM)
 
-#include <TFT_eSPI.h>
-
-extern TFT_eSPI tft;  // defined in gfxHandler.cpp (extern in gfxHandler.hpp)
+// Panel-present seam: the firmware display layer (gfxHandler.cpp) provides
+// this free function over the existing i80 panel DMA. gfx2d stays
+// TFT_eSPI-free — the engine never sees the panel driver, only this hook.
+extern "C" bool panelPresentRectI80(int32_t x, int32_t y, int32_t w, int32_t h,
+                                    const uint16_t* pixels);
 
 namespace gfx2d {
 
@@ -12,14 +14,12 @@ bool gfxBackendInit() { return true; }
 
 bool gfxBackendPresentStrip(int32_t x, int32_t y, int32_t w, int32_t h,
                             const uint16_t* pixels) {
-  if (!pixels || w <= 0 || h <= 0) return false;
-  return tft.pushRectI80(x, y, w, h, const_cast<uint16_t*>(pixels));
+  return panelPresentRectI80(x, y, w, h, pixels);
 }
 
 bool gfxBackendOverlayRect(int32_t x, int32_t y, int32_t w, int32_t h,
                            const uint16_t* pixels) {
-  if (!pixels || w <= 0 || h <= 0) return false;
-  return tft.pushRectI80(x, y, w, h, const_cast<uint16_t*>(pixels));
+  return panelPresentRectI80(x, y, w, h, pixels);
 }
 
 }  // namespace gfx2d

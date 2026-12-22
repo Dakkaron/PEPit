@@ -46,6 +46,16 @@ TFT_eSprite spr = TFT_eSprite(&tft);
 #define SYSTEM_STATS_SPRITE_COUNT 6
 static TFT_eSprite* systemStatsSprites = nullptr;
 
+/* gfx2d present seam: the 2D engine calls this free function to push a rect
+ * to the panel, so lib/gfx2d never includes TFT_eSPI. Thin wrapper over the
+ * existing i80 panel DMA (reused asset; no driver change). Declared in
+ * gfx_backend.cpp; C linkage so the engine stays TFT_eSPI-free. */
+extern "C" bool panelPresentRectI80(int32_t x, int32_t y, int32_t w, int32_t h,
+                                    const uint16_t* pixels) {
+  if (!pixels || w <= 0 || h <= 0) return false;
+  return tft.pushRectI80(x, y, w, h, const_cast<uint16_t*>(pixels));
+}
+
 void initGfxHandler() {
   tft.writecommand(0x11);
   tft.fillScreen(TFT_BLACK);
