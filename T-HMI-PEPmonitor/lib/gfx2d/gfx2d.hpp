@@ -120,6 +120,13 @@ struct TextStyle {
 
 void gfxSetFreeFont(const Gfx2DFont* font);
 void gfxDrawString(Target& t, const char* str, int32_t x, int32_t y, const TextStyle& style);
+// Shaded text: a shadow grid in `shadeColor` over +/-shadeStrength (step 2),
+// then the main text in `style.color`. gfx2d equivalent of the fork's
+// printShaded for the C++ UI re-platform; placement follows the gfx2d
+// gfxDrawString convention (datum/baseline), consistent with other gfx2d text.
+void gfxDrawStringShaded(Target& t, const char* str, int32_t x, int32_t y,
+                         int8_t shadeStrength, const TextStyle& style,
+                         uint16_t shadeColor);
 // Fork textWidth FreeFont branch — note: NOT size-scaled (matches fork).
 int32_t gfxTextWidth(const char* str);
 

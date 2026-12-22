@@ -999,4 +999,18 @@ void gfxDrawString(Target& t, const char* string, int32_t poX, int32_t poY, cons
   }
 }
 
+void gfxDrawStringShaded(Target& t, const char* str, int32_t x, int32_t y,
+                         int8_t shadeStrength, const TextStyle& style,
+                         uint16_t shadeColor) {
+  TextStyle shadow = style;
+  shadow.color = shadeColor;
+  shadow.bgColor = shadeColor;
+  for (int32_t xo = -(int32_t)shadeStrength; xo <= shadeStrength; xo += 2) {
+    for (int32_t yo = -(int32_t)shadeStrength; yo <= shadeStrength; yo += 2) {
+      gfxDrawString(t, str, x + xo, y + yo, shadow);
+    }
+  }
+  gfxDrawString(t, str, x, y, style);
+}
+
 }  // namespace gfx2d
