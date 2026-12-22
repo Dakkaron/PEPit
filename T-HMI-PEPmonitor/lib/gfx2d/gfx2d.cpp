@@ -501,6 +501,80 @@ bool gfxSpriteLoadAnim(Sprite& s, const char* path, int16_t animFrames,
   return gfxSpriteLoadAnimBmp(&s, 1, path, options, maskColor);
 }
 
+// Raw-buffer BMP loader (engine3d textures): same header/parse path as
+// gfxSpriteLoadAnimBmp (count 1) but allocates through the caller's function
+// and returns a flat RGB565 buffer the caller owns/frees. parseBitmapLine is
+// shared, so mask-bake + key-pixel green-bit-flip parity with the fork holds.
+bool gfxLoadBmpPixels(const char* path, uint8_t options, uint16_t maskColor,
+                      void* (*alloc)(size_t), uint16_t** outPixels,
+                      int16_t* outW, int16_t* outH) {
+  if (!path || !alloc || !outPixels || !outW || !outH) return false;
+  fs::File bmpFS = SD_MMC.open(path);
+  if (!bmpFS) {
+    bmpFS = SD_MMC.open(path);  // fork retries once
+    if (!bmpFS) return false;
+  }
+  uint16_t headerBytes = read16(bmpFS);
+  if (headerBytes != 0x4D42) {
+    bmpFS.close();
+    return false;
+  }
+  read32(bmpFS);
+  read32(bmpFS);
+  uint32_t seekOffset = read32(bmpFS);
+  read32(bmpFS);
+  uint16_t w = read32(bmpFS);
+  uint16_t h = read32(bmpFS);
+  if (w < 1 || h < 1) {
+    bmpFS.close();
+    return false;
+  }
+  uint16_t colorPanes = read16(bmpFS);
+  uint16_t bitDepth = read16(bmpFS);
+  uint16_t compression = read16(bmpFS);
+  if (!((colorPanes == 1) &&
+        (((bitDepth == 16) && (compression == 3)) ||
+         ((bitDepth == 24) && (compression == 0)) ||
+         ((bitDepth == 32) && (compression == 3))))) {
+    bmpFS.close();
+    return false;
+  }
+  uint8_t bytesPerPixel = bitDepth / 8;
+  bool hasAlpha = (bitDepth == 32);
+  uint16_t padding = 0;
+  if (bitDepth == 16) {
+    bmpFS.seek(BMP16_ALPHA_FLAG_OFFSET);
+    hasAlpha = bmpFS.read() == 0x80;
+    padding = (4 - ((w * 2) & 0b11)) & 0b11;
+  } else if (bitDepth == 24) {
+    padding = (4 - ((w * 3) & 0b11)) & 0b11;
+  }
+  bmpFS.seek(seekOffset);
+
+  uint16_t* pixels = (uint16_t*)alloc((size_t)w * h * sizeof(uint16_t));
+  if (!pixels) {
+    bmpFS.close();
+    return false;
+  }
+  std::vector<uint8_t> lineBuffer((size_t)w * bytesPerPixel + padding);
+  for (uint16_t row = 0; row < h; row++) {
+    parseBitmapLine(&bmpFS, lineBuffer.data(), bytesPerPixel, w, hasAlpha,
+                    padding, maskColor, options & GFX2D_DITHER_TRANSPARENCY,
+                    row & 0x01);
+    if (options & GFX2D_FLIPPED_H) {
+      std::reverse((uint16_t*)lineBuffer.data(),
+                   ((uint16_t*)lineBuffer.data()) + w);
+    }
+    uint16_t dstRow = (options & GFX2D_FLIPPED_V) ? row : (h - 1 - row);
+    memcpy(pixels + (size_t)dstRow * w, lineBuffer.data(), (size_t)w * 2);
+  }
+  bmpFS.close();
+  *outPixels = pixels;
+  *outW = (int16_t)w;
+  *outH = (int16_t)h;
+  return true;
+}
+
 // ---- blit (port of gfxHandler::drawSprite + fork pushToSprite) ----
 
 namespace {

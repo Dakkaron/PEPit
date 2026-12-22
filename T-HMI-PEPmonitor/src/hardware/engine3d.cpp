@@ -238,7 +238,6 @@ static inline size_t viewVertsSpan3D(uint16_t vc) {
 static inline size_t meshVtxSpan3D(uint16_t vc) {
   return ((size_t)vc * sizeof(MeshVertex3D) + 63) & ~(size_t)63;
 }
-static TFT_eSprite* textureSprites3D = nullptr;
 static TriDraw3D* drawList3D = nullptr;
 static int16_t* bucketHeads3D = nullptr;
 static int16_t* bucketRevHeads3D = nullptr;
@@ -446,8 +445,7 @@ static bool ensureWorld3D() {
   drawList3D = (TriDraw3D*)heap_caps_malloc(sizeof(TriDraw3D) * WORLD3D_MAX_TRIANGLES, MALLOC_CAP_SPIRAM);
   bucketHeads3D = (int16_t*)heap_caps_malloc(sizeof(int16_t) * BUCKET3D_COUNT, MALLOC_CAP_SPIRAM);
   bucketRevHeads3D = (int16_t*)heap_caps_malloc(sizeof(int16_t) * BUCKET3D_COUNT, MALLOC_CAP_SPIRAM);
-  textureSprites3D = (TFT_eSprite*)heap_caps_malloc(sizeof(TFT_eSprite) * TEXTURE3D_LIMIT, MALLOC_CAP_SPIRAM);
-  if (!drawList3D || !bucketHeads3D || !bucketRevHeads3D || !textureSprites3D) {
+  if (!drawList3D || !bucketHeads3D || !bucketRevHeads3D) {
     Serial.println("engine3d: failed to allocate world memory in PSRAM!");
     return false;
   }
@@ -457,9 +455,6 @@ static bool ensureWorld3D() {
 #if ENGINE3D_OVERDRAW_STATS
   if (!overdrawBuf3D) overdrawBuf3D = (uint8_t*)heap_caps_malloc(320 * 240, MALLOC_CAP_SPIRAM);
 #endif
-  for (int16_t i = 0; i < TEXTURE3D_LIMIT; i++) {
-    new (&textureSprites3D[i]) TFT_eSprite(&tft);
-  }
   setupDefaultCamera3D();
   world3DReady = true;
   return true;
@@ -1130,29 +1125,26 @@ int16_t loadMesh3D(String path) {
 }
 
 
+// Texture pixel allocator: internal RAM preferred (random-access sampling must
+// not touch the PSRAM bus the mesh streams/blit saturate), PSRAM fallback —
+// matches the old setPsram(false) behaviour. gfx2d parses the BMP into this.
+static void* allocTexturePixels(size_t bytes) {
+  void* p = heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL);
+  if (!p) p = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
+  return p;
+}
+
 int16_t loadTexture3D(String path) {
   if (!ensureWorld3D()) return -1;
   for (int16_t i = 0; i < TEXTURE3D_LIMIT; i++) {
     if (textures3D[i].inUse) continue;
-    TFT_eSprite* s = &textureSprites3D[i];
-    if (s->created()) s->deleteSprite();
-    s->setColorDepth(16);
-    // Texture sampling is random access: keep the pixel buffers in internal
-    // RAM so they never touch the PSRAM bus the mesh streams and blit saturate.
-    s->setPsram(false);
-    if (!loadBmp(s, path) && !s->created()) {
-      s->setPsram(true); // internal heap exhausted: fall back to PSRAM
-      if (!loadBmp(s, path)) {
-        Serial.println("engine3d: failed to load texture " + path);
-        return -1;
-      }
-    }
-    const uint16_t* pixels = (const uint16_t*)s->getPointer();
-    int16_t w = s->width();
-    int16_t h = s->height();
-    if (!pixels || w < 1 || h < 1) {
-      s->deleteSprite();
-      Serial.println("engine3d: texture has no usable pixel buffer: " + path);
+    // gfx2d parses the BMP into an internal-RAM-preferred buffer (no
+    // TFT_eSprite); mask 0x0000 matches the fork loadBmpAnim TFT_BLACK default.
+    uint16_t* pixels = nullptr;
+    int16_t w = 0, h = 0;
+    if (!gfx2d::gfxLoadBmpPixels(path.c_str(), 0, 0x0000, allocTexturePixels,
+                                 &pixels, &w, &h) || w < 1 || h < 1) {
+      Serial.println("engine3d: failed to load texture " + path);
       return -1;
     }
     textures3D[i].pixels = pixels;
@@ -1176,8 +1168,7 @@ bool freeTexture3D(int16_t handle) {
     return false;
   int16_t idx = handle - TEXTURE3D_HANDLE_BASE;
   if (!textures3D[idx].inUse) return false;
-  TFT_eSprite* s = &textureSprites3D[idx];
-  if (s->created()) s->deleteSprite();
+  if (textures3D[idx].pixels) heap_caps_free((void*)textures3D[idx].pixels);
   memset(&textures3D[idx], 0, sizeof(Texture3D));
   for (int16_t mi = 0; mi < MESH3D_LIMIT; mi++) {
     if (meshes3D[mi].inUse && meshes3D[mi].textureIndex == idx) {
@@ -1949,7 +1940,7 @@ void resetWorld3D() {
   }
   if (world3DReady) {
     for (int16_t i = 0; i < TEXTURE3D_LIMIT; i++) {
-      if (textures3D[i].inUse && textureSprites3D[i].created()) textureSprites3D[i].deleteSprite();
+      if (textures3D[i].pixels) heap_caps_free((void*)textures3D[i].pixels);
     }
   }
   memset(textures3D, 0, sizeof(textures3D));

@@ -2,6 +2,7 @@
 #define GFX2D_HPP
 
 #include <cstdint>
+#include <cstddef>
 
 // gfx2d — unified 2D engine (TASK_INFO/stripstreaming spec §5).
 // Single source shared by device (T-HMI-PEPmonitor) and host (PEPitCompat).
@@ -68,6 +69,13 @@ bool gfxSpriteLoadAnim(Sprite& s, const char* path, int16_t animFrames,
 // loadBmpAnim semantics; gfxSpriteLoadBmp is the N=1 case).
 bool gfxSpriteLoadAnimBmp(Sprite* records, int16_t count, const char* path,
                           uint8_t options, uint16_t maskColor);
+// Load a BMP into a freshly-allocated RGB565 buffer via the caller's allocator
+// (engine3d passes an internal-RAM-preferred allocator for texture sampling;
+// host passes malloc). The caller frees with its own free. Fills outPixels/
+// outW/outH on success; returns false on open/header/alloc/parse failure.
+bool gfxLoadBmpPixels(const char* path, uint8_t options, uint16_t maskColor,
+                      void* (*alloc)(size_t), uint16_t** outPixels,
+                      int16_t* outW, int16_t* outH);
 
 // ---- blit (gfxHandler::drawSprite semantics) ----
 // Blit flags mirror gfxHandler.hpp ALIGN_*/TRANSP_MASK.
