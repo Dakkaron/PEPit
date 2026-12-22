@@ -13,6 +13,10 @@
 
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <ios>
+#include <string>
 #include <vector>
 
 #include "gfx2d.hpp"
@@ -22,6 +26,7 @@
 #include "engine3d.hpp"
 #include "hardware/gfxHandler.hpp"
 #include "hardware/MyFont.h"  // Font5x7Fixed (const => internal linkage per TU)
+#include "test_helpers.h"
 
 extern DISPLAY_T* luaFramebuffer;
 
@@ -150,4 +155,70 @@ TEST_CASE("lua recorder: Print/Println record a TEXT op at the cursor",
   REQUIRE(B.spr.getCursorY() == 40 + B.spr.fontHeight());
 
   luaGfxRecorderEnable(false);
+}
+TEST_CASE("lua recorder: sprite blit parity (plain/scaled/xform + offscreen target)",
+          "[lua][recorder][sprite]") {
+  initLua();
+
+  // Fixture BMPs: copy from the dragon gfx dir into the SD root; the script
+  // addresses them root-relative (luaGamePath is empty on host).
+  auto root = pepit_test::makeSdRoot("lua_recorder_sprites");
+  for (const char* name : {"flame.bmp", "ground.bmp"}) {
+    std::ifstream in(std::string(GFX2D_FIXTURE_DIR) + "/" + name, std::ios::binary);
+    REQUIRE(in.is_open());
+    std::ofstream out((root / name).string(), std::ios::binary);
+    out << in.rdbuf();
+  }
+
+  FrameBuffers A, B;
+  REQUIRE(A.fb != nullptr);
+  REQUIRE(B.fb != nullptr);
+  std::memset(A.fb, 0, (size_t)kW * kH * 2);
+  std::memset(B.fb, 0, (size_t)kW * kH * 2);
+  setWorld3DStrip3D(true);
+
+  const char* script =
+      "FillSprite(0x0000)\n"
+      "s = LoadSprite(\"/flame.bmp\", 0, 0xF800)\n"
+      "DrawSprite(s, 20, 20)\n"
+      "DrawSprite(s, 100, 60, {scaleX=2.0, scaleY=1.5})\n"
+      "DrawSprite(s, 200, 100, {angle=0.7, alpha=0.8})\n"
+      "t = LoadSprite(\"/ground.bmp\", 0, -1)\n"
+      "SetDrawTargetSprite(t)\n"
+      "FillRect(0, 0, 16, 16, 0x07E0)\n"
+      "DrawFastHLine(0, 8, 16, 0xF800)\n"
+      "SetDrawTargetFramebuffer()\n"
+      "DrawSprite(t, 40, 180)\n"
+      "if s < 0 or t < 0 then error(\"sprite load failed\") end\n";
+
+  // Pass A: fork loads + draws directly.
+  luaGfxRecorderEnable(false);
+  luaFramebuffer = luaDisplay = &A.spr;
+  REQUIRE(lua_dostring(script, "lua-sprites-passA").isEmpty());
+
+  // Pass B: record, then the 2D-only fallback (no RenderWorld) replays into
+  // B's buffer at blit time.
+  luaGfxRecorderEnable(true);
+  gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
+  luaFramebuffer = luaDisplay = &B.spr;
+  REQUIRE(lua_dostring(script, "lua-sprites-passB").isEmpty());
+  REQUIRE(gfx2d::gfx2dAppRecorder().cmdCount > 0);
+  blitWorld3DFrame3D(&B.spr);
+
+  // Sanity: both frames must actually contain sprite pixels (a silent
+  // handle failure would otherwise "pass" as trivial parity).
+  auto nonBlack = [](const uint16_t* fb) {
+    int n = 0;
+    for (size_t i = 0; i < (size_t)kW * kH; i++) n += (fb[i] != 0) ? 1 : 0;
+    return n;
+  };
+  REQUIRE(nonBlack(A.fb) > 500);
+  REQUIRE(nonBlack(B.fb) > 500);
+
+  compare(std::vector<uint16_t>(A.fb, A.fb + (size_t)kW * kH),
+          std::vector<uint16_t>(B.fb, B.fb + (size_t)kW * kH),
+          "sprite blits: direct vs record/replay");
+
+  luaGfxRecorderEnable(false);
+  setWorld3DStrip3D(false);
 }
