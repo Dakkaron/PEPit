@@ -225,6 +225,10 @@ void presentStrip3D(int32_t y, int32_t h, const uint16_t* pixels);
 // no-ops-or-drain while strip mode is on.
 void setWorld3DStrip3D(bool enabled);
 void setWorld3DBG3D(uint32_t color);
+// Phase 3.5 early-Z (spec 4.5): per-strip depth buffer, runtime toggle,
+// default ON (re-armed by resetWorld3D). Strip mode only; the legacy
+// full-frame path always paints back-to-front.
+void setWorld3DZBuffer3D(bool enabled);
 void setWorld3DI80Push3D(bool enabled);
 void setWorld3DSplitXf3D(bool enabled);
 // Frame start in place of fillSprite(TFT_BLACK); in mask mode this only clears

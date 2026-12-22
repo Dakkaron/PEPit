@@ -157,6 +157,7 @@ typedef struct {
   const uint16_t* tex;    // null unless textured
   int16_t texW, texH, texMask;
   int16_t next;
+  int16_t nextRev;          // early-Z near->far walk: insertion-order chain per bucket
   float zKey;
   int8_t orderOff;
   uint8_t zBand;            // 1 = plane quad: binned in the reserved high bucket band
@@ -240,6 +241,7 @@ static inline size_t meshVtxSpan3D(uint16_t vc) {
 static TFT_eSprite* textureSprites3D = nullptr;
 static TriDraw3D* drawList3D = nullptr;
 static int16_t* bucketHeads3D = nullptr;
+static int16_t* bucketRevHeads3D = nullptr;
 static int32_t drawCount3D = 0;
 static float ambient3D[3] = {0.5f, 0.5f, 0.5f};
 static int8_t shadingMode3D = SHADING3D_VERTEX; // world default; -1 on an entity inherits it
@@ -284,6 +286,16 @@ static int32_t bandY03D = 0, bandY13D = 0x7FFFFFFF;
 static bool stripMode3D = false;
 static uint32_t stripBG3D = 0x0000;  // logical RGB565; stored panel-ordered
 static uint16_t* stripBuf3D = nullptr;
+/* Phase 3.5 early-Z (spec 4.5): per-strip quantized view-Z, 0xFFFF = untouched.
+ * zBufEnabled3D is the runtime toggle (default ON, re-armed by resetWorld3D);
+ * zTest3D is only set during a strip draw. zScale/zOff normalize this frame's
+ * drawn depth range (zLo..zHi) to 16 bits. */
+static bool zBufEnabled3D = true;
+static uint16_t* stripZBuf3D = nullptr;
+static float zScaleFrame3D = 0.0f;
+static float zOffFrame3D = 0.0f;
+static bool zTest3D = false;
+static bool zWrite3D = false;  // opaque pass writes depth; keyed pass is read-only
 #define H_STRIP3D 16  // Q7
 
 static bool w3dMaskActive3D = false;
@@ -429,8 +441,9 @@ static bool ensureWorld3D() {
   if (world3DReady) return true;
   drawList3D = (TriDraw3D*)heap_caps_malloc(sizeof(TriDraw3D) * WORLD3D_MAX_TRIANGLES, MALLOC_CAP_SPIRAM);
   bucketHeads3D = (int16_t*)heap_caps_malloc(sizeof(int16_t) * BUCKET3D_COUNT, MALLOC_CAP_SPIRAM);
+  bucketRevHeads3D = (int16_t*)heap_caps_malloc(sizeof(int16_t) * BUCKET3D_COUNT, MALLOC_CAP_SPIRAM);
   textureSprites3D = (TFT_eSprite*)heap_caps_malloc(sizeof(TFT_eSprite) * TEXTURE3D_LIMIT, MALLOC_CAP_SPIRAM);
-  if (!drawList3D || !bucketHeads3D || !textureSprites3D) {
+  if (!drawList3D || !bucketHeads3D || !bucketRevHeads3D || !textureSprites3D) {
     Serial.println("engine3d: failed to allocate world memory in PSRAM!");
     return false;
   }
@@ -1945,6 +1958,7 @@ void resetWorld3D() {
   w3dMaskActive3D = false;
   w3dDrawMask3D = nullptr;
   stripMode3D = false;  // strip streaming is a per-game setting, like the viewport
+  zBufEnabled3D = true;  // spec 4.5: early-Z defaults ON, re-armed per world reset
   setWorld3DViewport3D(0, 0, 0, 0); // viewport is a per-game setting
   setupDefaultCamera3D();
 }
@@ -3951,6 +3965,7 @@ void updateWorld3D(DISPLAY_T* display) {
   bool dynamicLighting = activeLightCount > 0;
 
   memset(bucketHeads3D, 0xFF, sizeof(int16_t) * BUCKET3D_COUNT);
+  memset(bucketRevHeads3D, 0xFF, sizeof(int16_t) * BUCKET3D_COUNT);
   // Buckets span the actually-drawn depth range, not near..far: with a large
   // farPlane the bucket width exceeds the gap between adjacent surfaces and
   // small view rotations flip draw order (flicker).
@@ -4171,6 +4186,30 @@ void updateWorld3D(DISPLAY_T* display) {
     d->next = bucketHeads3D[bucket];
     bucketHeads3D[bucket] = (int16_t)i;
   }
+  /* Reverse chains (insertion order) for the early-Z near->far opaque walk:
+   * the painter's within-bucket winner is the LAST-drawn entry (the list
+   * tail = first inserted); drawing insertion-order first with a strict
+   * depth test reproduces that tie resolution exactly. */
+  for (int32_t b = 0; b < BUCKET3D_COUNT; b++) {
+    int16_t idx = bucketHeads3D[b];
+    int16_t revHead = -1;
+    while (idx >= 0) {
+      drawList3D[idx].nextRev = revHead;
+      revHead = idx;
+      idx = drawList3D[idx].next;
+    }
+    bucketRevHeads3D[b] = revHead;
+  }
+  /* Early-Z normalization range: zLo/zHi already span every drawn quad,
+   * billboard and plane vertex average. Empty frame -> scale 0 (zq pins to 0;
+   * nothing rasterizes anyway). */
+  if (zHi > zLo) {
+    zScaleFrame3D = 65534.0f / (zHi - zLo);
+    zOffFrame3D = -zLo * zScaleFrame3D;
+  } else {
+    zScaleFrame3D = 0.0f;
+    zOffFrame3D = 0.0f;
+  }
   if (perf3DEnabled) {
     int64_t perfT1 = esp_timer_get_time();
     perf3D.bucketUs += (int32_t)(perfT1 - perfSub3D);
@@ -4196,6 +4235,21 @@ static inline uint16_t sampleTexel3D(const uint16_t* tex, int32_t tw, int32_t th
   // TFT_eSPI 16bpp sprite buffers hold RGB565 byteswapped (as stored by loadBmp
   // and the sprite draw calls in gfxHandler) — unswap before channel math
   return __builtin_bswap16(tex[ty * tw + tx]);
+}
+
+/* Phase 3.5 early-Z (spec 4.5): f is the interpolated view-Z; the zbuf entry
+ * is the stored nearest depth, 0xFFFF = untouched (valid zq tops out at
+ * 65534 so the sentinel stays distinct). Opaque fragments (write) use a
+ * STRICT test — equal depth loses to the already-stored fragment, which the
+ * near->far insertion-order walk draws first, matching the painter's
+ * last-drawn-wins tie rule. The keyed pass (read-only) keeps the lenient
+ * test: equal depth composites over opaque as the painter does. */
+static inline bool zPass3D(uint16_t* zrow, int32_t x, float f, bool write) {
+  int32_t zq = (int32_t)((f + zOffFrame3D) * zScaleFrame3D);
+  if (zq < 0) zq = 0; else if (zq > 65534) zq = 65534;
+  if (write ? (zq >= (int32_t)zrow[x]) : (zq > (int32_t)zrow[x])) return false;
+  if (write) zrow[x] = (uint16_t)zq;
+  return true;
 }
 
 static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
@@ -4326,6 +4380,21 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
       float inv = 256.0f * fastRecip3D((float)dy12);
       sCu = (u2 - u1) * inv; sCv = (v2 - v1) * inv; sCw = (w2 - w1) * inv;
     }
+  } else if (zTest3D) {
+    /* Early-Z: flat/Gouraud modes carry no UVs, but the depth test needs the
+     * interpolated iz — W-only slopes (rz is populated for every mode). */
+    if (dy02 > 0) {
+      float inv = 256.0f * fastRecip3D((float)dy02);
+      sAw = (w2 - w0) * inv;
+    }
+    if (dy01 > 0) {
+      float inv = 256.0f * fastRecip3D((float)dy01);
+      sBw = (w1 - w0) * inv;
+    }
+    if (dy12 > 0) {
+      float inv = 256.0f * fastRecip3D((float)dy12);
+      sCw = (w2 - w1) * inv;
+    }
   }
   float sAgx = 0, sAgy = 0, sBgx = 0, sBgy = 0, sCgx = 0, sCgy = 0;
   if (wantPos) {
@@ -4366,7 +4435,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
     if (dy12 > 0) for (int ch = 0; ch < 3; ch++) for (int kk = 0; kk < 3; kk++)
       sHyC[ch][kk] = ((int32_t)t->hybV[hIdx[2]][ch][kk] - (int32_t)t->hybV[hIdx[1]][ch][kk]) * 256 / dy12;
   }
-  if (wantColor || wantUV || wantPos || wantHyb) {
+  if (wantColor || wantUV || wantPos || wantHyb || zTest3D) {
     int32_t spanUp = (x0 + sAx * kUp) - (x0 + sBx * kUp);
     if (spanUp != 0) {
       float invSpan = 256.0f * fastRecip3D((float)spanUp);
@@ -4379,6 +4448,9 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
         float kUpF = (float)kUp;
         stepUpU = ((u0 + sAu * kUpF) - (u0 + sBu * kUpF)) * invSpan;
         stepUpV = ((v0 + sAv * kUpF) - (v0 + sBv * kUpF)) * invSpan;
+        stepUpW = ((w0 + sAw * kUpF) - (w0 + sBw * kUpF)) * invSpan;
+      } else if (zTest3D) {
+        float kUpF = (float)kUp;
         stepUpW = ((w0 + sAw * kUpF) - (w0 + sBw * kUpF)) * invSpan;
       }
       if (wantPos) {
@@ -4404,6 +4476,9 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
         float kDnAF = (float)kDnA, kDnCF = (float)kDnC;
         stepDnU = ((u0 + sAu * kDnAF) - (u1 + sCu * kDnCF)) * invSpan;
         stepDnV = ((v0 + sAv * kDnAF) - (v1 + sCv * kDnCF)) * invSpan;
+        stepDnW = ((w0 + sAw * kDnAF) - (w1 + sCw * kDnCF)) * invSpan;
+      } else if (zTest3D) {
+        float kDnAF = (float)kDnA, kDnCF = (float)kDnC;
         stepDnW = ((w0 + sAw * kDnAF) - (w1 + sCw * kDnCF)) * invSpan;
       }
       if (wantPos) {
@@ -4459,6 +4534,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
     if (px1 >= vpR3D) px1 = vpR3D - 1;
     if (px0 > px1) continue;
     uint16_t* row = fb3D + (sy - bandY03D) * fbW3D;
+    uint16_t* zrow = zTest3D ? (stripZBuf3D + (sy - bandY03D) * fbW3D) : nullptr;
     int32_t span = xR - xL;
     int32_t dist = px0 * 256 - xL;
     if (dist < 0) dist = 0;
@@ -4474,6 +4550,18 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
 
     switch (mode) {
       case 0: {
+        if (zTest3D) {
+          float awA = w0 + sAw * kA;
+          float awB = lower ? (w1 + sCw * kB) : (w0 + sBw * kB);
+          float curW = bIsLeft ? awB : awA;
+          float dW = lower ? stepDnW : stepUpW;
+          curW += dW * ((float)dist * 0.00390625f);
+          for (int32_t x = px0; x <= px1; x++) {
+            if (zPass3D(zrow, x, curW, zWrite3D)) { row[x] = flat565; OVERDRAW_COUNT(row, x); }
+            curW += dW;
+          }
+          break;
+        }
         for (int32_t x = px0; x <= px1; x++) { row[x] = flat565; OVERDRAW_COUNT(row, x); }
         break;
       }
@@ -4488,6 +4576,29 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
         int32_t curR = (bIsLeft ? arB : arA) + ((dR * dist) >> 8);
         int32_t curG = (bIsLeft ? agB : agA) + ((dG * dist) >> 8);
         int32_t curB = (bIsLeft ? abB : abA) + ((dB * dist) >> 8);
+        if (zTest3D) {
+          float awA = w0 + sAw * kA;
+          float awB = lower ? (w1 + sCw * kB) : (w0 + sBw * kB);
+          float curW = bIsLeft ? awB : awA;
+          float dW = lower ? stepDnW : stepUpW;
+          curW += dW * ((float)dist * 0.00390625f);
+          for (int32_t x = px0; x <= px1; x++) {
+            if (zPass3D(zrow, x, curW, zWrite3D)) {
+              int32_t r8 = curR >> 8;
+              int32_t g8 = curG >> 8;
+              int32_t b8 = curB >> 8;
+              if (r8 < 0) r8 = 0; else if (r8 > 255) r8 = 255;
+              if (g8 < 0) g8 = 0; else if (g8 > 255) g8 = 255;
+              if (b8 < 0) b8 = 0; else if (b8 > 255) b8 = 255;
+              row[x] = __builtin_bswap16((uint16_t)(((r8 >> 3) << 11) | ((g8 >> 2) << 5) | (b8 >> 3))); OVERDRAW_COUNT(row, x);
+            }
+            curR += dR;
+            curG += dG;
+            curB += dB;
+            curW += dW;
+          }
+          break;
+        }
         for (int32_t x = px0; x <= px1; x++) {
           int32_t r8 = curR >> 8;
           int32_t g8 = curG >> 8;
@@ -4517,6 +4628,10 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
         int32_t runStart = -1;
         for (int32_t x = px0; x <= px1; x++) {
           float f = (curW > 1e-12f) ? fastRecip3D(curW) : 0.0f;
+          if (zTest3D && !zPass3D(zrow, x, f, zWrite3D)) {
+            curUw += dUw; curVw += dVw; curW += dW;
+            continue;
+          }
           uint32_t smp = sampleTexel3D(texPix, texW, texH, texMask, (int32_t)(curUw * f), (int32_t)(curVw * f));
           if (keyed) {
             if (smp == key) {
@@ -4572,6 +4687,15 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
         int32_t runStart = -1;
         for (int32_t x = px0; x <= px1; x++) {
           float f = (curW > 1e-12f) ? fastRecip3D(curW) : 0.0f;
+          if (zTest3D && !zPass3D(zrow, x, f, zWrite3D)) {
+            curUw += dUw; curVw += dVw; curW += dW;
+            for (int ch = 0; ch < 3; ch++) for (int kk = 0; kk < 3; kk++) {
+              errHY[ch][kk] += dHYi[ch][kk];
+              curHY[ch][kk] += errHY[ch][kk] >> 8;
+              errHY[ch][kk] &= 255;
+            }
+            continue;
+          }
           int32_t uu = (int32_t)(curUw * f), vv = (int32_t)(curVw * f);
           int32_t tx = (uu * texW) >> 16, ty = (vv * texH) >> 16;
           if (texMask >= 0) { tx &= texMask; ty &= texMask; }
@@ -4643,6 +4767,11 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
         int32_t runStart = -1;
         for (int32_t x = px0; x <= px1; x++) {
           float f = (curW > 1e-12f) ? fastRecip3D(curW) : 0.0f;
+          if (zTest3D && !zPass3D(zrow, x, f, zWrite3D)) {
+            curUw += dUw; curVw += dVw; curW += dW;
+            curXw += dXw; curYw += dYw;
+            continue;
+          }
           int32_t uu = (int32_t)(curUw * f), vv = (int32_t)(curVw * f);
           int32_t tx = (uu * texW) >> 16, ty = (vv * texH) >> 16;
           if (texMask >= 0) { tx &= texMask; ty &= texMask; }
@@ -4875,6 +5004,11 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
               for (int ch = 0; ch < 3; ch++) sm3DMulSh(smMod3D[ch], smTex3D[ch], smLit3D[ch], 8);
 #endif
               for (int32_t k = k0; k < k1; k++) {
+                if (zTest3D) {
+                  const float wk = wS - dW * (float)(n - k);
+                  const float fk = (wk > 1e-12f) ? fastRecip3D(wk) : 0.0f;
+                  if (!zPass3D(zrow, xs + k, fk, zWrite3D)) continue;
+                }
                 const uint32_t r5 = (uint32_t)smMod3D[0][k];
                 const uint32_t g6 = (uint32_t)smMod3D[1][k];
                 const uint32_t b5 = (uint32_t)smMod3D[2][k];
@@ -4889,6 +5023,11 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
         int32_t runStart = -1;
         for (int32_t x = px0; x <= px1; x++) {
           float f = (curW > 1e-12f) ? fastRecip3D(curW) : 0.0f;
+          if (zTest3D && !zPass3D(zrow, x, f, zWrite3D)) {
+            curUw += dUw; curVw += dVw; curW += dW;
+            if (++xc >= gstep) { xc = 0; if (c0g < cMax - 1) c0g++; }
+            continue;
+          }
           int32_t uu = (int32_t)(curUw * f), vv = (int32_t)(curVw * f);
           int32_t tx = (uu * texW) >> 16, ty = (vv * texH) >> 16;
           if (texMask >= 0) { tx &= texMask; ty &= texMask; }
@@ -4981,6 +5120,11 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
           if (g8 < 0) g8 = 0; else if (g8 > 255) g8 = 255;
           if (b8 < 0) b8 = 0; else if (b8 > 255) b8 = 255;
           float f = (curW > 1e-12f) ? fastRecip3D(curW) : 0.0f;
+          if (zTest3D && !zPass3D(zrow, x, f, zWrite3D)) {
+            curR += dR; curG += dG; curB += dB;
+            curUw += dUw; curVw += dVw; curW += dW;
+            continue;
+          }
           uint32_t smp = sampleTexel3D(texPix, texW, texH, texMask, (int32_t)(curUw * f), (int32_t)(curVw * f));
           if (keyed) {
             if (smp == key) {
@@ -5013,6 +5157,34 @@ static void rasterTri3D(TriDraw3D* t) {
 }
 
 static void rasterBuckets3D() {
+  if (zTest3D) {
+    /* Early-Z (spec 4.5): opaque near->far, test-before-fetch, depth write;
+     * keyed/transparent far->near afterwards with a read-only test, so their
+     * back-to-front alpha order is unchanged. Plane-band quads are unkeyed
+     * and ride the opaque pass; per-pixel depth resolves them against the
+     * scene instead of the reserved-band paint-first rule. */
+    zWrite3D = true;
+    for (int32_t bucket = 0; bucket < BUCKET3D_COUNT; bucket++) {
+      int16_t idx = bucketRevHeads3D[bucket];
+      while (idx >= 0) {
+        TriDraw3D* d = &drawList3D[idx];
+        int16_t nextIdx = d->nextRev;
+        if (d->keyColor < 0) rasterTri3D(d);
+        idx = nextIdx;
+      }
+    }
+    zWrite3D = false;
+    for (int32_t bucket = BUCKET3D_COUNT - 1; bucket >= 0; bucket--) {
+      int16_t idx = bucketHeads3D[bucket];
+      while (idx >= 0) {
+        TriDraw3D* d = &drawList3D[idx];
+        int16_t nextIdx = d->next;
+        if (d->keyColor >= 0) rasterTri3D(d);
+        idx = nextIdx;
+      }
+    }
+    return;
+  }
   for (int32_t bucket = BUCKET3D_COUNT - 1; bucket >= 0; bucket--) {
     int16_t idx = bucketHeads3D[bucket];
     while (idx >= 0) {
@@ -5036,17 +5208,22 @@ static void drawWorld3DStrip3D(DISPLAY_T* display) {
     // Display geometry is fixed per game; first frame sizes the buffer.
     stripBuf3D = (uint16_t*)heap_caps_malloc((size_t)w * H_STRIP3D * sizeof(uint16_t),
                                              MALLOC_CAP_INTERNAL);
+    stripZBuf3D = (uint16_t*)heap_caps_malloc((size_t)w * H_STRIP3D * sizeof(uint16_t),
+                                              MALLOC_CAP_INTERNAL);
     if (!stripBuf3D) {
       Serial.println("engine3d: strip buffer allocation failed");
       return;
     }
+    if (!stripZBuf3D) Serial.println("engine3d: depth buffer allocation failed; painter fallback");
   }
   resolveViewport3D(w, h);  // projection + clip stay full-frame
   w3d3DFrameActive3D = true;
+  zTest3D = zBufEnabled3D && stripZBuf3D != nullptr;
   for (int32_t y0 = 0; y0 < h; y0 += H_STRIP3D) {
     int32_t y1 = (y0 + H_STRIP3D > h) ? h : (y0 + H_STRIP3D);
     gfx2d::Target t = gfx2d::makeTarget(stripBuf3D, (int16_t)w, (int16_t)(y1 - y0));
     gfx2d::fillScreen(t, stripBG3D);
+    if (zTest3D) memset(stripZBuf3D, 0xFF, (size_t)w * H_STRIP3D * sizeof(uint16_t));
     fb3D = stripBuf3D;
     fbW3D = w;
     bandY03D = y0;
@@ -5058,6 +5235,7 @@ static void drawWorld3DStrip3D(DISPLAY_T* display) {
     fb3D = nullptr;  // stray writes fail loudly instead of corrupting
     presentStrip3D(y0, y1 - y0, stripBuf3D);
   }
+  zTest3D = false;
   if (perf3DEnabled) perf3D.drawUs += (int32_t)(esp_timer_get_time() - perfT0);
 }
 
@@ -5067,6 +5245,10 @@ void setWorld3DStrip3D(bool enabled) {
 
 void setWorld3DBG3D(uint32_t color) {
   stripBG3D = color;
+}
+
+void setWorld3DZBuffer3D(bool enabled) {
+  zBufEnabled3D = enabled;
 }
 
 void drawWorld3D(DISPLAY_T* display) {
