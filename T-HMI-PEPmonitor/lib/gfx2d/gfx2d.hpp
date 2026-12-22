@@ -215,6 +215,35 @@ bool gfxRecBlitXform(Gfx2DRecorder& r, uint8_t layer, int32_t slot, float posX,
 bool gfxRecText(Gfx2DRecorder& r, uint8_t layer, const char* str, int32_t x,
                 int32_t y, uint32_t color, uint8_t size, uint8_t datum);
 
+// ---- native Mode7 / Race ops (spec 4.6, Q4: ported now, no escape hatch) ----
+// Mirror the firmware RoadColors/RoadDrawFlags/RoadDimensions field-for-field;
+// gameLua copies field-by-field at record time (gfx2d stays firmware-free).
+struct Gfx2DRoadColors {
+  uint16_t pavementA, pavementB, embankmentA, embankmentB, grassA, grassB;
+  uint16_t wallA, wallB, railA, railB, lamp, mountain, centerLine, sky;
+};
+struct Gfx2DRoadDrawFlags {
+  bool drawMountain, drawLamps, drawRails, drawCenterLine, drawTunnelDoors;
+};
+struct Gfx2DRoadDimensions {
+  float roadWidth, embankmentWidth, centerlineWidth, railingDistance;
+  float railingHeight, railingThickness, lampHeight;
+};
+
+// Mode7: texture = gfx2d sprite slot (view into the legacy pool). startY/endY
+// are the truncated int32 rows the legacy drawMode7 signature takes.
+bool gfxRecMode7(Gfx2DRecorder& r, uint8_t layer, int32_t slot, float camX,
+                 float camY, float cameraHeight, float yawAngle, float zoom,
+                 float horizonHeight, int32_t startY, int32_t endY);
+bool gfxRecRaceOutdoor(Gfx2DRecorder& r, uint8_t layer, int32_t x, int32_t y,
+                       float w, int32_t roadYOffset, float lastX, float lastW,
+                       const Gfx2DRoadColors& colors, const Gfx2DRoadDrawFlags& flags,
+                       const Gfx2DRoadDimensions& dims);
+bool gfxRecRaceTunnel(Gfx2DRecorder& r, uint8_t layer, int32_t x, int32_t y,
+                      float w, int32_t roadYOffset, float lastX, float lastW,
+                      const Gfx2DRoadColors& colors, const Gfx2DRoadDrawFlags& flags,
+                      const Gfx2DRoadDimensions& dims);
+
 // Replay: walks the list, executes commands whose layer bit is set in
 // layerMask (1 = UNDER only, 2 = OVER only, 3 = both). BG fills the target.
 void gfxReplay(const Gfx2DRecorder& r, Target& t, uint32_t layerMask,

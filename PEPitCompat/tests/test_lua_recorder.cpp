@@ -27,6 +27,7 @@
 #include "hardware/gfxHandler.hpp"
 #include "hardware/MyFont.h"  // Font5x7Fixed (const => internal linkage per TU)
 #include "test_helpers.h"
+#include <unistd.h>
 
 extern DISPLAY_T* luaFramebuffer;
 
@@ -218,6 +219,81 @@ TEST_CASE("lua recorder: sprite blit parity (plain/scaled/xform + offscreen targ
   compare(std::vector<uint16_t>(A.fb, A.fb + (size_t)kW * kH),
           std::vector<uint16_t>(B.fb, B.fb + (size_t)kW * kH),
           "sprite blits: direct vs record/replay");
+
+  luaGfxRecorderEnable(false);
+  setWorld3DStrip3D(false);
+}
+
+TEST_CASE("lua recorder: native Mode7/Race op parity (full-frame + band-clipped)",
+          "[lua][recorder][native]") {
+  initLua();
+
+  auto root = pepit_test::makeSdRoot("lua_recorder_native");
+  {
+    std::ifstream in(std::string(GFX2D_FIXTURE_DIR) + "/flame.bmp", std::ios::binary);
+    REQUIRE(in.is_open());
+    std::ofstream out((root / "flame.bmp").string(), std::ios::binary);
+    out << in.rdbuf();
+  }
+
+  FrameBuffers A, B, C;
+  REQUIRE(A.fb != nullptr);
+  REQUIRE(B.fb != nullptr);
+  REQUIRE(C.fb != nullptr);
+  for (uint16_t* fb : {A.fb, B.fb, C.fb}) std::memset(fb, 0, (size_t)kW * kH * 2);
+  setWorld3DStrip3D(true);
+
+  const char* script =
+      "FillSprite(0x0000)\n"
+      "s = LoadSprite(\"/flame.bmp\", 0, -1)\n"
+      "if s < 0 then error(\"sprite load failed\") end\n"
+      "SetRoadColors(0x5AEB, 0x8410, 0xF800, 0xFFFF, 0x94A0, 0xCE80, 0xBDF7,\n"
+      "              0xCE59, 0xBDF7, 0xCE59, 0xFFFF, 0x7BEF, 0xFFFF)\n"
+      "SetRoadDrawFlags(true, true, true, true, true)\n"
+      "SetRoadDimensions(0.5, 0.2, 0.05, 0.3, 0.4, 0.1, 0.6)\n"
+      "DrawRaceTunnel(160, 150, 30.0, 13, 159.0, 31.0)\n"
+      "DrawRaceOutdoor(160, 215, 40.0, 13, 158.0, 42.0)\n"
+      "DrawMode7(s, 0.0, 0.0, 5.0, 0.3, 1.5, 100.0, 120.0, 239.0)\n";
+
+  // Pass A: legacy direct (drawMode7 spawns its core-0 task on host too;
+  // the handshake gives full row coverage, settle before reading).
+  luaGfxRecorderEnable(false);
+  luaFramebuffer = luaDisplay = &A.spr;
+  REQUIRE(lua_dostring(script, "native-passA").isEmpty());
+  usleep(100 * 1000);
+
+  // Pass B: record, then the 2D-only fallback replays full-frame at blit.
+  luaGfxRecorderEnable(true);
+  gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
+  luaFramebuffer = luaDisplay = &B.spr;
+  REQUIRE(lua_dostring(script, "native-passB").isEmpty());
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  REQUIRE(rec.cmdCount >= 3);
+  blitWorld3DFrame3D(&B.spr);
+
+  // Pass C: band-clipped replay (yBase kernel path), reconstructed per band.
+  std::vector<uint16_t> strip((size_t)kW * 16);
+  gfx2d::Target t = gfx2d::makeTarget(strip.data(), (int16_t)kW, 16);
+  for (int y0 = 0; y0 < kH; y0 += 16) {
+    gfx2d::gfxReplay(rec, t, 3, y0);
+    std::memcpy(C.fb + (size_t)y0 * kW, strip.data(), (size_t)kW * 16 * 2);
+  }
+
+  auto nonBlack = [](const uint16_t* fb) {
+    int n = 0;
+    for (size_t i = 0; i < (size_t)kW * kH; i++) n += (fb[i] != 0) ? 1 : 0;
+    return n;
+  };
+  REQUIRE(nonBlack(A.fb) > 500);
+  REQUIRE(nonBlack(B.fb) > 500);
+  REQUIRE(nonBlack(C.fb) > 500);
+
+  compare(std::vector<uint16_t>(A.fb, A.fb + (size_t)kW * kH),
+          std::vector<uint16_t>(B.fb, B.fb + (size_t)kW * kH),
+          "native ops: direct vs full-frame replay");
+  compare(std::vector<uint16_t>(A.fb, A.fb + (size_t)kW * kH),
+          std::vector<uint16_t>(C.fb, C.fb + (size_t)kW * kH),
+          "native ops: direct vs band-clipped replay");
 
   luaGfxRecorderEnable(false);
   setWorld3DStrip3D(false);

@@ -96,6 +96,34 @@ static void luaGfxSpriteViewRegister(int32_t slot) {
   v.owned = false;
 }
 
+/* Firmware road structs -> gfx2d mirrors (field-for-field; gfx2d stays
+ * firmware-free). */
+static void luaRoadColorsCopy(gfx2d::Gfx2DRoadColors& g) {
+  g.pavementA = roadColors.pavementA; g.pavementB = roadColors.pavementB;
+  g.embankmentA = roadColors.embankmentA; g.embankmentB = roadColors.embankmentB;
+  g.grassA = roadColors.grassA; g.grassB = roadColors.grassB;
+  g.wallA = roadColors.wallA; g.wallB = roadColors.wallB;
+  g.railA = roadColors.railA; g.railB = roadColors.railB;
+  g.lamp = roadColors.lamp; g.mountain = roadColors.mountain;
+  g.centerLine = roadColors.centerLine; g.sky = roadColors.sky;
+}
+static void luaRoadFlagsCopy(gfx2d::Gfx2DRoadDrawFlags& g) {
+  g.drawMountain = roadDrawFlags.drawMountain;
+  g.drawLamps = roadDrawFlags.drawLamps;
+  g.drawRails = roadDrawFlags.drawRails;
+  g.drawCenterLine = roadDrawFlags.drawCenterLine;
+  g.drawTunnelDoors = roadDrawFlags.drawTunnelDoors;
+}
+static void luaRoadDimsCopy(gfx2d::Gfx2DRoadDimensions& g) {
+  g.roadWidth = roadDimensions.roadWidth;
+  g.embankmentWidth = roadDimensions.embankmentWidth;
+  g.centerlineWidth = roadDimensions.centerlineWidth;
+  g.railingDistance = roadDimensions.railingDistance;
+  g.railingHeight = roadDimensions.railingHeight;
+  g.railingThickness = roadDimensions.railingThickness;
+  g.lampHeight = roadDimensions.lampHeight;
+}
+
 
 static String findScriptRedirectPath(char* input) {
   String scriptString = String(input);
@@ -648,6 +676,14 @@ static int lua_wrapper_drawMode7(lua_State* luaState) {
   float maxY = startY < endY ? endY : startY;
   claimFramebufferRect3D(luaDisplay, 0, (int16_t)floorf(minY) - 1, luaDisplay->width(),
                          (int16_t)ceilf(maxY - minY) + 3);
+  if (luaGfxRecording()) {
+    // Replay re-runs the row math sequentially (no core-0 task split); the
+    // texture is the gfx2d view of this sprite slot.
+    gfx2d::gfxRecMode7(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), textureHandle,
+                       cameraPos.x, cameraPos.y, cameraHeight, yawAngle, zoom,
+                       horizonHeight, (int32_t)startY, (int32_t)endY);
+    return 0;
+  }
   drawMode7(luaDisplay, &sprites[textureHandle], &cameraPos, cameraHeight, yawAngle, zoom, horizonHeight, startY, endY);
   return 0;
 }
@@ -1073,32 +1109,42 @@ static int lua_wrapper_setRoadDimensions(lua_State* luaState) {
 }
 
 static int lua_wrapper_drawRaceOutdoor(lua_State* luaState) {
-  drawRaceOutdoor(luaDisplay,
-    (int32_t)luaL_checknumber(luaState, 1), // x
-    (int32_t)luaL_checknumber(luaState, 2), // y
-    luaL_checknumber(luaState, 3),          // w
-    (int32_t)luaL_checknumber(luaState, 4), // roadYOffset
-    luaL_checknumber(luaState, 5),          // lastX
-    luaL_checknumber(luaState, 6),          // lastW
-    &roadColors,
-    &roadDrawFlags,
-    &roadDimensions
-  );
+  int32_t x = (int32_t)luaL_checknumber(luaState, 1);
+  int32_t y = (int32_t)luaL_checknumber(luaState, 2);
+  float w = luaL_checknumber(luaState, 3);
+  int32_t roadYOffset = (int32_t)luaL_checknumber(luaState, 4);
+  float lastX = luaL_checknumber(luaState, 5);
+  float lastW = luaL_checknumber(luaState, 6);
+  if (luaGfxRecording()) {
+    gfx2d::Gfx2DRoadColors gc; luaRoadColorsCopy(gc);
+    gfx2d::Gfx2DRoadDrawFlags gf; luaRoadFlagsCopy(gf);
+    gfx2d::Gfx2DRoadDimensions gd; luaRoadDimsCopy(gd);
+    gfx2d::gfxRecRaceOutdoor(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), x, y, w,
+                             roadYOffset, lastX, lastW, gc, gf, gd);
+    return 0;
+  }
+  drawRaceOutdoor(luaDisplay, x, y, w, roadYOffset, lastX, lastW,
+                  &roadColors, &roadDrawFlags, &roadDimensions);
   return 0;
 }
 
 static int lua_wrapper_drawRaceTunnel(lua_State* luaState) {
-  drawRaceTunnel(luaDisplay,
-    (int32_t)luaL_checknumber(luaState, 1), // x
-    (int32_t)luaL_checknumber(luaState, 2), // y
-    luaL_checknumber(luaState, 3),          // w
-    (int32_t)luaL_checknumber(luaState, 4), // roadYOffset
-    luaL_checknumber(luaState, 5),          // lastX
-    luaL_checknumber(luaState, 6),          // lastW
-    &roadColors,
-    &roadDrawFlags,
-    &roadDimensions
-  );
+  int32_t x = (int32_t)luaL_checknumber(luaState, 1);
+  int32_t y = (int32_t)luaL_checknumber(luaState, 2);
+  float w = luaL_checknumber(luaState, 3);
+  int32_t roadYOffset = (int32_t)luaL_checknumber(luaState, 4);
+  float lastX = luaL_checknumber(luaState, 5);
+  float lastW = luaL_checknumber(luaState, 6);
+  if (luaGfxRecording()) {
+    gfx2d::Gfx2DRoadColors gc; luaRoadColorsCopy(gc);
+    gfx2d::Gfx2DRoadDrawFlags gf; luaRoadFlagsCopy(gf);
+    gfx2d::Gfx2DRoadDimensions gd; luaRoadDimsCopy(gd);
+    gfx2d::gfxRecRaceTunnel(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), x, y, w,
+                            roadYOffset, lastX, lastW, gc, gf, gd);
+    return 0;
+  }
+  drawRaceTunnel(luaDisplay, x, y, w, roadYOffset, lastX, lastW,
+                 &roadColors, &roadDrawFlags, &roadDimensions);
   return 0;
 }
 
