@@ -395,6 +395,15 @@ static void replayMode7(const Target& t, int32_t yBase, int32_t slot, float camX
   }
 }
 
+// Public immediate Mode7 renderer (recorder-off path): draws the full mode7
+// region into `t` (yBase 0). Replay uses the same kernel band-clipped.
+void gfxDrawMode7(Target& t, int32_t slot, float camX, float camY,
+                  float cameraHeight, float yawAngle, float zoom,
+                  float horizonHeight, int32_t startY, int32_t endY) {
+  replayMode7(t, 0, slot, camX, camY, cameraHeight, yawAngle, zoom,
+              horizonHeight, startY, endY);
+}
+
 // drawRoadSurface port
 static void replayRoadSurface(Target& t, int32_t yBase, int32_t x, int32_t y,
                               float w, int32_t roadYOffset,

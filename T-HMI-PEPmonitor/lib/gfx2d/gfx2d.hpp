@@ -235,6 +235,10 @@ struct Gfx2DRoadDimensions {
 bool gfxRecMode7(Gfx2DRecorder& r, uint8_t layer, int32_t slot, float camX,
                  float camY, float cameraHeight, float yawAngle, float zoom,
                  float horizonHeight, int32_t startY, int32_t endY);
+// Immediate (recorder-off) Mode7 draw into a target; same kernel as replay.
+void gfxDrawMode7(Target& t, int32_t slot, float camX, float camY,
+                  float cameraHeight, float yawAngle, float zoom,
+                  float horizonHeight, int32_t startY, int32_t endY);
 bool gfxRecRaceOutdoor(Gfx2DRecorder& r, uint8_t layer, int32_t x, int32_t y,
                        float w, int32_t roadYOffset, float lastX, float lastW,
                        const Gfx2DRoadColors& colors, const Gfx2DRoadDrawFlags& flags,
