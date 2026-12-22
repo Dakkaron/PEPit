@@ -266,7 +266,11 @@ float fword(const uint8_t* p) {
 
 }  // namespace
 
-void gfxReplay(const Gfx2DRecorder& r, Target& t, uint32_t layerMask) {
+void gfxReplay(const Gfx2DRecorder& r, Target& t, uint32_t layerMask,
+               int32_t yBase) {
+  // yBase shifts op coordinates into band-local space for strip replay;
+  // 0 = full-frame replay (coordinates address the target directly).
+  const int32_t yb = yBase;
   const uint8_t* p = r.pool;
   const uint8_t* end = r.pool + r.cmdBytes;
   while (p < end) {
@@ -283,37 +287,38 @@ void gfxReplay(const Gfx2DRecorder& r, Target& t, uint32_t layerMask) {
           fillRect(t, 0, 0, t.w, t.h, (uint32_t)word(w));
           break;
         case GFX2D_OP_FILL_RECT:
-          fillRect(t, word(w), word(w + 4), word(w + 8), word(w + 12), (uint32_t)word(w + 16));
+          fillRect(t, (int32_t)word(w), (int32_t)word(w + 4) - yb, (int32_t)word(w + 8), (int32_t)word(w + 12), (uint32_t)word(w + 16));
           break;
         case GFX2D_OP_DRAW_RECT:
-          drawRect(t, word(w), word(w + 4), word(w + 8), word(w + 12), (uint32_t)word(w + 16));
+          drawRect(t, (int32_t)word(w), (int32_t)word(w + 4) - yb, (int32_t)word(w + 8), (int32_t)word(w + 12), (uint32_t)word(w + 16));
           break;
         case GFX2D_OP_LINE:
-          drawLine(t, word(w), word(w + 4), word(w + 8), word(w + 12), (uint32_t)word(w + 16));
+          drawLine(t, (int32_t)word(w), (int32_t)word(w + 4) - yb, (int32_t)word(w + 8), (int32_t)word(w + 12) - yb, (uint32_t)word(w + 16));
           break;
         case GFX2D_OP_HLINE:
-          drawFastHLine(t, word(w), word(w + 4), word(w + 8), (uint32_t)word(w + 12));
+          drawFastHLine(t, (int32_t)word(w), (int32_t)word(w + 4) - yb, (int32_t)word(w + 8), (uint32_t)word(w + 12));
           break;
         case GFX2D_OP_VLINE:
-          drawFastVLine(t, word(w), word(w + 4), word(w + 8), (uint32_t)word(w + 12));
+          drawFastVLine(t, (int32_t)word(w), (int32_t)word(w + 4) - yb, (int32_t)word(w + 8), (uint32_t)word(w + 12));
           break;
         case GFX2D_OP_CIRCLE:
-          drawCircle(t, word(w), word(w + 4), word(w + 8), (uint32_t)word(w + 12));
+          drawCircle(t, (int32_t)word(w), (int32_t)word(w + 4) - yb, (int32_t)word(w + 8), (uint32_t)word(w + 12));
           break;
         case GFX2D_OP_FCIRCLE:
-          fillCircle(t, word(w), word(w + 4), word(w + 8), (uint32_t)word(w + 12));
+          fillCircle(t, (int32_t)word(w), (int32_t)word(w + 4) - yb, (int32_t)word(w + 8), (uint32_t)word(w + 12));
           break;
         case GFX2D_OP_TRIANGLE:
-          fillTriangle(t, word(w), word(w + 4), word(w + 8), word(w + 12), word(w + 16),
-                       word(w + 20), (uint32_t)word(w + 24));
+          fillTriangle(t, (int32_t)word(w), (int32_t)word(w + 4) - yb, (int32_t)word(w + 8),
+                       (int32_t)word(w + 12) - yb, (int32_t)word(w + 16),
+                       (int32_t)word(w + 20) - yb, (uint32_t)word(w + 24));
           break;
         case GFX2D_OP_BLIT:
-          gfxBlitSprite(t, gfxSpriteAt(word(w)), word(w + 4), word(w + 8), word(w + 12),
+          gfxBlitSprite(t, gfxSpriteAt(word(w)), (int32_t)word(w + 4), (int32_t)word(w + 8) - yb, (int32_t)word(w + 12),
                         fword(w + 32), word(w + 16), word(w + 20), word(w + 24),
                         word(w + 28), flags);
           break;
         case GFX2D_OP_BLIT_SCALED: {
-          Gfx2DVector2D pos = {fword(w + 20), fword(w + 24)};
+          Gfx2DVector2D pos = {fword(w + 20), fword(w + 24) - (float)yb};
           Gfx2DVector2D scale = {fword(w + 28), fword(w + 32)};
           gfxBlitSpriteScaled(t, gfxSpriteAt(word(w)), &pos, &scale, flags, word(w + 4),
                               (int16_t)word(w + 8), (int16_t)word(w + 12),
@@ -326,7 +331,7 @@ void gfxReplay(const Gfx2DRecorder& r, Target& t, uint32_t layerMask) {
           m.b = fword(w + 24);
           m.c = fword(w + 28);
           m.d = fword(w + 32);
-          Gfx2DVector2D pos = {fword(w + 36), fword(w + 40)};
+          Gfx2DVector2D pos = {fword(w + 36), fword(w + 40) - (float)yb};
           gfxBlitSpriteTransformed(t, gfxSpriteAt(word(w)), &pos, &m, flags,
                                    (int16_t)word(w + 4), (int16_t)word(w + 8),
                                    (int16_t)word(w + 12), (int16_t)word(w + 16),
@@ -340,7 +345,7 @@ void gfxReplay(const Gfx2DRecorder& r, Target& t, uint32_t layerMask) {
           style.size = (uint8_t)word(w + 8);
           style.datum = (uint8_t)word(w + 12);
           gfxDrawString(t, (const char*)(r.pool + r.cmdCap + word(w + 20)),
-                        word(w), word(w + 4), style);
+                        (int32_t)word(w), (int32_t)word(w + 4) - yb, style);
           break;
         }
         default:

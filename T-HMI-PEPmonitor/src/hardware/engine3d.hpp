@@ -224,6 +224,10 @@ void presentStrip3D(int32_t y, int32_t h, const uint16_t* pixels);
 // (logical RGB565); begin/blit/claim APIs stay frozen and degrade to
 // no-ops-or-drain while strip mode is on.
 void setWorld3DStrip3D(bool enabled);
+// Recorder-mode deferred frame: mark the 3D frame pending; the strip loop
+// runs at the next blitWorld3DFrame3D so OVER ops recorded after the
+// RenderWorld call composite into the strips too (spec 4.1).
+void deferWorld3DFrame3D();
 void setWorld3DBG3D(uint32_t color);
 // Phase 3.5 early-Z (spec 4.5): per-strip depth buffer, runtime toggle,
 // default ON (re-armed by resetWorld3D). Strip mode only; the legacy

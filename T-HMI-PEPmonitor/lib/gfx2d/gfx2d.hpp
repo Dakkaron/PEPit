@@ -139,6 +139,10 @@ enum Gfx2DLayer : uint8_t {
   GFX2D_LAYER_OVER = 1,   // rendered after 3D
 };
 
+// gfxReplay layer-mask values (the mask selects which layers pass).
+constexpr uint32_t GFX2D_PASS_UNDER = 1u << GFX2D_LAYER_UNDER;
+constexpr uint32_t GFX2D_PASS_OVER = 1u << GFX2D_LAYER_OVER;
+
 enum Gfx2DOp : uint8_t {
   GFX2D_OP_BG = 0,  // clears target; recording it resets the list
   GFX2D_OP_FILL_RECT,
@@ -213,7 +217,8 @@ bool gfxRecText(Gfx2DRecorder& r, uint8_t layer, const char* str, int32_t x,
 
 // Replay: walks the list, executes commands whose layer bit is set in
 // layerMask (1 = UNDER only, 2 = OVER only, 3 = both). BG fills the target.
-void gfxReplay(const Gfx2DRecorder& r, Target& t, uint32_t layerMask);
+void gfxReplay(const Gfx2DRecorder& r, Target& t, uint32_t layerMask,
+               int32_t yBase = 0);
 
 // ---- app-wide recorder instance ----
 // The game framework (gameLua) records each game frame here; engine3d replays

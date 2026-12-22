@@ -284,6 +284,10 @@ static int32_t fbW3D = 0, fbH3D = 0;
  * syStart/syEnd clamp in rasterTriPart3D. */
 static int32_t bandY03D = 0, bandY13D = 0x7FFFFFFF;
 static bool stripMode3D = false;
+// Recorder-mode deferred frame: RenderWorld updated only; the strip loop
+// runs at frame end (blitWorld3DFrame3D) so OVER ops recorded after the
+// RenderWorld call composite into the strips too (spec 4.1 steps 3-7).
+static bool w3dFrameDeferred3D = false;
 static uint32_t stripBG3D = 0x0000;  // logical RGB565; stored panel-ordered
 static uint16_t* stripBuf3D = nullptr;
 /* Phase 3.5 early-Z (spec 4.5): per-strip quantized view-Z, 0xFFFF = untouched.
@@ -1938,6 +1942,7 @@ int16_t createPlane3D(int16_t textureHandle, int32_t keyColor, bool lit, int32_t
 }
 
 void resetWorld3D() {
+  w3dFrameDeferred3D = false;
   for (int16_t i = 0; i < MESH3D_LIMIT; i++) {
     if (world3DReady) freeMeshArrays3D(&meshes3D[i]);
     else memset(&meshes3D[i], 0, sizeof(Mesh3D));
@@ -2454,43 +2459,34 @@ void presentStrip3D(int32_t y, int32_t h, const uint16_t* pixels) {
 
 void blitWorld3DFrame3D(DISPLAY_T* display) {
   if (!display || !display->created()) return;
-  // Strip mode presented every strip during drawWorld3D; drain any legacy
-  // hand-off, re-present the OVER bands, and stop (the pipelined full-frame
-  // push is retired here).
+  // Strip mode: a deferred recorder frame runs the strip loop here (all 2D
+  // ops recorded); otherwise this is a 2D-only frame — replay the recorder
+  // into the display buffer and push it. The pipelined full-frame push below
+  // is retired for strip mode.
   if (stripMode3D) {
     quiesceWorld3DBlit3D();
-    gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
-    if (!stripBuf3D) {
-      // 2D-only game: RenderWorld never ran, no strips exist. Replay the
-      // whole frame into the display buffer and fall through to the legacy
-      // push below, which presents it.
-      uint16_t* fb = (uint16_t*)display->getPointer();
-      if (rec.pool && rec.cmdCount > 0 && fb) {
-        gfx2d::Target t = gfx2d::makeTarget(fb, (int16_t)display->width(),
-                                            (int16_t)display->height());
-        gfx2d::gfxReplay(rec, t, 3);
-      }
-    } else if (rec.pool && rec.cmdCount > 0) {
-      // 3D + HUD: re-present only the bands the OVER layer touches.
-      int32_t w = display->width(), h = display->height();
-      int32_t bx0, by0, bx1, by1;
-      if (gfx2d::gfx2dOverBBox(rec, w, h, bx0, by0, bx1, by1)) {
-        for (int32_t y0 = 0; y0 < h; y0 += H_STRIP3D) {
-          int32_t y1 = (y0 + H_STRIP3D > h) ? h : (y0 + H_STRIP3D);
-          if (by1 <= y0 || by0 >= y1) continue;
-          gfx2d::Target t = gfx2d::makeTarget(stripBuf3D, (int16_t)w,
-                                              (int16_t)(y1 - y0));
-          gfx2d::gfxReplay(rec, t, gfx2d::GFX2D_LAYER_OVER);
-          gfx2d::gfxBackendPresentStrip(0, y0, w, y1 - y0, stripBuf3D);
-        }
-      }
-    }
-    if (!stripBuf3D) {
+    if (w3dFrameDeferred3D) {
+      // Deferred recorder frame: run the strip loop now — every 2D op
+      // (UNDER + OVER) is recorded, and each strip presents with all layers
+      // composited (spec 4.1).
+      w3dFrameDeferred3D = false;
       int64_t perfT0 = perf3DEnabled ? esp_timer_get_time() : 0;
-      display->pushSpriteFast(0, 0);
+      drawWorld3D(display);
       if (perf3DEnabled) reportWorld3DFrame3D((int32_t)(esp_timer_get_time() - perfT0));
       return;
     }
+    // No deferred 3D frame: 2D-only game — replay the recorder into the
+    // display buffer and push it (legacy full-frame present).
+    gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+    uint16_t* fb = (uint16_t*)display->getPointer();
+    if (rec.pool && rec.cmdCount > 0 && fb) {
+      gfx2d::Target t = gfx2d::makeTarget(fb, (int16_t)display->width(),
+                                          (int16_t)display->height());
+      gfx2d::gfxReplay(rec, t, 3);
+    }
+    int64_t perfT0 = perf3DEnabled ? esp_timer_get_time() : 0;
+    display->pushSpriteFast(0, 0);
+    if (perf3DEnabled) reportWorld3DFrame3D((int32_t)(esp_timer_get_time() - perfT0));
     return;
   }
   int64_t perfT0 = perf3DEnabled ? esp_timer_get_time() : 0;
@@ -5260,7 +5256,7 @@ static void drawWorld3DStrip3D(DISPLAY_T* display) {
     gfx2d::fillScreen(t, stripBG3D);
     // Phase 4: 2D-below-3D content replays band-clipped before the raster,
     // so 3D paints over it exactly where geometry lands.
-    if (recFrame) gfx2d::gfxReplay(rec, t, gfx2d::GFX2D_LAYER_UNDER);
+    if (recFrame) gfx2d::gfxReplay(rec, t, gfx2d::GFX2D_PASS_UNDER, y0);
     if (zTest3D) memset(stripZBuf3D, 0xFF, (size_t)w * H_STRIP3D * sizeof(uint16_t));
     fb3D = stripBuf3D;
     fbW3D = w;
@@ -5268,6 +5264,9 @@ static void drawWorld3DStrip3D(DISPLAY_T* display) {
     bandY13D = y1;
     w3dDrawMask3D = nullptr;  // mask retired in strip mode
     rasterBuckets3D();
+    // Phase 4 (spec 4.1 step 6): 2D above the world composites into the band
+    // before present; the deferred frame guarantees OVER ops are recorded.
+    if (recFrame) gfx2d::gfxReplay(rec, t, gfx2d::GFX2D_PASS_OVER, y0);
     bandY03D = 0;
     bandY13D = 0x7FFFFFFF;
     fb3D = nullptr;  // stray writes fail loudly instead of corrupting
@@ -5279,6 +5278,10 @@ static void drawWorld3DStrip3D(DISPLAY_T* display) {
 
 void setWorld3DStrip3D(bool enabled) {
   stripMode3D = enabled;
+}
+
+void deferWorld3DFrame3D() {
+  w3dFrameDeferred3D = true;
 }
 
 void setWorld3DBG3D(uint32_t color) {
