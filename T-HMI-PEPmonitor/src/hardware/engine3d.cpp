@@ -2455,9 +2455,42 @@ void presentStrip3D(int32_t y, int32_t h, const uint16_t* pixels) {
 void blitWorld3DFrame3D(DISPLAY_T* display) {
   if (!display || !display->created()) return;
   // Strip mode presented every strip during drawWorld3D; drain any legacy
-  // hand-off and stop (the pipelined full-frame push is retired here).
+  // hand-off, re-present the OVER bands, and stop (the pipelined full-frame
+  // push is retired here).
   if (stripMode3D) {
     quiesceWorld3DBlit3D();
+    gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+    if (!stripBuf3D) {
+      // 2D-only game: RenderWorld never ran, no strips exist. Replay the
+      // whole frame into the display buffer and fall through to the legacy
+      // push below, which presents it.
+      uint16_t* fb = (uint16_t*)display->getPointer();
+      if (rec.pool && rec.cmdCount > 0 && fb) {
+        gfx2d::Target t = gfx2d::makeTarget(fb, (int16_t)display->width(),
+                                            (int16_t)display->height());
+        gfx2d::gfxReplay(rec, t, 3);
+      }
+    } else if (rec.pool && rec.cmdCount > 0) {
+      // 3D + HUD: re-present only the bands the OVER layer touches.
+      int32_t w = display->width(), h = display->height();
+      int32_t bx0, by0, bx1, by1;
+      if (gfx2d::gfx2dOverBBox(rec, w, h, bx0, by0, bx1, by1)) {
+        for (int32_t y0 = 0; y0 < h; y0 += H_STRIP3D) {
+          int32_t y1 = (y0 + H_STRIP3D > h) ? h : (y0 + H_STRIP3D);
+          if (by1 <= y0 || by0 >= y1) continue;
+          gfx2d::Target t = gfx2d::makeTarget(stripBuf3D, (int16_t)w,
+                                              (int16_t)(y1 - y0));
+          gfx2d::gfxReplay(rec, t, gfx2d::GFX2D_LAYER_OVER);
+          gfx2d::gfxBackendPresentStrip(0, y0, w, y1 - y0, stripBuf3D);
+        }
+      }
+    }
+    if (!stripBuf3D) {
+      int64_t perfT0 = perf3DEnabled ? esp_timer_get_time() : 0;
+      display->pushSpriteFast(0, 0);
+      if (perf3DEnabled) reportWorld3DFrame3D((int32_t)(esp_timer_get_time() - perfT0));
+      return;
+    }
     return;
   }
   int64_t perfT0 = perf3DEnabled ? esp_timer_get_time() : 0;
@@ -5219,10 +5252,15 @@ static void drawWorld3DStrip3D(DISPLAY_T* display) {
   resolveViewport3D(w, h);  // projection + clip stay full-frame
   w3d3DFrameActive3D = true;
   zTest3D = zBufEnabled3D && stripZBuf3D != nullptr;
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  const bool recFrame = rec.pool && rec.cmdCount > 0;
   for (int32_t y0 = 0; y0 < h; y0 += H_STRIP3D) {
     int32_t y1 = (y0 + H_STRIP3D > h) ? h : (y0 + H_STRIP3D);
     gfx2d::Target t = gfx2d::makeTarget(stripBuf3D, (int16_t)w, (int16_t)(y1 - y0));
     gfx2d::fillScreen(t, stripBG3D);
+    // Phase 4: 2D-below-3D content replays band-clipped before the raster,
+    // so 3D paints over it exactly where geometry lands.
+    if (recFrame) gfx2d::gfxReplay(rec, t, gfx2d::GFX2D_LAYER_UNDER);
     if (zTest3D) memset(stripZBuf3D, 0xFF, (size_t)w * H_STRIP3D * sizeof(uint16_t));
     fb3D = stripBuf3D;
     fbW3D = w;

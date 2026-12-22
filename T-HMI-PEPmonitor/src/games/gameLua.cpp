@@ -4,6 +4,7 @@
 #include "hardware/gfxHandler.hpp"
 #include "hardware/higherLevelGfxHandler.hpp"
 #include "hardware/engine3d.hpp"
+#include "gfx2d.hpp"
 #include "hardware/prefsHandler.h"
 #include "hardware/joystickHandler.h"
 
@@ -17,6 +18,33 @@ bool luaWinScreenRunning;
 bool luaStrictMode = false;
 bool luaCacheGameCode = false;
 static GameConfig gameConfig;
+
+/* Phase 4: recorder mode. Games record their 2D frame into the gfx2d app
+ * recorder instead of drawing directly; engine3d replays UNDER inside its
+ * strip loop and blitWorld3DFrame3D re-presents the OVER bands. Off by
+ * default — the legacy direct-draw path stays bit-identical. */
+static bool gLuaGfxRecOn = false;
+
+void luaGfxRecorderEnable(bool on) {
+  if (on == gLuaGfxRecOn) return;
+  gLuaGfxRecOn = on;
+  if (on) {
+    // Spec 4.6: 4096-command budget; pools >2 KB land in PSRAM on device
+    // (CONFIG_SPIRAM_USE_MALLOC, ALWAYSINTERNAL=2048).
+    if (!gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024)) {
+      Serial.println("gameLua: recorder pool allocation failed; recorder stays off");
+      gLuaGfxRecOn = false;
+      return;
+    }
+  } else {
+    gfx2d::gfx2dAppRecorderRelease();
+  }
+  setWorld3DStrip3D(on);
+}
+
+static void luaFrameStart() {
+  if (gLuaGfxRecOn) gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
+}
 
 RoadColors roadColors;
 RoadDrawFlags roadDrawFlags;
@@ -1376,6 +1404,7 @@ static int lua_wrapper_hideBillboard(lua_State* luaState) {
 }
 
 static int lua_wrapper_renderWorld(lua_State* luaState) {
+  if (gLuaGfxRecOn) setWorld3DStrip3D(true);  // re-arm after any resetWorld3D
   renderWorld3D(luaDisplay);
   return 0;
 }
@@ -1671,6 +1700,7 @@ void updateJumpData(JumpData* jumpData) {
 }
 
 void drawShortBlowGame_lua(DISPLAY_T* display, BlowData* blowData, String* errorMessage) {
+  luaFrameStart();
   luaFramebuffer = display;
   if (luaDisplay == nullptr) {
     luaDisplay = display;
@@ -1680,6 +1710,7 @@ void drawShortBlowGame_lua(DISPLAY_T* display, BlowData* blowData, String* error
 }
 
 void drawLongBlowGame_lua(DISPLAY_T* display, BlowData* blowData, String* errorMessage) {
+  luaFrameStart();
   luaFramebuffer = display;
   if (luaDisplay == nullptr) {
     luaDisplay = display;
@@ -1689,6 +1720,7 @@ void drawLongBlowGame_lua(DISPLAY_T* display, BlowData* blowData, String* errorM
 }
 
 void drawEqualBlowGame_lua(DISPLAY_T* display, BlowData* blowData, String* errorMessage) {
+  luaFrameStart();
   luaFramebuffer = display;
   if (luaDisplay == nullptr) {
     luaDisplay = display;
@@ -1698,6 +1730,7 @@ void drawEqualBlowGame_lua(DISPLAY_T* display, BlowData* blowData, String* error
 }
 
 void drawTrampolineGame_lua(DISPLAY_T* display, JumpData* jumpData, String* errorMessage) {
+  luaFrameStart();
   luaFramebuffer = display;
   if (luaDisplay == nullptr) {
     luaDisplay = display;
@@ -1707,6 +1740,7 @@ void drawTrampolineGame_lua(DISPLAY_T* display, JumpData* jumpData, String* erro
 }
 
 void drawInhalationGame_lua(DISPLAY_T* display, BlowData* blowData, String* errorMessage) {
+  luaFrameStart();
   luaFramebuffer = display;
   if (luaDisplay == nullptr) {
     luaDisplay = display;
@@ -1716,6 +1750,7 @@ void drawInhalationGame_lua(DISPLAY_T* display, BlowData* blowData, String* erro
 }
 
 void drawInhalationBlowGame_lua(DISPLAY_T* display, BlowData* blowData, String* errorMessage) {
+  luaFrameStart();
   luaFramebuffer = display;
   if (luaDisplay == nullptr) {
     luaDisplay = display;
@@ -1726,6 +1761,7 @@ void drawInhalationBlowGame_lua(DISPLAY_T* display, BlowData* blowData, String* 
 
 bool displayProgressionMenu_lua(DISPLAY_T *display, String *errorMessage) {
   luaProgressionMenuRunning = true;
+  luaFrameStart();
   luaFramebuffer = display;
   if (luaDisplay == nullptr) {
     luaDisplay = display;
@@ -1755,6 +1791,7 @@ bool displayWinScreen_lua(DISPLAY_T *display, String *errorMessage) {
     return false;
   }
   luaWinScreenRunning = true;
+  luaFrameStart();
   luaFramebuffer = display;
   if (luaDisplay == nullptr) {
     luaDisplay = display;

@@ -11,6 +11,10 @@
 #include "hardware/prefsHandler.h"
 
 void initLua();
+// Phase 4 recorder mode: route game Lua 2D draws through the gfx2d app
+// recorder (frame-reset at each drawXxxGame_lua entry; engine3d replays
+// UNDER per strip, blitWorld3DFrame3D re-presents OVER bands). Default off.
+void luaGfxRecorderEnable(bool on);
 void initGames_lua(String gamePath, GameConfig* gameConfig, String* errorMessage);
 void drawShortBlowGame_lua(DISPLAY_T* display, BlowData* blowData, String* errorMessage);
 void drawEqualBlowGame_lua(DISPLAY_T* display, BlowData* blowData, String* errorMessage);

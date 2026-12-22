@@ -168,6 +168,11 @@ struct Gfx2DRecorder {
   uint32_t cmdCount = 0;
   uint32_t strUsed = 0;
   uint32_t dropped = 0;  // commands dropped on overflow
+  // OVER-layer bbox, tracked at record time: the strip presenter re-presents
+  // only bands intersecting it. overFull = an OVER BG widens it to the frame.
+  bool overAny = false;
+  bool overFull = false;
+  int32_t ox0 = 0, oy0 = 0, ox1 = 0, oy1 = 0;
 };
 
 bool gfxRecorderInit(Gfx2DRecorder& r, uint32_t cmdBytes, uint32_t strBytes);
@@ -209,6 +214,20 @@ bool gfxRecText(Gfx2DRecorder& r, uint8_t layer, const char* str, int32_t x,
 // Replay: walks the list, executes commands whose layer bit is set in
 // layerMask (1 = UNDER only, 2 = OVER only, 3 = both). BG fills the target.
 void gfxReplay(const Gfx2DRecorder& r, Target& t, uint32_t layerMask);
+
+// ---- app-wide recorder instance ----
+// The game framework (gameLua) records each game frame here; engine3d replays
+// the UNDER layer inside its strip loop and the OVER layer at frame present.
+// Empty (pool == nullptr) until attached; every consumer no-ops when empty.
+Gfx2DRecorder& gfx2dAppRecorder();
+bool gfx2dAppRecorderAttach(uint32_t cmdBytes, uint32_t strBytes);
+void gfx2dAppRecorderRelease();
+
+// Conservative bounding box of the OVER-layer commands in the list (full
+// target coordinates). Returns false when no OVER command exists. Text gets
+// a generous box from the 5x7 font metrics; unknown ops widen to full frame.
+bool gfx2dOverBBox(const Gfx2DRecorder& r, int32_t w, int32_t h,
+                   int32_t& x0, int32_t& y0, int32_t& x1, int32_t& y1);
 
 }  // namespace gfx2d
 
