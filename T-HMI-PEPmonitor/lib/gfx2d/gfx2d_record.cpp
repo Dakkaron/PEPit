@@ -10,8 +10,8 @@ namespace gfx2d {
 // written/read as native int32_t via memcpy):
 //   [u8 op][u8 layer][u16 flags LE][payload words...]
 // Payload word counts per op (index = Gfx2DOp):
-static const uint8_t kOpWords[] = {1, 5, 5, 5, 4, 4, 4, 4, 7, 9, 10, 12, 7,
-                                   0, 0, 0, 9, 28, 28};  // 13-15 unused; 16-18 native ops
+static const uint8_t kOpWords[] = {1, 5, 5, 5, 4, 4, 4, 4, 7, 9, 10, 12, 7, 9,
+                                   0, 0, 9, 28, 28};  // 14-15 unused; 16-18 native ops
 
 namespace {
 
@@ -308,6 +308,28 @@ bool gfxRecText(Gfx2DRecorder& r, uint8_t layer, const char* str, int32_t x,
            x + 6 * (int32_t)size * (int32_t)len + 8, y + 8 * (int32_t)size + 8);
   int32_t p[7] = {x, y, size, datum, (int32_t)color, (int32_t)strOff, (int32_t)(len - 1)};
   payload(r, header(r, GFX2D_OP_TEXT, layer, 0), p, 7);
+  memcpy(r.pool + r.cmdCap + strOff, str, len);
+  r.strUsed += len;
+  return true;
+}
+
+bool gfxRecTextShaded(Gfx2DRecorder& r, uint8_t layer, const char* str,
+                      int32_t x, int32_t y, int8_t shadeStrength,
+                      uint32_t color, uint32_t shadeColor, uint8_t size,
+                      uint8_t datum) {
+  uint32_t len = (uint32_t)strlen(str) + 1;
+  uint32_t strOff = r.strUsed;
+  if (!reserve(r, kOpWords[GFX2D_OP_SHADED_TEXT], len)) return false;
+  // Generous 5x7-font box + the shadow-grid extent.
+  int32_t m = (int32_t)shadeStrength;
+  noteOver(r, layer, x - 6 * (int32_t)size * (int32_t)len - m,
+           y - 8 * (int32_t)size - m,
+           x + 6 * (int32_t)size * (int32_t)len + 8 + m,
+           y + 8 * (int32_t)size + 8 + m);
+  int32_t p[9] = {x, y, (int32_t)shadeStrength, (int32_t)size, (int32_t)datum,
+                  (int32_t)color, (int32_t)shadeColor, (int32_t)strOff,
+                  (int32_t)(len - 1)};
+  payload(r, header(r, GFX2D_OP_SHADED_TEXT, layer, 0), p, 9);
   memcpy(r.pool + r.cmdCap + strOff, str, len);
   r.strUsed += len;
   return true;
@@ -681,6 +703,17 @@ void gfxReplay(const Gfx2DRecorder& r, Target& t, uint32_t layerMask,
           style.datum = (uint8_t)word(w + 12);
           gfxDrawString(t, (const char*)(r.pool + r.cmdCap + word(w + 20)),
                         (int32_t)word(w), (int32_t)word(w + 4) - yb, style);
+          break;
+        }
+        case GFX2D_OP_SHADED_TEXT: {
+          TextStyle style;
+          style.color = (uint16_t)word(w + 20);
+          style.bgColor = style.color;  // fork setTextColor(c) sets fg==bg
+          style.size = (uint8_t)word(w + 12);
+          style.datum = (uint8_t)word(w + 16);
+          gfxDrawStringShaded(t, (const char*)(r.pool + r.cmdCap + word(w + 28)),
+                              (int32_t)word(w), (int32_t)word(w + 4) - yb,
+                              (int8_t)word(w + 8), style, (uint16_t)word(w + 24));
           break;
         }
         default:

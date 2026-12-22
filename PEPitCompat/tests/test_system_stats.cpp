@@ -211,6 +211,51 @@ TEST_CASE("drawSystemStats record path replays pixel-identical to the fork path"
   gfx2d::gfx2dAppRecorderRelease();
 }
 
+TEST_CASE("gfxRecTextShaded at L_BASELINE replays pixel-identical to fork printShaded",
+          "[gfx][shaded]") {
+  SprGuard g;
+  gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
+  REQUIRE(gfx2d::gfx2dAppRecorderAttach(16 * 1024, 4 * 1024));
+
+  // Fork reference: cursor + printShaded defaults (strength 1, white on black).
+  spr.fillSprite(TFT_BLACK);
+  spr.setTextSize(1);
+  spr.setTextColor(TFT_WHITE);
+  spr.setCursor(40, 60);
+  printShaded(&spr, String("128/456"));
+  std::vector<uint16_t> ref((size_t)kStatsW * kStatsH);
+  REQUIRE(spr.getPointer() != nullptr);
+  std::memcpy(ref.data(), spr.getPointer(), ref.size() * sizeof(uint16_t));
+
+  // L_BASELINE nets gfxDrawString's free-font baseline shift to zero — the
+  // fork print()'s raw-cursor placement (the physio HUD printShaded contract).
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  gfx2d::gfxRecorderReset(rec);
+  REQUIRE(gfx2d::gfxRecTextShaded(rec, gfx2d::GFX2D_LAYER_OVER, "128/456", 40, 60,
+                                  1, TFT_WHITE, TFT_BLACK, 1, L_BASELINE));
+  std::vector<uint16_t> cap((size_t)kStatsW * kStatsH, 0);
+  gfx2d::Target t = gfx2d::makeTarget(cap.data(), (int16_t)kStatsW, (int16_t)kStatsH);
+  gfx2d::gfxReplay(rec, t, 3);
+
+  int diffs = 0;
+  int firstX = -1, firstY = -1;
+  for (int y = 0; y < kStatsH; y++) {
+    for (int x = 0; x < kStatsW; x++) {
+      if (ref[(size_t)y * kStatsW + x] != cap[(size_t)y * kStatsW + x]) {
+        diffs++;
+        if (firstX < 0) {
+          firstX = x;
+          firstY = y;
+        }
+      }
+    }
+  }
+  INFO(diffs << " diffs, first at (" << firstX << "," << firstY << ")");
+  REQUIRE(diffs == 0);
+
+  gfx2d::gfx2dAppRecorderRelease();
+}
+
 TEST_CASE("charging display frame: recorded strip present == fork sprite pixels",
           "[gfx][charging]") {
   auto root = pepit_test::makeSdRoot("charging_display");

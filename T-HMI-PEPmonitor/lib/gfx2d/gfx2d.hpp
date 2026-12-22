@@ -172,6 +172,7 @@ enum Gfx2DOp : uint8_t {
   GFX2D_OP_BLIT_SCALED,
   GFX2D_OP_BLIT_XFORM,
   GFX2D_OP_TEXT,
+  GFX2D_OP_SHADED_TEXT = 13,  // shadow grid + main text (fork printShaded)
   GFX2D_OP_MODE7 = 16,  // reserved: Phase 4 native ports (Q4)
   GFX2D_OP_RACE_OUTDOOR,
   GFX2D_OP_RACE_TUNNEL,
@@ -229,6 +230,10 @@ bool gfxRecBlitXform(Gfx2DRecorder& r, uint8_t layer, int32_t slot, float posX,
                      int16_t frameNr, float alpha);
 bool gfxRecText(Gfx2DRecorder& r, uint8_t layer, const char* str, int32_t x,
                 int32_t y, uint32_t color, uint8_t size, uint8_t datum);
+bool gfxRecTextShaded(Gfx2DRecorder& r, uint8_t layer, const char* str,
+                      int32_t x, int32_t y, int8_t shadeStrength,
+                      uint32_t color, uint32_t shadeColor, uint8_t size,
+                      uint8_t datum);
 
 // ---- native Mode7 / Race ops (spec 4.6, Q4: ported now, no escape hatch) ----
 // Mirror the firmware RoadColors/RoadDrawFlags/RoadDimensions field-for-field;
