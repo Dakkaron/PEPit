@@ -1,39 +1,48 @@
 /*
- * PEPitCompat — drawSystemStats host-runnability + fork baseline
- * (strip-streaming Phase 4d keystone infra)
+ * PEPitCompat — drawSystemStats host-runnability + fork baseline + record-path
+ * parity (strip-streaming Phase 4d keystone)
  *
  * drawSystemStats is the shared chrome bar (battery/wifi icons + voltage/clock/FPS
  * text) that doSystemTasks() calls in nearly every loop — the keystone gating the
- * C++ chrome -> recorder migration. Before migrating it, prove it runs on host
- * (icon-BMP fixtures; the host ADC shim reports 4100 mV => "full" icon, no
- * power_off) and renders its page-independent chrome. The FPS counter (lastMs
- * static) and the page/blink cycle (millis-driven) are non-repeatable, so the
- * baseline anchors on the battery icon at (0,0), which is drawn every call
- * regardless of page. The record-path parity test (next increment) compares fork
- * vs replay under identical conditions on top of this runnability.
+ * C++ chrome -> recorder migration. Two tests:
+ *  1. Baseline: it runs on host (icon-BMP fixtures; the host ADC shim reports
+ *     4100 mV => "full" icon, no power_off) and blits its page-independent
+ *     chrome.
+ *  2. Parity: the fork path (gfxChromeRecord3D off) vs the recorded path (on) —
+ *     the recorded ops replayed through gfx2d must match the fork's pixels. The
+ *     FPS counter (lastMs static) drifts between calls, so its text region is
+ *     masked; the millis-derived blink/page bits are retry-windowed (the two
+ *     back-to-back calls must observe the same state).
  */
 
 #include "catch_amalgamated.hpp"
 
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <vector>
 
 #include "Arduino.h"
 #include "SD_MMC.h"
+#include "gfx2d.hpp"
 #include "gfxHandler.hpp"
 #include "hardware/MyFont.h"
+#include "systemconfig.h"
 #include "test_helpers.h"
 
 namespace {
 
-// Minimal solid-color 24-bit BMP (BITMAPINFOHEADER, BI_RGB, bottom-up, rows
-// padded to 4 bytes) — the same format as the dragon gfx fixtures the fork's
-// loadBmp already parses. A solid non-black stand-in makes the icon region
-// deterministically non-black under pushToSprite's 0x0000 mask.
-std::string makeSolidBmp(int w, int h, uint8_t r, uint8_t g, uint8_t b) {
+constexpr int kStatsW = 320;
+constexpr int kStatsH = 240;
+
+// Minimal 24-bit BMP (BITMAPINFOHEADER, BI_RGB, bottom-up, rows padded to 4
+// bytes) — the same format as the dragon gfx fixtures the fork's loadBmp
+// parses. Black background + red center block: the black exercises the 0x0000
+// key-drop at blit time (like the real icons), the red must survive.
+std::string makeIconBmp(int w, int h) {
   auto put16 = [](std::string& s, uint16_t v) {
     s.push_back((char)(v & 0xFF));
     s.push_back((char)((v >> 8) & 0xFF));
@@ -66,9 +75,10 @@ std::string makeSolidBmp(int w, int h, uint8_t r, uint8_t g, uint8_t b) {
   put32(s, 0);                   // palette
   for (int y = h - 1; y >= 0; y--) {  // bottom-up
     for (int x = 0; x < w; x++) {
-      s.push_back((char)b);
-      s.push_back((char)g);
-      s.push_back((char)r);
+      const bool red = (x >= w / 4 && x < w - w / 4 && y >= h / 4 && y < h - h / 4);
+      s.push_back(red ? (char)0 : (char)0);     // B
+      s.push_back(red ? (char)0 : (char)0);     // G
+      s.push_back(red ? (char)255 : (char)0);  // R
     }
     for (int p = w * 3; p < rowBytes; p++) s.push_back((char)0);
   }
@@ -90,8 +100,13 @@ struct SprGuard {
   ~SprGuard() { spr.deleteSprite(); }
 };
 
+// gfxChromeRecord3D must not leak true into later tests on a REQUIRE failure.
+struct ChromeFlagGuard {
+  ~ChromeFlagGuard() { gfxChromeRecord3D = false; }
+};
+
 void seedStatsFixtures(const std::filesystem::path& root) {
-  const std::string icon = makeSolidBmp(16, 16, 255, 0, 0);  // solid red
+  const std::string icon = makeIconBmp(16, 16);
   for (const char* p : {"gfx/battery_low.bmp", "gfx/battery_half.bmp",
                         "gfx/battery_full.bmp", "gfx/battery_charging.bmp",
                         "gfx/wifi.bmp", "gfx/nowifi.bmp"}) {
@@ -119,7 +134,78 @@ TEST_CASE("drawSystemStats runs on host and blits the page-independent battery i
   for (int y = 0; y < 16; y++)
     for (int x = 0; x < 16; x++)
       if (fb[y * 320 + x] != 0) nonBlack++;
-  // Solid red stand-in => the whole 16x16 icon region is drawn (mask 0x0000
-  // only drops black). Conservative floor guards against edge/mask surprises.
-  REQUIRE(nonBlack > 100);
+  // Red center block (8x8) survives the 0x0000 key-drop; black background is
+  // dropped. Conservative floor guards against edge/mask surprises.
+  REQUIRE(nonBlack > 30);
+}
+
+TEST_CASE("drawSystemStats record path replays pixel-identical to the fork path",
+          "[gfx][systemstats]") {
+  auto root = pepit_test::makeSdRoot("system_stats_parity");
+  seedStatsFixtures(root);
+  SprGuard g;
+  ChromeFlagGuard flagGuard;
+  // gfx2d text uses the firmware font objects; same one the fork sprite carries.
+  gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
+  const bool savedDevServer = systemConfig.devServer;
+  systemConfig.devServer = false;  // pages are battery/clock; the IP page would
+                                   // collide with the masked FPS region
+  REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
+
+  bool compared = false;
+  for (int attempt = 0; attempt < 64 && !compared; attempt++) {
+    spr.fillSprite(TFT_BLACK);
+    const uint32_t m0 = millis();
+    gfxChromeRecord3D = false;
+    drawSystemStats();
+    std::vector<uint16_t> forkPx((size_t)kStatsW * kStatsH);
+    REQUIRE(spr.getPointer() != nullptr);
+    std::memcpy(forkPx.data(), spr.getPointer(),
+                (size_t)kStatsW * kStatsH * 2);
+
+    gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
+    gfxChromeRecord3D = true;
+    drawSystemStats();
+    gfxChromeRecord3D = false;
+    const uint32_t m1 = millis();
+
+    // The blink/page branches read millis() directly; if a 512/1024/4096 ms
+    // boundary fell between the two calls the frames legitimately differ —
+    // retry instead of flaking.
+    if (((m0 >> 9) & 1) != ((m1 >> 9) & 1) || ((m0 >> 10) & 1) != ((m1 >> 10) & 1) ||
+        ((m0 >> 12) & 1) != ((m1 >> 12) & 1)) {
+      continue;
+    }
+
+    gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+    REQUIRE(rec.cmdCount > 0);
+    REQUIRE(rec.dropped == 0);
+
+    std::vector<uint16_t> cap((size_t)kStatsW * kStatsH, 0);
+    gfx2d::Target t = gfx2d::makeTarget(cap.data(), (int16_t)kStatsW, (int16_t)kStatsH);
+    gfx2d::gfxReplay(rec, t, 3);
+
+    int diffs = 0;
+    int firstX = -1, firstY = -1;
+    for (int y = 0; y < kStatsH; y++) {
+      for (int x = 0; x < kStatsW; x++) {
+        if (x >= 60 && x <= 135 && y >= 9 && y <= 20) continue;  // FPS text region
+        if (forkPx[(size_t)y * kStatsW + x] != cap[(size_t)y * kStatsW + x]) {
+          diffs++;
+          if (firstX < 0) {
+            firstX = x;
+            firstY = y;
+          }
+        }
+      }
+    }
+    INFO("attempt " << attempt << ": " << diffs << " diffs, first at (" << firstX
+                    << "," << firstY << ")");
+    REQUIRE(diffs == 0);
+    compared = true;
+  }
+  REQUIRE(compared);
+
+  systemConfig.devServer = savedDevServer;
+  gfx2d::gfx2dAppRecorderRelease();
 }

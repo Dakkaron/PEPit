@@ -16,6 +16,7 @@
 #include "systemconfig.h"
 #include "joystickHandler.h"
 #include "hardware/engine3d.hpp"
+#include "gfx2d.hpp"
 
 #define GFXFF 1
 #define MYFONT5x7 &Font5x7Fixed
@@ -45,6 +46,7 @@ TFT_eSPI tft = TFT_eSPI();
 TFT_eSprite spr = TFT_eSprite(&tft);
 #define SYSTEM_STATS_SPRITE_COUNT 6
 static TFT_eSprite* systemStatsSprites = nullptr;
+bool gfxChromeRecord3D = false;
 
 /* gfx2d present seam: the 2D engine calls this free function to push a rect
  * to the panel, so lib/gfx2d never includes TFT_eSPI. Thin wrapper over the
@@ -69,6 +71,9 @@ void initGfxHandler() {
 
   tft.setFreeFont(MYFONT5x7);
   spr.setFreeFont(MYFONT5x7);
+  // gfx2d keeps its own font pointer; recorded text renders as a silent no-op
+  // without it (chrome record path).
+  gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)MYFONT5x7);
 }
 
 static uint16_t read16(fs::File &f) {
@@ -1518,13 +1523,151 @@ static void initSystemStatsSprites() {
   }
 }
 
+namespace {
+
+// Shared by the fork and recorded drawSystemStats paths: the page-string cache
+// and battery counters are content state, so both paths must observe the same
+// values — a per-path cache would diverge whenever a page change re-fetches at
+// a different wall-clock minute.
+struct SystemStatsState {
+  bool initialized = false;
+  int32_t lowBatteryCount = -1;
+  uint32_t lowBatteryWarningCount = 0;
+  uint32_t lastMs = 0;
+  String shownTimeString = "";
+  String shownIpString = "";
+  uint32_t shownPage = 0;
+};
+SystemStatsState g_statsState;
+
+}  // namespace
+
+// Recorder mirror of drawSystemStats: same content logic and shared state, but
+// every draw becomes a gfxRec op on the OVER layer (chrome paints over the
+// game/3D frame). The claimFramebufferRect3D calls are skipped: the coverage
+// mask is inert in strip mode and the recorded OVER ops re-present over the 3D
+// bands instead. Icon sprites load raw (the fork's 2-arg loadBmp == options 0
+// / mask TFT_BLACK); the transparency key applies at blit time, matching the
+// fork's pushToSprite transp variant.
+static void drawSystemStatsRecorded() {
+  static int16_t iconSlots[SYSTEM_STATS_SPRITE_COUNT];
+  static bool iconsLoaded = false;
+  if (!iconsLoaded) {
+    iconsLoaded = true;
+    static const char* iconPaths[SYSTEM_STATS_SPRITE_COUNT] = {
+        "/gfx/battery_low.bmp", "/gfx/battery_half.bmp", "/gfx/battery_full.bmp",
+        "/gfx/battery_charging.bmp", "/gfx/wifi.bmp", "/gfx/nowifi.bmp"};
+    for (uint32_t i = 0; i < SYSTEM_STATS_SPRITE_COUNT; i++) {
+      iconSlots[i] = gfx2d::gfxSpriteFindFree();
+      if (iconSlots[i] >= 0) {
+        gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(iconSlots[i]), iconPaths[i], 0, 0x0000);
+      }
+    }
+  }
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  auto recordIcon = [&](int32_t slot, int32_t x, int32_t y, int32_t maskColor) {
+    if (slot < 0) return;
+    gfx2d::gfxRecBlit(rec, gfx2d::GFX2D_LAYER_OVER, slot, x, y, maskColor, 1.0f, 0, 0, -1, -1,
+                      TRANSP_MASK);
+  };
+  auto recordText = [&](const char* str, int32_t x, int32_t y) {
+    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, str, x, y, spr.textcolor, 1, 0);
+  };
+  if (!g_statsState.initialized) {
+    g_statsState.lastMs = millis();
+    g_statsState.initialized = true;
+  }
+  uint32_t ms = millis();
+  uint32_t batteryVoltage = readBatteryVoltageAveraged();
+  if (batteryVoltage < 3600) {
+    recordIcon(iconSlots[0], 0, 0, 0x0000);
+  } else if (batteryVoltage < 3800) {
+    recordIcon(iconSlots[1], 0, 0, 0x0000);
+  } else if (batteryVoltage < 4250) {
+    recordIcon(iconSlots[2], 0, 0, 0x0000);
+  } else {
+    recordIcon(iconSlots[3], 0, 0, 0x0000);
+  }
+  if (batteryVoltage<BATTERY_LOW_WARNING_VOLTAGE ) {
+    g_statsState.lowBatteryWarningCount++;
+  } else {
+    g_statsState.lowBatteryWarningCount = 0;
+  }
+  if (g_statsState.lowBatteryWarningCount>100 && batteryVoltage<BATTERY_LOW_WARNING_VOLTAGE && (ms/1000)&0x01) {
+    recordIcon(iconSlots[0], 144, 110, 0x0000);
+  }
+  if (batteryVoltage<BATTERY_LOW_SHUTDOWN_VOLTAGE) {
+    g_statsState.lowBatteryCount++;
+  } else {
+    g_statsState.lowBatteryCount = 0;
+  }
+  if (g_statsState.lowBatteryCount>100) {
+    power_off();
+  }
+  if (getWifiStatus() == WIFI_CONNECTION_OK) {
+    recordIcon(iconSlots[4], 34, 0, 0xf81f);
+  } else if (getWifiStatus() == WIFI_CONNECTION_NOWIFI) {
+    recordIcon(iconSlots[5], 34, 0, 0xf81f);
+  } else if ((millis() >> 10) & 0x01) { // WIFI_CONNECTION_SEARCHING, blink once per second
+    recordIcon(iconSlots[4], 34, 0, 0xf81f);
+  }
+  // Pages are battery, time and (with the dev server on) the IP address. Strings are
+  // fetched only on a page change: getFormattedTime churns Strings and rewrites the
+  // prefs-backed datetime, so fetching per frame would tax the game frame.
+  uint32_t page = systemConfig.devServer ? ((millis()>>12)%3) : ((millis()>>12)&0x01);
+  if (page != g_statsState.shownPage) {
+    g_statsState.shownPage = page;
+    if (page == 1) {
+      String timeString;
+      String dateString;
+      String errorMessage;
+      getFormattedTime(&dateString, &timeString, &errorMessage);
+      g_statsState.shownTimeString = timeString;
+    } else if (page == 2) {
+      g_statsState.shownIpString = getWifiIpAddress();
+    }
+  }
+  if (page == 2) {
+    int32_t secondDot = g_statsState.shownIpString.indexOf(".", g_statsState.shownIpString.indexOf(".")+1);
+    if (secondDot < 1) {
+      if (!((millis()>>9)&0x01)) { // blink 2x per second while the address is unknown
+        recordText("IP", 64, 1);
+        recordText("N/A", 64, 11);
+      }
+    } else {
+      recordText(g_statsState.shownIpString.substring(0, secondDot).c_str(), 64, 1);
+      recordText(g_statsState.shownIpString.substring(secondDot+1).c_str(), 64, 11);
+    }
+    g_statsState.lastMs = ms;
+    return;
+  }
+  recordText(String(1000L/_max(1,ms-g_statsState.lastMs)).c_str(), 64, 11); //FPS counter
+  if (page == 0) {
+    recordText((String(batteryVoltage/1000) + "." + leftPad(String((batteryVoltage/10)%100), 2, "0") + "V").c_str(), 64, 1); // Battery voltage
+  } else {
+    if (g_statsState.shownTimeString.equals("N/A")) {
+      if (!((millis()>>9)&0x01)) { // blink 2x per second
+        recordText("00:00", 64, 1); // Clock
+      }
+    } else {
+      recordText(g_statsState.shownTimeString.c_str(), 64, 1); // Clock
+    }
+  }
+  g_statsState.lastMs = ms;
+}
+
 // Draws battery icon, battery voltage, FPS
 void drawSystemStats() {
+  if (gfxChromeRecord3D) {
+    drawSystemStatsRecorded();
+    return;
+  }
   initSystemStatsSprites();
   claimFramebufferRect3D(&spr, 0, 0, 120, 26); // battery/wifi icons and the stat texts
-  static int32_t lowBatteryCount = -1;
-  static uint32_t lowBatteryWarningCount = 0;
-  static uint32_t lastMs = millis();
+  if (!g_statsState.initialized) {
+    g_statsState.lastMs = millis();
+    g_statsState.initialized = true;
+  }
   uint32_t ms = millis();
   uint32_t batteryVoltage = readBatteryVoltageAveraged();
   if (batteryVoltage < 3600) {
@@ -1537,20 +1680,20 @@ void drawSystemStats() {
     systemStatsSprites[3].pushToSprite(&spr, 0, 0, 0x0000);
   }
   if (batteryVoltage<BATTERY_LOW_WARNING_VOLTAGE ) {
-    lowBatteryWarningCount++;
+    g_statsState.lowBatteryWarningCount++;
   } else {
-    lowBatteryWarningCount = 0;
+    g_statsState.lowBatteryWarningCount = 0;
   }
-  if (lowBatteryWarningCount>100 && batteryVoltage<BATTERY_LOW_WARNING_VOLTAGE && (ms/1000)&0x01) {
+  if (g_statsState.lowBatteryWarningCount>100 && batteryVoltage<BATTERY_LOW_WARNING_VOLTAGE && (ms/1000)&0x01) {
     claimFramebufferRect3D(&spr, 143, 109, 50, 50);
     systemStatsSprites[0].pushToSprite(&spr, 144, 110, 0x0000);
   }
   if (batteryVoltage<BATTERY_LOW_SHUTDOWN_VOLTAGE) {
-    lowBatteryCount++;
+    g_statsState.lowBatteryCount++;
   } else {
-    lowBatteryCount = 0;
+    g_statsState.lowBatteryCount = 0;
   }
-  if (lowBatteryCount>100) {
+  if (g_statsState.lowBatteryCount>100) {
     power_off();
   }
   if (getWifiStatus() == WIFI_CONNECTION_OK) {
@@ -1562,52 +1705,49 @@ void drawSystemStats() {
   }
   spr.setTextDatum(TL_DATUM);
   spr.setTextSize(1);
-  static String shownTimeString = "";
-  static String shownIpString = "";
-  static uint32_t shownPage = 0;
   // Pages are battery, time and (with the dev server on) the IP address. Strings are
   // fetched only on a page change: getFormattedTime churns Strings and rewrites the
   // prefs-backed datetime, so fetching per frame would tax the game frame.
   uint32_t page = systemConfig.devServer ? ((millis()>>12)%3) : ((millis()>>12)&0x01);
-  if (page != shownPage) {
-    shownPage = page;
+  if (page != g_statsState.shownPage) {
+    g_statsState.shownPage = page;
     if (page == 1) {
       String timeString;
       String dateString;
       String errorMessage;
       getFormattedTime(&dateString, &timeString, &errorMessage);
-      shownTimeString = timeString;
+      g_statsState.shownTimeString = timeString;
     } else if (page == 2) {
-      shownIpString = getWifiIpAddress();
+      g_statsState.shownIpString = getWifiIpAddress();
     }
   }
   if (page == 2) {
-    int32_t secondDot = shownIpString.indexOf(".", shownIpString.indexOf(".")+1);
+    int32_t secondDot = g_statsState.shownIpString.indexOf(".", g_statsState.shownIpString.indexOf(".")+1);
     if (secondDot < 1) {
       if (!((millis()>>9)&0x01)) { // blink 2x per second while the address is unknown
         spr.drawString("IP", 64, 1);
         spr.drawString("N/A", 64, 11);
       }
     } else {
-      spr.drawString(shownIpString.substring(0, secondDot), 64, 1);
-      spr.drawString(shownIpString.substring(secondDot+1), 64, 11);
+      spr.drawString(g_statsState.shownIpString.substring(0, secondDot), 64, 1);
+      spr.drawString(g_statsState.shownIpString.substring(secondDot+1), 64, 11);
     }
-    lastMs = ms;
+    g_statsState.lastMs = ms;
     return;
   }
-  spr.drawString(String(1000L/_max(1,ms-lastMs)), 64, 11); //FPS counter
+  spr.drawString(String(1000L/_max(1,ms-g_statsState.lastMs)), 64, 11); //FPS counter
   if (page == 0) {
     spr.drawString(String(batteryVoltage/1000) + "." + leftPad(String((batteryVoltage/10)%100), 2, "0") + "V", 64, 1); // Battery voltage
   } else {
-    if (shownTimeString.equals("N/A")) {
+    if (g_statsState.shownTimeString.equals("N/A")) {
       if (!((millis()>>9)&0x01)) { // blink 2x per second
         spr.drawString("00:00", 64, 1); // Clock
       }
     } else {
-      spr.drawString(shownTimeString, 64, 1); // Clock
+      spr.drawString(g_statsState.shownTimeString, 64, 1); // Clock
     }
   }
-  lastMs = ms;
+  g_statsState.lastMs = ms;
 }
 
 void drawImageButton(DISPLAY_T* display, String path, int16_t x, int16_t y, int16_t w, int16_t h, uint16_t color, uint16_t textColor) {
