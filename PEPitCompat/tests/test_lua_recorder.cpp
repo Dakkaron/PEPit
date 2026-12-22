@@ -197,28 +197,31 @@ TEST_CASE("lua recorder: sprite blit parity (plain/scaled/xform + offscreen targ
   luaFramebuffer = luaDisplay = &A.spr;
   REQUIRE(lua_dostring(script, "lua-sprites-passA").isEmpty());
 
-  // Pass B: record, then the 2D-only fallback (no RenderWorld) replays into
-  // B's buffer at blit time.
+  // Pass B: record, then the 2D-only frame present (no RenderWorld) strip-presents
+  // into the host panel buffer at blit time.
   luaGfxRecorderEnable(true);
   gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
   luaFramebuffer = luaDisplay = &B.spr;
   REQUIRE(lua_dostring(script, "lua-sprites-passB").isEmpty());
   REQUIRE(gfx2d::gfx2dAppRecorder().cmdCount > 0);
+  initSDLBuffer();
+  REQUIRE(sdl_tft_buffer != nullptr);
+  std::memset(sdl_tft_buffer, 0, (size_t)kW * kH * 2);
   blitWorld3DFrame3D(&B.spr);
 
-  // Sanity: both frames must actually contain sprite pixels (a silent
-  // handle failure would otherwise "pass" as trivial parity).
+  // Sanity: both the direct frame and the presented panel must actually contain
+  // sprite pixels (a silent handle failure would otherwise "pass" as trivial parity).
   auto nonBlack = [](const uint16_t* fb) {
     int n = 0;
     for (size_t i = 0; i < (size_t)kW * kH; i++) n += (fb[i] != 0) ? 1 : 0;
     return n;
   };
   REQUIRE(nonBlack(A.fb) > 500);
-  REQUIRE(nonBlack(B.fb) > 500);
+  REQUIRE(nonBlack(sdl_tft_buffer) > 500);
 
   compare(std::vector<uint16_t>(A.fb, A.fb + (size_t)kW * kH),
-          std::vector<uint16_t>(B.fb, B.fb + (size_t)kW * kH),
-          "sprite blits: direct vs record/replay");
+          std::vector<uint16_t>(sdl_tft_buffer, sdl_tft_buffer + (size_t)kW * kH),
+          "sprite blits: direct vs record/strip-present");
 
   luaGfxRecorderEnable(false);
   setWorld3DStrip3D(false);
@@ -262,13 +265,16 @@ TEST_CASE("lua recorder: native Mode7/Race op parity (full-frame + band-clipped)
   REQUIRE(lua_dostring(script, "native-passA").isEmpty());
   usleep(100 * 1000);
 
-  // Pass B: record, then the 2D-only fallback replays full-frame at blit.
+  // Pass B: record, then the 2D-only frame present strip-presents into the panel.
   luaGfxRecorderEnable(true);
   gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
   luaFramebuffer = luaDisplay = &B.spr;
   REQUIRE(lua_dostring(script, "native-passB").isEmpty());
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   REQUIRE(rec.cmdCount >= 3);
+  initSDLBuffer();
+  REQUIRE(sdl_tft_buffer != nullptr);
+  std::memset(sdl_tft_buffer, 0, (size_t)kW * kH * 2);
   blitWorld3DFrame3D(&B.spr);
 
   // Pass C: band-clipped replay (yBase kernel path), reconstructed per band.
@@ -285,12 +291,12 @@ TEST_CASE("lua recorder: native Mode7/Race op parity (full-frame + band-clipped)
     return n;
   };
   REQUIRE(nonBlack(A.fb) > 500);
-  REQUIRE(nonBlack(B.fb) > 500);
+  REQUIRE(nonBlack(sdl_tft_buffer) > 500);
   REQUIRE(nonBlack(C.fb) > 500);
 
   compare(std::vector<uint16_t>(A.fb, A.fb + (size_t)kW * kH),
-          std::vector<uint16_t>(B.fb, B.fb + (size_t)kW * kH),
-          "native ops: direct vs full-frame replay");
+          std::vector<uint16_t>(sdl_tft_buffer, sdl_tft_buffer + (size_t)kW * kH),
+          "native ops: direct vs strip present");
   compare(std::vector<uint16_t>(A.fb, A.fb + (size_t)kW * kH),
           std::vector<uint16_t>(C.fb, C.fb + (size_t)kW * kH),
           "native ops: direct vs band-clipped replay");

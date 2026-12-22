@@ -218,6 +218,10 @@ void quiesceWorld3DBlit3D();
 // Per-strip present hook (spec 4.7): the strip compositor (Phase 3) routes
 // every strip through gfxBackendPresentStrip via this hook.
 void presentStrip3D(int32_t y, int32_t h, const uint16_t* pixels);
+// 2D-only frame present (recorder-only): replay the app recorder band-clipped
+// into the strip buffer and present per band — no full framebuffer, no 3D. The
+// implicit frame-end step for frames without a deferred 3D world.
+void presentRecordedFrame3D();
 // Phase 3 strip streaming (spec 4.1): render the 3D world as horizontal
 // strips (BG fill + band-clipped raster + present) — no full framebuffer,
 // no coverage mask/gap fill. setWorld3DBG3D is the FillSprite→BG color

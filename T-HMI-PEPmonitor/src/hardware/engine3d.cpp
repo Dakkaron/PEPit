@@ -2450,10 +2450,9 @@ void presentStrip3D(int32_t y, int32_t h, const uint16_t* pixels) {
 
 void blitWorld3DFrame3D(DISPLAY_T* display) {
   if (!display || !display->created()) return;
-  // Strip mode: a deferred recorder frame runs the strip loop here (all 2D
-  // ops recorded); otherwise this is a 2D-only frame — replay the recorder
-  // into the display buffer and push it. The pipelined full-frame push below
-  // is retired for strip mode.
+  // Strip mode: a deferred recorder frame (RenderWorld marked it) runs the 3D
+  // strip loop; otherwise this is a 2D-only frame, strip-presented from the
+  // recorder. The pipelined full-frame push below is retired for strip mode.
   if (stripMode3D) {
     quiesceWorld3DBlit3D();
     if (w3dFrameDeferred3D) {
@@ -2466,17 +2465,18 @@ void blitWorld3DFrame3D(DISPLAY_T* display) {
       if (perf3DEnabled) reportWorld3DFrame3D((int32_t)(esp_timer_get_time() - perfT0));
       return;
     }
-    // No deferred 3D frame: 2D-only game — replay the recorder into the
-    // display buffer and push it (legacy full-frame present).
+    // No deferred 3D frame: 2D-only frame. Recorder-only present: strip-present
+    // the recorded ops (no full framebuffer). A frame without RenderWorld is
+    // single-layer, so the single record-order pass inside is the painter's order.
     gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
-    uint16_t* fb = (uint16_t*)display->getPointer();
-    if (rec.pool && rec.cmdCount > 0 && fb) {
-      gfx2d::Target t = gfx2d::makeTarget(fb, (int16_t)display->width(),
-                                          (int16_t)display->height());
-      gfx2d::gfxReplay(rec, t, 3);
-    }
     int64_t perfT0 = perf3DEnabled ? esp_timer_get_time() : 0;
-    display->pushSpriteFast(0, 0);
+    if (rec.pool && rec.cmdCount > 0) {
+      presentRecordedFrame3D();
+    } else if (display->created()) {
+      // Transitional: nothing recorded — an unmigrated context still draws direct
+      // on spr; present it until it records. Removed with the legacy path.
+      display->pushSpriteFast(0, 0);
+    }
     if (perf3DEnabled) reportWorld3DFrame3D((int32_t)(esp_timer_get_time() - perfT0));
     return;
   }
@@ -5216,6 +5216,23 @@ static void rasterBuckets3D() {
   }
 }
 
+// Lazy strip-buffer pair (color + depth), shared by the 3D strip loop and the
+// 2D-only frame present. Display geometry is fixed per game, so first use sizes
+// them; the depth buffer is optional (painter fallback), the color buffer is not.
+static bool ensureStripBufs3D(int32_t w) {
+  if (stripBuf3D) return true;
+  stripBuf3D = (uint16_t*)heap_caps_malloc((size_t)w * H_STRIP3D * sizeof(uint16_t),
+                                           MALLOC_CAP_INTERNAL);
+  stripZBuf3D = (uint16_t*)heap_caps_malloc((size_t)w * H_STRIP3D * sizeof(uint16_t),
+                                            MALLOC_CAP_INTERNAL);
+  if (!stripBuf3D) {
+    Serial.println("engine3d: strip buffer allocation failed");
+    return false;
+  }
+  if (!stripZBuf3D) Serial.println("engine3d: depth buffer allocation failed; painter fallback");
+  return true;
+}
+
 /* Phase 3 strip compositor: per band, fill BG (FillSprite→BG), rasterize the
  * bucket walk clipped to the band, present the strip. No full framebuffer, no
  * coverage mask/gap fill — the BG fill makes every strip pixel valid. 2D
@@ -5224,18 +5241,7 @@ static void drawWorld3DStrip3D(DISPLAY_T* display) {
   int64_t perfT0 = perf3DEnabled ? esp_timer_get_time() : 0;
   int32_t w = display->width();
   int32_t h = display->height();
-  if (!stripBuf3D) {
-    // Display geometry is fixed per game; first frame sizes the buffer.
-    stripBuf3D = (uint16_t*)heap_caps_malloc((size_t)w * H_STRIP3D * sizeof(uint16_t),
-                                             MALLOC_CAP_INTERNAL);
-    stripZBuf3D = (uint16_t*)heap_caps_malloc((size_t)w * H_STRIP3D * sizeof(uint16_t),
-                                              MALLOC_CAP_INTERNAL);
-    if (!stripBuf3D) {
-      Serial.println("engine3d: strip buffer allocation failed");
-      return;
-    }
-    if (!stripZBuf3D) Serial.println("engine3d: depth buffer allocation failed; painter fallback");
-  }
+  if (!ensureStripBufs3D(w)) return;
   resolveViewport3D(w, h);  // projection + clip stay full-frame
   w3d3DFrameActive3D = true;
   zTest3D = zBufEnabled3D && stripZBuf3D != nullptr;
@@ -5265,6 +5271,25 @@ static void drawWorld3DStrip3D(DISPLAY_T* display) {
   }
   zTest3D = false;
   if (perf3DEnabled) perf3D.drawUs += (int32_t)(esp_timer_get_time() - perfT0);
+}
+
+// 2D-only frame present (recorder-only path): replay the app recorder
+// band-clipped into the strip buffer and present per band — no full framebuffer,
+// no 3D. RenderWorld marks the UNDER/OVER boundary; a frame without it carries a
+// single layer, so one record-order pass is the painter's order (fork-parity).
+void presentRecordedFrame3D() {
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  if (!rec.pool || rec.cmdCount == 0) return;
+  const int32_t w = 320, h = 240;  // fixed panel; presentStrip3D assumes width 320
+  if (!ensureStripBufs3D(w)) return;
+  const uint32_t allLayers = gfx2d::GFX2D_PASS_UNDER | gfx2d::GFX2D_PASS_OVER;
+  for (int32_t y0 = 0; y0 < h; y0 += H_STRIP3D) {
+    int32_t y1 = (y0 + H_STRIP3D > h) ? h : (y0 + H_STRIP3D);
+    gfx2d::Target t = gfx2d::makeTarget(stripBuf3D, (int16_t)w, (int16_t)(y1 - y0));
+    gfx2d::fillScreen(t, stripBG3D);
+    gfx2d::gfxReplay(rec, t, allLayers, y0);
+    presentStrip3D(y0, y1 - y0, stripBuf3D);
+  }
 }
 
 void setWorld3DStrip3D(bool enabled) {
