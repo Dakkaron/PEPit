@@ -1,4 +1,5 @@
 #include "engine3d.hpp"
+#include "gfx2d.hpp"
 #include "gfx_backend.h"
 #include "hardware/sdHandler.h"
 #include <esp_cache.h>
@@ -274,6 +275,16 @@ static Billboard3D* billboardFromHandle3D(int16_t handle) {
 
 static uint16_t* fb3D = nullptr;
 static int32_t fbW3D = 0, fbH3D = 0;
+
+/* Phase 3 strip streaming: raster band [bandY03D, bandY13D). Default = full
+ * frame (legacy path untouched). Strip mode points fb3D at the strip buffer
+ * and writes band-local rows; triangles reject against the band via the
+ * syStart/syEnd clamp in rasterTriPart3D. */
+static int32_t bandY03D = 0, bandY13D = 0x7FFFFFFF;
+static bool stripMode3D = false;
+static uint32_t stripBG3D = 0x0000;  // logical RGB565; stored panel-ordered
+static uint16_t* stripBuf3D = nullptr;
+#define H_STRIP3D 16  // Q7
 
 static bool w3dMaskActive3D = false;
 static uint32_t* w3dDrawMask3D = nullptr; // mask of the current draw target
@@ -1933,6 +1944,7 @@ void resetWorld3D() {
   w3d3DFrameActive3D = false;
   w3dMaskActive3D = false;
   w3dDrawMask3D = nullptr;
+  stripMode3D = false;  // strip streaming is a per-game setting, like the viewport
   setWorld3DViewport3D(0, 0, 0, 0); // viewport is a per-game setting
   setupDefaultCamera3D();
 }
@@ -2334,6 +2346,8 @@ bool world3DMaskMode3D(DISPLAY_T* display) {
 void beginWorld3DFill3D(DISPLAY_T* display) {
   if (!display || !display->created()) return;
   barrierWorld3DFill3D();
+  // Strip mode: the per-strip BG fill is the frame clear; no fb/mask state.
+  if (stripMode3D) return;
   if (w3d3DFrameActive3D && display->frameBufferId() && w3dPipelineReady3D()
       && ensureMask3D(display->width(), display->height())) {
     memset(w3dMask3D[display->frameBufferId() - 1], 0,
@@ -2426,6 +2440,12 @@ void presentStrip3D(int32_t y, int32_t h, const uint16_t* pixels) {
 
 void blitWorld3DFrame3D(DISPLAY_T* display) {
   if (!display || !display->created()) return;
+  // Strip mode presented every strip during drawWorld3D; drain any legacy
+  // hand-off and stop (the pipelined full-frame push is retired here).
+  if (stripMode3D) {
+    quiesceWorld3DBlit3D();
+    return;
+  }
   int64_t perfT0 = perf3DEnabled ? esp_timer_get_time() : 0;
   bool pipelined = false;
   int8_t drawn = display->frameBufferId();
@@ -4237,8 +4257,10 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
   if (y2 - y0 <= 0) return;
   int32_t syStart = (y0 + 255) >> 8;
   if (syStart < vpT3D) syStart = vpT3D;
+  if (syStart < bandY03D) syStart = bandY03D;
   int32_t syEnd = y2 >> 8;
   if (syEnd >= vpB3D) syEnd = vpB3D - 1;
+  if (syEnd >= bandY13D) syEnd = bandY13D - 1;
   if (syStart > syEnd) return;
 
   bool wantColor = (mode == 1 || mode == 2);
@@ -4250,7 +4272,16 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
   if (syV0 < 0) syV0 = 0;
   int32_t syV1 = (y1 + 255) >> 8;
   if (syV1 < 0) syV1 = 0;
-  int32_t syMid = (syV1 > syStart) ? syV1 : syStart;
+  /* Half split and gradient-evaluation rows use the FULL-frame extent, not
+   * the band: the per-half attribute step is constant in exact math but is
+   * evaluated in float, so band-clamped evaluation rows would shift rounding
+   * and break strip/full-frame parity. Band clamping stays on the scanline
+   * loop bounds only. */
+  int32_t syFullStart = (y0 + 255) >> 8;
+  if (syFullStart < vpT3D) syFullStart = vpT3D;
+  int32_t syFullEnd = y2 >> 8;
+  if (syFullEnd >= vpB3D) syFullEnd = vpB3D - 1;
+  int32_t syMid = (syV1 > syFullStart) ? syV1 : syFullStart;
 
   int32_t dy01 = y1 - y0;
   int32_t dy02 = y2 - y0;
@@ -4316,9 +4347,9 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
    * same vertex, so a span's left-to-right attribute step is identical on
    * every scanline of one half. Evaluating the ratio once per half removes
    * six divides from every scanline of the frame. */
-  int32_t midUp = (syStart + syMid - 1) >> 1;
-  if (midUp < syStart) midUp = syStart;
-  int32_t midDn = (syMid + syEnd) >> 1;
+  int32_t midUp = (syFullStart + syMid - 1) >> 1;
+  if (midUp < syFullStart) midUp = syFullStart;
+  int32_t midDn = (syMid + syFullEnd) >> 1;
   int32_t kUp = midUp - syV0;
   int32_t kDnA = midDn - syV0;
   int32_t kDnC = midDn - syV1;
@@ -4427,7 +4458,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
     int32_t px1 = xR >> 8;
     if (px1 >= vpR3D) px1 = vpR3D - 1;
     if (px0 > px1) continue;
-    uint16_t* row = fb3D + sy * fbW3D;
+    uint16_t* row = fb3D + (sy - bandY03D) * fbW3D;
     int32_t span = xR - xL;
     int32_t dist = px0 * 256 - xL;
     if (dist < 0) dist = 0;
@@ -4981,10 +5012,71 @@ static void rasterTri3D(TriDraw3D* t) {
   if (t->vertexCount >= 4) rasterTriPart3D(t, 0, 2, 3);
 }
 
+static void rasterBuckets3D() {
+  for (int32_t bucket = BUCKET3D_COUNT - 1; bucket >= 0; bucket--) {
+    int16_t idx = bucketHeads3D[bucket];
+    while (idx >= 0) {
+      TriDraw3D* d = &drawList3D[idx];
+      int16_t nextIdx = d->next;
+      rasterTri3D(d);
+      idx = nextIdx;
+    }
+  }
+}
+
+/* Phase 3 strip compositor: per band, fill BG (FillSprite→BG), rasterize the
+ * bucket walk clipped to the band, present the strip. No full framebuffer, no
+ * coverage mask/gap fill — the BG fill makes every strip pixel valid. 2D
+ * UNDER/OVER replay hooks land with the recorder wiring (Phase 4). */
+static void drawWorld3DStrip3D(DISPLAY_T* display) {
+  int64_t perfT0 = perf3DEnabled ? esp_timer_get_time() : 0;
+  int32_t w = display->width();
+  int32_t h = display->height();
+  if (!stripBuf3D) {
+    // Display geometry is fixed per game; first frame sizes the buffer.
+    stripBuf3D = (uint16_t*)heap_caps_malloc((size_t)w * H_STRIP3D * sizeof(uint16_t),
+                                             MALLOC_CAP_INTERNAL);
+    if (!stripBuf3D) {
+      Serial.println("engine3d: strip buffer allocation failed");
+      return;
+    }
+  }
+  resolveViewport3D(w, h);  // projection + clip stay full-frame
+  w3d3DFrameActive3D = true;
+  for (int32_t y0 = 0; y0 < h; y0 += H_STRIP3D) {
+    int32_t y1 = (y0 + H_STRIP3D > h) ? h : (y0 + H_STRIP3D);
+    gfx2d::Target t = gfx2d::makeTarget(stripBuf3D, (int16_t)w, (int16_t)(y1 - y0));
+    gfx2d::fillScreen(t, stripBG3D);
+    fb3D = stripBuf3D;
+    fbW3D = w;
+    bandY03D = y0;
+    bandY13D = y1;
+    w3dDrawMask3D = nullptr;  // mask retired in strip mode
+    rasterBuckets3D();
+    bandY03D = 0;
+    bandY13D = 0x7FFFFFFF;
+    fb3D = nullptr;  // stray writes fail loudly instead of corrupting
+    presentStrip3D(y0, y1 - y0, stripBuf3D);
+  }
+  if (perf3DEnabled) perf3D.drawUs += (int32_t)(esp_timer_get_time() - perfT0);
+}
+
+void setWorld3DStrip3D(bool enabled) {
+  stripMode3D = enabled;
+}
+
+void setWorld3DBG3D(uint32_t color) {
+  stripBG3D = color;
+}
+
 void drawWorld3D(DISPLAY_T* display) {
   if (!ensureWorld3D()) return;
   if (!display || !display->created()) {
     Serial.println("engine3d: drawWorld called with an invalid display!");
+    return;
+  }
+  if (stripMode3D) {
+    drawWorld3DStrip3D(display);
     return;
   }
   int64_t perfT0 = perf3DEnabled ? esp_timer_get_time() : 0;
@@ -5002,15 +5094,7 @@ void drawWorld3D(DISPLAY_T* display) {
   if (overdrawBuf3D) memset(overdrawBuf3D, 0, (size_t)fbW3D * fbH3D);
 #endif
   w3d3DFrameActive3D = true;
-  for (int32_t bucket = BUCKET3D_COUNT - 1; bucket >= 0; bucket--) {
-    int16_t idx = bucketHeads3D[bucket];
-    while (idx >= 0) {
-      TriDraw3D* d = &drawList3D[idx];
-      int16_t nextIdx = d->next;
-      rasterTri3D(d);
-      idx = nextIdx;
-    }
-  }
+  rasterBuckets3D();
   if (perf3DEnabled) perf3D.drawUs += (int32_t)(esp_timer_get_time() - perfT0);
 }
 
