@@ -548,6 +548,23 @@ static void replayRaceTunnel(Target& t, int32_t yBase, int32_t x, int32_t y,
   }
 }
 
+// Public immediate Race renderers (recorder-off path): same kernels as
+// replay, yBase 0. Mirror gfxDrawMode7 — lets the Lua Race wrappers draw
+// through gfx2d instead of the fork's higherLevelGfxHandler renderers.
+void gfxDrawRaceOutdoor(Target& t, int32_t x, int32_t y, float w,
+                        int32_t roadYOffset, float lastX, float lastW,
+                        const Gfx2DRoadColors& colors, const Gfx2DRoadDrawFlags& flags,
+                        const Gfx2DRoadDimensions& dims) {
+  replayRaceOutdoor(t, 0, x, y, w, roadYOffset, lastX, lastW, colors, flags, dims);
+}
+
+void gfxDrawRaceTunnel(Target& t, int32_t x, int32_t y, float w,
+                       int32_t roadYOffset, float lastX, float lastW,
+                       const Gfx2DRoadColors& colors, const Gfx2DRoadDrawFlags& flags,
+                       const Gfx2DRoadDimensions& dims) {
+  replayRaceTunnel(t, 0, x, y, w, roadYOffset, lastX, lastW, colors, flags, dims);
+}
+
 void gfxReplay(const Gfx2DRecorder& r, Target& t, uint32_t layerMask,
                int32_t yBase) {
   // yBase shifts op coordinates into band-local space for strip replay;

@@ -1164,8 +1164,11 @@ static int lua_wrapper_drawRaceOutdoor(lua_State* luaState) {
                              roadYOffset, lastX, lastW, gc, gf, gd);
     return 0;
   }
-  drawRaceOutdoor(luaDisplay, x, y, w, roadYOffset, lastX, lastW,
-                  &roadColors, &roadDrawFlags, &roadDimensions);
+  gfx2d::Gfx2DRoadColors gc; luaRoadColorsCopy(gc);
+  gfx2d::Gfx2DRoadDrawFlags gf; luaRoadFlagsCopy(gf);
+  gfx2d::Gfx2DRoadDimensions gd; luaRoadDimsCopy(gd);
+  gfx2d::Target t = luaCurrentTarget();
+  gfx2d::gfxDrawRaceOutdoor(t, x, y, w, roadYOffset, lastX, lastW, gc, gf, gd);
   return 0;
 }
 
@@ -1184,8 +1187,11 @@ static int lua_wrapper_drawRaceTunnel(lua_State* luaState) {
                             roadYOffset, lastX, lastW, gc, gf, gd);
     return 0;
   }
-  drawRaceTunnel(luaDisplay, x, y, w, roadYOffset, lastX, lastW,
-                 &roadColors, &roadDrawFlags, &roadDimensions);
+  gfx2d::Gfx2DRoadColors gc; luaRoadColorsCopy(gc);
+  gfx2d::Gfx2DRoadDrawFlags gf; luaRoadFlagsCopy(gf);
+  gfx2d::Gfx2DRoadDimensions gd; luaRoadDimsCopy(gd);
+  gfx2d::Target t = luaCurrentTarget();
+  gfx2d::gfxDrawRaceTunnel(t, x, y, w, roadYOffset, lastX, lastW, gc, gf, gd);
   return 0;
 }
 

@@ -247,6 +247,13 @@ bool gfxRecRaceTunnel(Gfx2DRecorder& r, uint8_t layer, int32_t x, int32_t y,
                       float w, int32_t roadYOffset, float lastX, float lastW,
                       const Gfx2DRoadColors& colors, const Gfx2DRoadDrawFlags& flags,
                       const Gfx2DRoadDimensions& dims);
+// Immediate (recorder-off) Race draw into a target; same kernels as replay.
+void gfxDrawRaceOutdoor(Target& t, int32_t x, int32_t y, float w, int32_t roadYOffset,
+                        float lastX, float lastW, const Gfx2DRoadColors& colors,
+                        const Gfx2DRoadDrawFlags& flags, const Gfx2DRoadDimensions& dims);
+void gfxDrawRaceTunnel(Target& t, int32_t x, int32_t y, float w, int32_t roadYOffset,
+                       float lastX, float lastW, const Gfx2DRoadColors& colors,
+                       const Gfx2DRoadDrawFlags& flags, const Gfx2DRoadDimensions& dims);
 
 // Replay: walks the list, executes commands whose layer bit is set in
 // layerMask (1 = UNDER only, 2 = OVER only, 3 = both). BG fills the target.
