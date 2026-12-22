@@ -6,6 +6,7 @@
 #include "hardware/touchHandler.h"
 #include "hardware/pressuresensor.h"
 #include "hardware/engine3d.hpp"
+#include "gfx2d.hpp"
 #include <esp_timer.h>
 #include "hardware/serialHandler.h"
 #include "games/games.h"
@@ -220,43 +221,51 @@ float manometerDialMbar(const BlowData& b) {
   return dialMbar;
 }
 
-static void drawManometerModeDisplay() {
+void drawManometerModeDisplay() {
   quiesceWorld3DBlit3D(); // pending 3D-frame pipeline work would race with these direct writes
-  spr.fillSprite(TFT_BLACK);
+  // Recorder-only whole frame: attach the recorder (dormant outside Lua games),
+  // record the dial/cue UNDER + chrome OVER, strip-present, then restore state
+  // so unmigrated contexts and the next frame start clean.
+  gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+  bool savedChromeFlag = gfxChromeRecord3D;
+  gfxChromeRecord3D = true;
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  const uint8_t under = gfx2d::GFX2D_LAYER_UNDER;
+  gfx2d::gfxRecBG(rec, under, TFT_BLACK);
+  const uint16_t textColor = spr.textcolor;
   if (isTrampolineTask()) {
     if (jumpData.msLeft > 0) {
-
-      spr.setCursor(45, 100);
-      spr.setTextSize(3);
-      spr.print("Übrige Zeit: ");
+      // One string at the cursor (L_BASELINE = raw-cursor placement, matching
+      // the fork's sequential print()) is pixel-identical to printing the
+      // pieces in turn.
       int32_t secondsLeft = _max(0, jumpData.msLeft/1000);
-      spr.print(secondsLeft / 60);
-      spr.print(":");
+      String label = "Übrige Zeit: ";
+      label += String(secondsLeft / 60);
+      label += ":";
       if ((secondsLeft % 60) < 10) {
-        spr.print("0");
+        label += "0";
       }
-      spr.print(secondsLeft % 60);
+      label += String(secondsLeft % 60);
+      gfx2d::gfxRecText(rec, under, label.c_str(), 45, 100, textColor, 3, L_BASELINE);
     }
   } else if (isInhalationTask()) {
     // Manometer practice for inhalation-only profiles: no dial, just the cue.
-    spr.setTextSize(3);
-    spr.setTextDatum(CC_DATUM);
-    spr.drawString("Bitte inhalieren.", SCREEN_WIDTH/2, SCREEN_HEIGHT/2);
+    gfx2d::gfxRecText(rec, under, "Bitte inhalieren.", SCREEN_WIDTH/2, SCREEN_HEIGHT/2, textColor, 3, CC_DATUM);
   } else {
-    spr.drawCircle(SCREEN_WIDTH/2, SCREEN_HEIGHT/2, 100, 0xffff);
-    spr.setTextDatum(CC_DATUM);
-    spr.setTextSize(2);
+    gfx2d::gfxRecCircle(rec, under, SCREEN_WIDTH/2, SCREEN_HEIGHT/2, 100, 0xffff);
     for (int32_t i=-30; i<=30; i+=1) {
       float angleInRadians = i*0.025*PI - PI*0.5;
       float cosI = cos(angleInRadians);
       float sinI = sin(angleInRadians);
+      int32_t x100 = (int32_t)(SCREEN_WIDTH/2 + cosI*100);
+      int32_t y100 = (int32_t)(SCREEN_HEIGHT/2 + sinI*100);
       if (i % 10 == 0) {
-        spr.drawString(String(i), SCREEN_WIDTH/2 + cosI*60, SCREEN_HEIGHT/2 + sinI*60);
-        spr.drawLine(SCREEN_WIDTH/2 + cosI*100, SCREEN_HEIGHT/2 + sinI*100, SCREEN_WIDTH/2 + cosI*80, SCREEN_HEIGHT/2 + sinI*80, 0xffff);
+        gfx2d::gfxRecText(rec, under, String(i).c_str(), (int32_t)(SCREEN_WIDTH/2 + cosI*60), (int32_t)(SCREEN_HEIGHT/2 + sinI*60), textColor, 2, CC_DATUM);
+        gfx2d::gfxRecLine(rec, under, x100, y100, (int32_t)(SCREEN_WIDTH/2 + cosI*80), (int32_t)(SCREEN_HEIGHT/2 + sinI*80), 0xffff);
       } else if (i % 5 == 0) {
-        spr.drawLine(SCREEN_WIDTH/2 + cosI*100, SCREEN_HEIGHT/2 + sinI*100, SCREEN_WIDTH/2 + cosI*80, SCREEN_HEIGHT/2 + sinI*80, 0xffff);
+        gfx2d::gfxRecLine(rec, under, x100, y100, (int32_t)(SCREEN_WIDTH/2 + cosI*80), (int32_t)(SCREEN_HEIGHT/2 + sinI*80), 0xffff);
       } else {
-        spr.drawLine(SCREEN_WIDTH/2 + cosI*100, SCREEN_HEIGHT/2 + sinI*100, SCREEN_WIDTH/2 + cosI*90, SCREEN_HEIGHT/2 + sinI*90, 0xffff);
+        gfx2d::gfxRecLine(rec, under, x100, y100, (int32_t)(SCREEN_WIDTH/2 + cosI*90), (int32_t)(SCREEN_HEIGHT/2 + sinI*90), 0xffff);
       }
     }
     float dialMbar = manometerDialMbar(blowData);
@@ -266,20 +275,20 @@ static void drawManometerModeDisplay() {
     if (cosI>-0.01 && cosI<0.01) {
       cosI = 0.0;
     }
-    spr.drawLine(SCREEN_WIDTH*0.5, SCREEN_HEIGHT*0.5, SCREEN_WIDTH*0.5 + cosI*60.0, SCREEN_HEIGHT*0.5 + sinI*60.0, 0xffff);
+    gfx2d::gfxRecLine(rec, under, (int32_t)(SCREEN_WIDTH*0.5), (int32_t)(SCREEN_HEIGHT*0.5), (int32_t)(SCREEN_WIDTH*0.5 + cosI*60.0), (int32_t)(SCREEN_HEIGHT*0.5 + sinI*60.0), 0xffff);
   }
   if (!isTrampolineTask()) {
-    spr.fillRect(240, 210, 80, 30, TFT_BLUE);
-    spr.setTextSize(2);
-    spr.setTextDatum(TL_DATUM);
+    gfx2d::gfxRecFillRect(rec, under, 240, 210, 80, 30, TFT_BLUE);
     if (blowData.cycleNumber >= blowData.totalCycleNumber-1 && blowData.taskNumber >= blowData.totalTaskNumber-1) {
-      spr.drawString("Fertig", 255, 220);
+      gfx2d::gfxRecText(rec, under, "Fertig", 255, 220, textColor, 2, TL_DATUM);
     } else {
-      spr.drawString("Weiter", 255, 220);
+      gfx2d::gfxRecText(rec, under, "Weiter", 255, 220, textColor, 2, TL_DATUM);
     }
   }
   doSystemTasks();
-  spr.pushSpriteFast(0, 0);
+  presentRecordedFrame3D();
+  gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
+  gfxChromeRecord3D = savedChromeFlag;
 }
 
 static void drawInhalationDisplay() {

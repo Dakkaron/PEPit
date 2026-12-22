@@ -31,6 +31,7 @@
 #include "gfxHandler.hpp"
 #include "hardware/MyFont.h"
 #include "hardware/powerHandler.h"
+#include "physioProtocolHandler.h"
 #include "systemconfig.h"
 #include "test_helpers.h"
 
@@ -316,6 +317,117 @@ TEST_CASE("charging display frame: recorded strip present == fork sprite pixels"
   }
   REQUIRE(compared);
 
+  systemConfig.devServer = savedDevServer;
+  gfx2d::gfx2dAppRecorderRelease();
+}
+
+TEST_CASE("drawManometerModeDisplay record path == fork dial pixels",
+          "[gfx][manometer]") {
+  auto root = pepit_test::makeSdRoot("manometer_display");
+  seedStatsFixtures(root);
+  SprGuard g;
+  ChromeFlagGuard flagGuard;
+  gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
+  initSDLBuffer();
+  REQUIRE(sdl_tft_buffer != nullptr);
+  const bool savedDevServer = systemConfig.devServer;
+  systemConfig.devServer = false;
+
+  // Dial-branch state: LONGBLOWS task (not trampoline/inhalation), fixed
+  // pressure -> deterministic needle; save/restore so later tests are clean.
+  BlowData savedBlowData = blowData;
+  uint8_t savedTaskType0 = profileData.taskType[0];
+  uint32_t savedCurrentTask = currentTask;
+  profileData.taskType[0] = PROFILE_TASK_TYPE_LONGBLOWS;
+  currentTask = 0;
+  blowData = BlowData{};
+  blowData.pressure = 50;
+  blowData.targetPressure = 100;
+  blowData.taskType = PROFILE_TASK_TYPE_LONGBLOWS;
+  blowData.negativePressure = false;
+  blowData.cycleNumber = 0;
+  blowData.totalCycleNumber = 2;
+  blowData.taskNumber = 0;
+  blowData.totalTaskNumber = 2;
+
+  bool compared = false;
+  for (int attempt = 0; attempt < 64 && !compared; attempt++) {
+    // Fork reference: the original dial drawing verbatim + chrome.
+    spr.setTextColor(TFT_WHITE);
+    spr.fillSprite(TFT_BLACK);
+    spr.drawCircle(SCREEN_WIDTH/2, SCREEN_HEIGHT/2, 100, 0xffff);
+    spr.setTextDatum(CC_DATUM);
+    spr.setTextSize(2);
+    for (int32_t i=-30; i<=30; i+=1) {
+      float angleInRadians = i*0.025*PI - PI*0.5;
+      float cosI = cos(angleInRadians);
+      float sinI = sin(angleInRadians);
+      if (i % 10 == 0) {
+        spr.drawString(String(i), SCREEN_WIDTH/2 + cosI*60, SCREEN_HEIGHT/2 + sinI*60);
+        spr.drawLine(SCREEN_WIDTH/2 + cosI*100, SCREEN_HEIGHT/2 + sinI*100, SCREEN_WIDTH/2 + cosI*80, SCREEN_HEIGHT/2 + sinI*80, 0xffff);
+      } else if (i % 5 == 0) {
+        spr.drawLine(SCREEN_WIDTH/2 + cosI*100, SCREEN_HEIGHT/2 + sinI*100, SCREEN_WIDTH/2 + cosI*80, SCREEN_HEIGHT/2 + sinI*80, 0xffff);
+      } else {
+        spr.drawLine(SCREEN_WIDTH/2 + cosI*100, SCREEN_HEIGHT/2 + sinI*100, SCREEN_WIDTH/2 + cosI*90, SCREEN_HEIGHT/2 + sinI*90, 0xffff);
+      }
+    }
+    float dialMbar = manometerDialMbar(blowData);
+    float angleInRadians = dialMbar*0.025*PI - PI*0.5;
+    float cosI = cos(angleInRadians);
+    float sinI = sin(angleInRadians);
+    if (cosI>-0.01 && cosI<0.01) {
+      cosI = 0.0;
+    }
+    spr.drawLine(SCREEN_WIDTH*0.5, SCREEN_HEIGHT*0.5, SCREEN_WIDTH*0.5 + cosI*60.0, SCREEN_HEIGHT*0.5 + sinI*60.0, 0xffff);
+    spr.fillRect(240, 210, 80, 30, TFT_BLUE);
+    spr.setTextSize(2);
+    spr.setTextDatum(TL_DATUM);
+    spr.drawString("Weiter", 255, 220);  // cycle 0 of 2 -> not finished
+    const uint32_t m0 = millis();
+    gfxChromeRecord3D = false;
+    drawSystemStats();
+    std::vector<uint16_t> ref((size_t)kStatsW * kStatsH);
+    REQUIRE(spr.getPointer() != nullptr);
+    std::memcpy(ref.data(), spr.getPointer(), ref.size() * sizeof(uint16_t));
+
+    // Recorded: the real migrated function (records dial UNDER + chrome OVER,
+    // strip-presents into the panel buffer).
+    spr.setTextColor(TFT_WHITE);  // drawSystemStats above may have moved it
+    std::memset(sdl_tft_buffer, 0xCD, (size_t)kStatsW * kStatsH * sizeof(uint16_t));
+    drawManometerModeDisplay();
+    const uint32_t m1 = millis();
+
+    if (((m0 >> 9) & 1) != ((m1 >> 9) & 1) || ((m0 >> 10) & 1) != ((m1 >> 10) & 1) ||
+        ((m0 >> 12) & 1) != ((m1 >> 12) & 1)) {
+      continue;  // blink/page boundary between the two calls — retry
+    }
+
+    int diffs = 0;
+    int firstX = -1, firstY = -1;
+    for (int y = 0; y < kStatsH; y++) {
+      for (int x = 0; x < kStatsW; x++) {
+        if (x >= 60 && x <= 135 && y >= 9 && y <= 20) continue;  // FPS text region
+        const uint16_t a = ref[(size_t)y * kStatsW + x];
+        const uint16_t b = sdl_tft_buffer[(size_t)y * kStatsW + x];
+        if (a != b) {
+          diffs++;
+          if (firstX < 0) {
+            firstX = x;
+            firstY = y;
+          }
+        }
+      }
+    }
+    INFO("attempt " << attempt << ": " << diffs << " diffs, first at (" << firstX
+                    << "," << firstY << ")");
+    REQUIRE(diffs == 0);
+    compared = true;
+  }
+  REQUIRE(compared);
+
+  blowData = savedBlowData;
+  profileData.taskType[0] = savedTaskType0;
+  currentTask = savedCurrentTask;
   systemConfig.devServer = savedDevServer;
   gfx2d::gfx2dAppRecorderRelease();
 }
