@@ -945,7 +945,10 @@ int32_t gfxDrawChar(Target& t, uint16_t c, int32_t x, int32_t y, const TextStyle
 void gfxDrawString(Target& t, const char* string, int32_t poX, int32_t poY, const TextStyle& style) {
   if (!g_gfxFont) return;
 
-  int32_t cwidth = gfxTextWidth(string);
+  // Fork textWidth() returns the glyph-advance sum scaled by textsize; the
+  // datum centering below must use the same scaled width or size>1 text lands
+  // off-center (gfxTextWidth itself is the unscaled sum).
+  int32_t cwidth = gfxTextWidth(string) * style.size;
   int32_t cheight = g_glyphAb * style.size;
   poY += cheight;  // Adjust for baseline datum of free fonts
   int32_t baseline = cheight;

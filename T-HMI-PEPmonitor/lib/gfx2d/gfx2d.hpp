@@ -127,7 +127,9 @@ void gfxDrawString(Target& t, const char* str, int32_t x, int32_t y, const TextS
 void gfxDrawStringShaded(Target& t, const char* str, int32_t x, int32_t y,
                          int8_t shadeStrength, const TextStyle& style,
                          uint16_t shadeColor);
-// Fork textWidth FreeFont branch — note: NOT size-scaled (matches fork).
+// Unscaled glyph-advance sum. The fork's textWidth() multiplies this by
+// textsize before returning, so callers mirroring fork text metrics (e.g.
+// gfxDrawString's datum centering) must scale by size themselves.
 int32_t gfxTextWidth(const char* str);
 
 // ---- scaled / transformed blits (gfxHandler drawSpriteScaled/Transformed) ----
