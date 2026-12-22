@@ -14,5 +14,6 @@ bool isSkipSplashScreen();
 void deepSleepReset();
 void restoreAfterDeepSleep();
 void power_off();
+void presentChargingFrame();
 
 #endif /*__POWER_HANDLER_H__*/

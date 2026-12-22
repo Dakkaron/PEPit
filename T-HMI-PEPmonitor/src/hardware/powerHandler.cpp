@@ -8,6 +8,8 @@
 #include "esp_adc/adc_oneshot.h"
 #include "esp_adc/adc_cali.h"
 #include "esp_adc/adc_cali_scheme.h"
+#include "gfx2d.hpp"
+#include "engine3d.hpp"
 
 #define REGISTER_BUTTON_LISTENERS_AFTER_NUMBER_OF_CHECKS 50
 
@@ -180,6 +182,16 @@ static bool waitForPowerButtonRelease() {
     return false;
 }
 
+// One charging-display frame: clear to black, system chrome, strip present.
+// gfxRecBG resets the record list, so each frame is a clean slate — the
+// recorder-only replacement for fillSprite(BLACK) + doSystemTasks() +
+// pushSpriteFast().
+void presentChargingFrame() {
+    gfx2d::gfxRecBG(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
+    doSystemTasks();
+    presentRecordedFrame3D();
+}
+
 void power_off() {
     if (!xSemaphoreTake(poweroffMutex, 0)) {
         return;
@@ -190,23 +202,18 @@ void power_off() {
     buttonPwr.attachLongPressStop(nullptr);
     buttonUsr.attachClick(nullptr);
     buttonUsr.attachLongPressStop(nullptr);
-    
-    uint32_t lastMs = millis();
-    uint32_t ms = millis();
-    tft.fillScreen(TFT_BLACK);
-    spr.frameBuffer(1);
-    spr.fillSprite(TFT_GREEN);
-    spr.frameBuffer(2);
-    spr.fillSprite(TFT_BLACK);
-    spr.pushSpriteFast(0,0);
+
+    // This context owns the whole frame until deep sleep: it attaches the
+    // recorder (dormant in production outside Lua games) and keeps the chrome
+    // flag on so drawSystemStats records instead of drawing on spr.
+    gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+    gfxChromeRecord3D = true;
+    gfx2d::gfxRecBG(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
+    presentRecordedFrame3D();
     int32_t numberOfChecksForButtonStable = 0;
 
     while (readBatteryVoltage()>4200) { // Charging display
-        spr.fillSprite(TFT_BLACK);
-        doSystemTasks();
-        lastMs = ms;
-        ms = millis();
-        spr.pushSpriteFast(0,0);
+        presentChargingFrame();
         handleSerial();
         vTaskDelay(1); // watchdog
         if (!buttonListenerRegistered) {

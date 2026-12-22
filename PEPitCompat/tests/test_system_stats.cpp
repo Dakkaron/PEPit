@@ -30,6 +30,7 @@
 #include "gfx2d.hpp"
 #include "gfxHandler.hpp"
 #include "hardware/MyFont.h"
+#include "hardware/powerHandler.h"
 #include "systemconfig.h"
 #include "test_helpers.h"
 
@@ -191,6 +192,70 @@ TEST_CASE("drawSystemStats record path replays pixel-identical to the fork path"
       for (int x = 0; x < kStatsW; x++) {
         if (x >= 60 && x <= 135 && y >= 9 && y <= 20) continue;  // FPS text region
         if (forkPx[(size_t)y * kStatsW + x] != cap[(size_t)y * kStatsW + x]) {
+          diffs++;
+          if (firstX < 0) {
+            firstX = x;
+            firstY = y;
+          }
+        }
+      }
+    }
+    INFO("attempt " << attempt << ": " << diffs << " diffs, first at (" << firstX
+                    << "," << firstY << ")");
+    REQUIRE(diffs == 0);
+    compared = true;
+  }
+  REQUIRE(compared);
+
+  systemConfig.devServer = savedDevServer;
+  gfx2d::gfx2dAppRecorderRelease();
+}
+
+TEST_CASE("charging display frame: recorded strip present == fork sprite pixels",
+          "[gfx][charging]") {
+  auto root = pepit_test::makeSdRoot("charging_display");
+  seedStatsFixtures(root);
+  SprGuard g;
+  ChromeFlagGuard flagGuard;
+  gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
+  initSDLBuffer();
+  REQUIRE(sdl_tft_buffer != nullptr);
+  const bool savedDevServer = systemConfig.devServer;
+  systemConfig.devServer = false;
+  REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
+
+  bool compared = false;
+  for (int attempt = 0; attempt < 64 && !compared; attempt++) {
+    // Fork reference: the charging loop's fillSprite(BLACK) + drawSystemStats.
+    spr.fillSprite(TFT_BLACK);
+    gfxChromeRecord3D = false;
+    drawSystemStats();
+    const uint32_t m0 = millis();
+    std::vector<uint16_t> ref((size_t)kStatsW * kStatsH);
+    REQUIRE(spr.getPointer() != nullptr);
+    std::memcpy(ref.data(), spr.getPointer(), ref.size() * sizeof(uint16_t));
+
+    // Recorded: the real production frame function (BG + doSystemTasks +
+    // presentRecordedFrame3D into the strip present path).
+    std::memset(sdl_tft_buffer, 0xCD, (size_t)kStatsW * kStatsH * sizeof(uint16_t));
+    gfxChromeRecord3D = true;
+    presentChargingFrame();
+    gfxChromeRecord3D = false;
+    const uint32_t m1 = millis();
+
+    if (((m0 >> 9) & 1) != ((m1 >> 9) & 1) || ((m0 >> 10) & 1) != ((m1 >> 10) & 1) ||
+        ((m0 >> 12) & 1) != ((m1 >> 12) & 1)) {
+      continue;
+    }
+
+    int diffs = 0;
+    int firstX = -1, firstY = -1;
+    for (int y = 0; y < kStatsH; y++) {
+      for (int x = 0; x < kStatsW; x++) {
+        if (x >= 60 && x <= 135 && y >= 9 && y <= 20) continue;  // FPS text region
+        const uint16_t a = ref[(size_t)y * kStatsW + x];
+        const uint16_t b = sdl_tft_buffer[(size_t)y * kStatsW + x];
+        if (a != b) {
           diffs++;
           if (firstX < 0) {
             firstX = x;
