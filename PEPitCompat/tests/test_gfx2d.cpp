@@ -11,15 +11,18 @@
 #include <cstdint>
 #include <cstdio>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <ios>
 #include <string>
 #include <vector>
 
 #include "gfx2d.hpp"
+#include "gfx_backend.h"
 #include "SD_MMC.h"
 #include "sdHandler.h"
 #include "TFT_eSPI.h"
+#include "engine3d.hpp"
 #include "hardware/MyFont.h"  // Font5x7Fixed (const => internal linkage per TU)
 #include "golden_scenes.hpp"
 #include "test_helpers.h"
@@ -337,4 +340,41 @@ TEST_CASE("gfx2d recorder overflow drops commands and counts them", "[gfx2d][rec
   gfx2d::gfxRecorderFree(txt);
   gfx2d::gfxRecorderFree(small);
   gfx2d::gfxRecorderFree(rec);
+}
+
+TEST_CASE("gfx2d backend presents strips and overlays into the SDL buffer",
+          "[gfx2d][backend]") {
+  initSDLBuffer();
+  REQUIRE(sdl_tft_buffer != nullptr);
+  memset(sdl_tft_buffer, 0, 320 * 240 * sizeof(uint16_t));
+  // Marker rows around the present region must survive untouched.
+  for (int x = 0; x < 320; x++) {
+    sdl_tft_buffer[63 * 320 + x] = 0x1234;
+    sdl_tft_buffer[80 * 320 + x] = 0x0BAD;
+  }
+
+  std::vector<uint16_t> strip((size_t)320 * 16);
+  for (size_t i = 0; i < strip.size(); i++) strip[i] = (uint16_t)(i ^ 0xA5A5);
+  REQUIRE(gfx2d::gfxBackendPresentStrip(0, 64, 320, 16, strip.data()));
+  for (int y = 0; y < 16; y++) {
+    for (int x = 0; x < 320; x++) {
+      REQUIRE(sdl_tft_buffer[(64 + y) * 320 + x] == strip[(size_t)y * 320 + x]);
+    }
+  }
+  REQUIRE(sdl_tft_buffer[63 * 320] == 0x1234);
+  REQUIRE(sdl_tft_buffer[80 * 320] == 0x0BAD);
+
+  // engine3d present hook routes through the same backend.
+  std::vector<uint16_t> hook((size_t)320 * 4, 0xF800);
+  presentStrip3D(96, 4, hook.data());
+  for (int x = 0; x < 320; x++) REQUIRE(sdl_tft_buffer[96 * 320 + x] == 0xF800);
+
+  // Overlay rect + bounds rejection.
+  std::vector<uint16_t> ov((size_t)8 * 4, 0x07E0);
+  REQUIRE(gfx2d::gfxBackendOverlayRect(100, 100, 8, 4, ov.data()));
+  REQUIRE(sdl_tft_buffer[100 * 320 + 100] == 0x07E0);
+  REQUIRE_FALSE(gfx2d::gfxBackendPresentStrip(0, 230, 320, 16, strip.data()));
+  REQUIRE_FALSE(gfx2d::gfxBackendPresentStrip(-1, 0, 8, 8, strip.data()));
+  REQUIRE_FALSE(gfx2d::gfxBackendPresentStrip(0, 0, 0, 8, strip.data()));
+  REQUIRE_FALSE(gfx2d::gfxBackendPresentStrip(0, 0, 8, 8, nullptr));
 }

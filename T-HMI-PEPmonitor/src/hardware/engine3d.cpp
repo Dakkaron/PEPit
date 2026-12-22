@@ -1,4 +1,5 @@
 #include "engine3d.hpp"
+#include "gfx_backend.h"
 #include "hardware/sdHandler.h"
 #include <esp_cache.h>
 #include <esp_heap_caps.h>
@@ -2419,6 +2420,10 @@ void setWorld3DI80Push3D(bool enabled) {
 // otherwise. TFT_eSPI pushImage/pushImageFast hold a bus mutex, so a
 // synchronous push from another context cannot interleave with an in-flight
 // pipelined push.
+void presentStrip3D(int32_t y, int32_t h, const uint16_t* pixels) {
+  gfx2d::gfxBackendPresentStrip(0, y, 320, h, pixels);
+}
+
 void blitWorld3DFrame3D(DISPLAY_T* display) {
   if (!display || !display->created()) return;
   int64_t perfT0 = perf3DEnabled ? esp_timer_get_time() : 0;

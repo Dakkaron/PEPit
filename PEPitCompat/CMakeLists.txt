@@ -121,6 +121,7 @@ set(ESPLUA_SOURCES
 set(GFX2D_SOURCES
     third_party/gfx2d/gfx2d.cpp
     third_party/gfx2d/gfx2d_record.cpp
+    third_party/gfx2d/gfx_backend.cpp
 )
 
 # ============================================================
@@ -160,6 +161,7 @@ target_compile_definitions(pepit_core PUBLIC
     PROCESSOR_INCLUDE="Processors/TFT_eSDL.h"  # Tell TFT_eSPI to use our SDL2 processor
     DISABLE_ALL_LIBRARY_WARNINGS         # Suppress hardware-specific warnings
     ENGINE3D_OVERDRAW_STATS=1           # Host measurement build: raster write-count histogram (strip-streaming Phase 0 gate)
+    GFX_BACKEND_SDL=1                   # gfx2d strip backend: sdl_tft_buffer + dirty-rect SDL present
 )
 
 target_link_libraries(pepit_core PUBLIC

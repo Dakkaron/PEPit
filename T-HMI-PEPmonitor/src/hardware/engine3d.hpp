@@ -215,6 +215,10 @@ void reportWorld3DFrame3D(int32_t pushUs);
 // quiesce waits out an in-flight pipelined push before code that writes the TFT directly.
 void blitWorld3DFrame3D(DISPLAY_T* display);
 void quiesceWorld3DBlit3D();
+// Phase 2 stub (spec 4.7): per-strip present hook for the strip presenter.
+// Phase 3 routes every strip through gfxBackendPresentStrip via this hook;
+// until then the full-frame push path is active and nothing calls it.
+void presentStrip3D(int32_t y, int32_t h, const uint16_t* pixels);
 void setWorld3DI80Push3D(bool enabled);
 void setWorld3DSplitXf3D(bool enabled);
 // Frame start in place of fillSprite(TFT_BLACK); in mask mode this only clears

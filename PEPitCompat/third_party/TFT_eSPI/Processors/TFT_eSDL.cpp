@@ -124,6 +124,24 @@ void updateSDL(void) {
     flushSDL();
 }
 
+// Dirty-rect present for the gfx2d strip backend (spec 4.7): pixels are
+// already copied into sdl_tft_buffer by the caller; update only the rect.
+// Same owner-thread rule as flushSDL — a non-owner leaves presentation to
+// the owner's next full flush.
+void sdlPresentRect(int32_t x, int32_t y, int32_t w, int32_t h) {
+    if (!sdl_tft_buffer || !g_sdl_texture) return;
+
+    if (s_sdlOwner != std::thread::id() && std::this_thread::get_id() != s_sdlOwner) return;
+
+    std::lock_guard<std::recursive_mutex> busLock(tftBusMutex);
+
+    SDL_Rect r = {(int)x, (int)y, (int)w, (int)h};
+    SDL_UpdateTexture(g_sdl_texture, &r,
+                      sdl_tft_buffer + (size_t)y * 320 + x,
+                      320 * sizeof(uint16_t));
+    SDL_RenderCopy(g_sdl_renderer, g_sdl_texture, &r, &r);
+}
+
 } // extern "C"
 
 // ============================================================
