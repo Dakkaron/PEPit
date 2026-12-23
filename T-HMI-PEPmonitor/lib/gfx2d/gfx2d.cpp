@@ -889,19 +889,41 @@ void gfxSetFreeFont(const Gfx2DFont* f) {
   }
 }
 
+namespace {
+
+// Fork decodeUTF8(buf, index, remaining) with _utf8 enabled — the firmware
+// AND the host shim both set _utf8 = true in the TFT_eSPI constructor, so
+// recorded text must decode multi-byte sequences exactly like drawString.
+// 21-bit sequences fall back to extended ASCII (the fork's commented-out
+// branch). Truncated sequences fall back to the lead byte.
+uint16_t gfxDecodeUTF8(const char* buf, uint16_t* index, uint16_t remaining) {
+  uint16_t c = (uint8_t)buf[(*index)++];
+  if ((c & 0x80) == 0x00) return c;
+  if (((c & 0xE0) == 0xC0) && (remaining > 1))
+    return ((c & 0x1F) << 6) | ((uint8_t)buf[(*index)++] & 0x3F);
+  if (((c & 0xF0) == 0xE0) && (remaining > 2)) {
+    c = ((c & 0x0F) << 12) | (((uint8_t)buf[(*index)++] & 0x3F) << 6);
+    return c | ((uint8_t)buf[(*index)++] & 0x3F);
+  }
+  return c;
+}
+
+}  // namespace
+
 int32_t gfxTextWidth(const char* string) {
   if (!g_gfxFont) return 0;
   const Gfx2DFont* font = g_gfxFont;
   int32_t str_width = 0;
-  // Fork decodeUTF8 with _utf8 disabled (firmware never enables it) is the
-  // identity on bytes.
-  while (*string) {
-    uint16_t uniCode = (uint8_t)*string++;
+  // Fork textWidth decodes UTF-8 (stateful single-byte variant — equivalent
+  // to the buffer decoder for valid sequences: each code point contributes
+  // its advance once, the last char uses xOffset+width).
+  uint16_t n = 0;
+  const uint16_t len = (uint16_t)strlen(string);
+  while (n < len) {
+    uint16_t uniCode = gfxDecodeUTF8(string, &n, len - n);
     if ((uniCode >= font->first) && (uniCode <= font->last)) {
       const Gfx2DGlyph* glyph = &font->glyph[uniCode - font->first];
-      // Fork: not-last char (or isDigits, always false on this path) uses
-      // xAdvance; the last char uses xOffset+width (can exceed xAdvance).
-      if (*string) str_width += glyph->xAdvance;
+      if (string[n]) str_width += glyph->xAdvance;
       else str_width += ((int8_t)glyph->xOffset + glyph->width);
     }
   }
@@ -1001,7 +1023,7 @@ void gfxDrawString(Target& t, const char* string, int32_t poX, int32_t poY, cons
     uint16_t c2 = 0;
     uint16_t len = strlen(string);
     uint16_t n = 0;
-    while (n < len && c2 == 0) c2 = (uint8_t)string[n++];
+    while (n < len && c2 == 0) c2 = gfxDecodeUTF8(string, &n, len - n);
     if ((c2 >= g_gfxFont->first) && (c2 <= g_gfxFont->last)) {
       c2 -= g_gfxFont->first;
       const Gfx2DGlyph* glyph = &(g_gfxFont->glyph[c2]);
@@ -1016,7 +1038,7 @@ void gfxDrawString(Target& t, const char* string, int32_t poX, int32_t poY, cons
   uint16_t len = strlen(string);
   uint16_t n = 0;
   while (n < len) {
-    uint16_t uniCode = (uint8_t)string[n++];  // _utf8 disabled: identity
+    uint16_t uniCode = gfxDecodeUTF8(string, &n, len - n);
     if (!uniCode) break;
     sumX += gfxDrawChar(t, uniCode, poX + sumX, poY, style);
   }
