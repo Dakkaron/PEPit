@@ -239,40 +239,61 @@ void fillCircle(Target& t, int32_t x0, int32_t y0, int32_t r, uint32_t color) {
   }
 }
 
-// gfxHandler::fillQuad scanline, ported line-for-line; fillTriangle ==
-// fillQuad with (x3,y3) == (x2,y2).
+// Port of TFT_eSPI::fillTriangle — the Adafruit scanline the fork's
+// spr.fillTriangle actually runs (gfxHandler::fillQuad is a DIFFERENT
+// algorithm whose sort can leave y2<y1 and divide by zero; the digit
+// selector calls spr.fillTriangle, so this must match THAT). Ascending
+// sort + the y0==y2 flat case + the y1==y2 / y0==y1 handling keep every
+// division denominator non-zero.
 void fillTriangle(Target& t, int32_t x0, int32_t y0, int32_t x1, int32_t y1,
                   int32_t x2, int32_t y2, uint32_t color) {
-  int32_t x3 = x2, y3 = y2;
+  int32_t a, b, y, last;
 
-  if (y0 < y1) { std::swap(y0, y1); std::swap(x0, x1); }
-  if (y2 < y3) { std::swap(y2, y3); std::swap(x2, x3); }  // never true (y3 == y2)
-  if (y0 < y2) { std::swap(y0, y2); std::swap(x0, x2); }
-  if (y1 < y2) { std::swap(y1, y2); std::swap(x1, x2); }
+  // Sort by Y (y0 <= y1 <= y2).
+  if (y0 > y1) { std::swap(y0, y1); std::swap(x0, x1); }
+  if (y1 > y2) { std::swap(y1, y2); std::swap(x1, x2); }
+  if (y0 > y1) { std::swap(y0, y1); std::swap(x0, x1); }
 
-  int32_t x4 = x0 + (x2 - x0) * (y1 - y0) / (y2 - y0);
-  int32_t x5 = x1 + (x3 - x1) * (y2 - y1) / (y3 - y1);
-  if ((x5 > x2) == (x4 > x1)) {
-    std::swap(x2, x5);
+  if (y0 == y2) {  // degenerate: one HLine across the x extent
+    a = b = x0;
+    if (x1 < a) a = x1;
+    else if (x1 > b) b = x1;
+    if (x2 < a) a = x2;
+    else if (x2 > b) b = x2;
+    drawFastHLine(t, a, y0, b - a + 1, color);
+    return;
   }
-  int32_t y, a, b;
-  for (y = y0; y <= y1; y++) {
-    a = x0 + (x4 - x0) * (y - y0) / (y1 - y0);
-    b = x0 + (x1 - x0) * (y - y0) / (y1 - y0);
+
+  int32_t dx01 = x1 - x0, dy01 = y1 - y0;
+  int32_t dx02 = x2 - x0, dy02 = y2 - y0;
+  int32_t dx12 = x2 - x1, dy12 = y2 - y1;
+  int32_t sa = 0, sb = 0;
+
+  // Upper part (segments 0-1, 0-2). Flat-bottom (y1==y2) includes the y1
+  // scanline here; otherwise it is skipped and handled below (also avoids
+  // /0 when y0==y1, flat-top).
+  if (y1 == y2) last = y1;
+  else last = y1 - 1;
+
+  for (y = y0; y <= last; y++) {
+    a = x0 + sa / dy01;
+    b = x0 + sb / dy02;
+    sa += dx01;
+    sb += dx02;
     if (a > b) std::swap(a, b);
-    drawFastHLine(t, a, y, b - a, color);
+    drawFastHLine(t, a, y, b - a + 1, color);
   }
+
+  // Lower part (segments 0-2, 1-2); skipped when y1==y2.
+  sa = dx12 * (y - y1);
+  sb = dx02 * (y - y0);
   for (; y <= y2; y++) {
-    a = x4 + (x2 - x4) * (y - y1) / (y2 - y1);
-    b = x1 + (x5 - x1) * (y - y1) / (y2 - y1);
+    a = x1 + sa / dy12;
+    b = x0 + sb / dy02;
+    sa += dx12;
+    sb += dx02;
     if (a > b) std::swap(a, b);
-    drawFastHLine(t, a, y, b - a, color);
-  }
-  for (; y <= y3; y++) {
-    a = x2 + (x3 - x2) * (y - y2) / (y3 - y2);
-    b = x5 + (x3 - x5) * (y - y2) / (y3 - y2);
-    if (a > b) std::swap(a, b);
-    drawFastHLine(t, a, y, b - a, color);
+    drawFastHLine(t, a, y, b - a + 1, color);
   }
 }
 

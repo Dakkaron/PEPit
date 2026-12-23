@@ -91,7 +91,10 @@ static void runOps(TFT_eSprite& spr, const GfxScene& scene, const GfxOp* ops, in
         spr.fillCircle(op.p[0], op.p[1], op.p[2], op.color);
         break;
       case OP_TRIANGLE:
-        fillTriangle(&spr, op.p[0], op.p[1], op.p[2], op.p[3], op.p[4], op.p[5], op.color);
+        // spr.fillTriangle (TFT_eSPI::fillTriangle, the Adafruit scanline the
+        // firmware's spr.fillTriangle calls) — NOT gfxHandler::fillTriangle
+        // (a dead fillQuad port with a different algorithm).
+        spr.fillTriangle(op.p[0], op.p[1], op.p[2], op.p[3], op.p[4], op.p[5], op.color);
         break;
       case OP_TEXT: {
         uint8_t size = op.p[2] > 0 ? (uint8_t)op.p[2] : scene.textSize;
