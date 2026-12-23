@@ -28,6 +28,13 @@
 #include "systemconfig.h"
 #include "test_helpers.h"
 
+// Seam into physioProtocolHandler.cpp (defined there without a header — this
+// change stays within two files): the task-change screen's per-frame record
+// logic, OK-button deadline latching included.
+void recordRotateScreenFrame(uint32_t& displayOkButtonMs, bool& okButtonVisible, uint32_t nowMs,
+                             int imageSlot, bool imageReady, const String& changeMessage,
+                             uint16_t textColor);
+
 namespace {
 
 constexpr int kMenuW = 320;
@@ -607,5 +614,158 @@ TEST_CASE("win screen frame content: recorded gfx2d == fork spr reference",
              << firstA << " b=0x" << firstB << std::dec);
   REQUIRE(diffs == 0);
 
+  gfx2d::gfx2dAppRecorderRelease();
+}
+// Rotate-screen smoke test: the unified recorder loop in displayPhysioRotateScreen
+// draws the task-change image (gfx2d blit, 0x0000 key) UNDER and the message +
+// OK button OVER as one recorded frame. The legacy fork path drew the image via
+// drawBmp (a direct tft.pushImage one-shot) that the spr.pushSpriteFast loops
+// overwrote — the image was never visible — so there is no correct legacy frame
+// to parity against. This verifies (a) the recorder fed the panel (0 sentinel),
+// (b) the image's non-key region now shows (the intentional fix), and (c) every
+// pixel outside that region — message text + OK-button geometry — equals the
+// fork's own spr reference exactly.
+TEST_CASE("rotate screen frame content: recorded gfx2d shows image, text/button == fork reference",
+          "[gfx][rotate][content]") {
+  auto root = pepit_test::makeSdRoot("rotate_screen_content");
+  // Task-change image: black (0x0000 key) background + green center block
+  // (makeBmp fg rect: x in [80, 240), y in [60, 180)).
+  pepit_test::writeSdFile(root, "gfx/rotate_test.bmp", makeBmp(320, 240, 0, 0, 0, 0, 255, 0));
+  SprGuard g;
+  ChromeFlagGuard flagGuard;
+  gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
+  initSDLBuffer();
+  REQUIRE(sdl_tft_buffer != nullptr);
+
+  const int slot = gfx2d::gfxSpriteFindFree();
+  REQUIRE(slot >= 0);
+  REQUIRE(gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(slot), "/gfx/rotate_test.bmp", 0, 0x0000));
+
+  const String message = "Task wechseln";
+
+  // Pass A: fork reference on spr — what the legacy code actually presented:
+  // black + message + OK button (no-joystick variant), size 4, TL datum. The
+  // image is absent (the legacy bug: drawBmp went to tft, pushSpriteFast
+  // overwrote it).
+  spr.fillSprite(TFT_BLACK);
+  spr.setTextSize(4);
+  spr.setTextDatum(TL_DATUM);
+  spr.drawString(message, 5, 5);
+  spr.fillRect(230, 170, 80, 60, 0x18db);
+  spr.drawString("OK", 245, 185);
+  std::vector<uint16_t> ref((size_t)kMenuW * kMenuH);
+  REQUIRE(spr.getPointer() != nullptr);
+  std::memcpy(ref.data(), spr.getPointer(), ref.size() * sizeof(uint16_t));
+
+  // Pass B: the recorded gfx2d frame — image blit UNDER + message/OK-button
+  // OVER (the exact op sequence displayPhysioRotateScreen's loop records),
+  // strip-presented.
+  std::memset(sdl_tft_buffer, 0xCD, (size_t)kMenuW * kMenuH * sizeof(uint16_t));
+  REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  gfx2d::gfxRecorderReset(rec);
+  gfx2d::gfxRecBlit(rec, gfx2d::GFX2D_LAYER_UNDER, slot, 0, 0, 0x0000, 1.0f, 0, 0, -1, -1, GFX2D_TRANSP_MASK);
+  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, message.c_str(), 5, 5, 0xFFFF, 4, TL_DATUM);
+  gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 230, 170, 80, 60, 0x18db);
+  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "OK", 245, 185, 0xFFFF, 4, TL_DATUM);
+  presentRecordedFrame3D();
+
+  // (a) the recorder fed the panel.
+  int sentinelPixels = 0;
+  for (size_t i = 0; i < (size_t)kMenuW * kMenuH; i++) {
+    if (sdl_tft_buffer[i] == 0xCD) sentinelPixels++;
+  }
+  INFO("sentinel pixels: " << sentinelPixels);
+  REQUIRE(sentinelPixels == 0);
+
+  // (b) the image is now visible: the BMP's green region shows through —
+  // except where the OK button (drawn OVER in both passes) covers it.
+  const uint16_t fgColor = 0xE007;  // panel-order RGB565 of (0, 255, 0) == swapBytes16(0x07E0)
+  int fgPixels = 0;
+  for (int y = 60; y < 180; y++) {
+    for (int x = 80; x < 240; x++) {
+      if (x >= 230 && y >= 170) continue;  // OK-button overlap
+      REQUIRE(sdl_tft_buffer[(size_t)y * kMenuW + x] == fgColor);
+      fgPixels++;
+    }
+  }
+  INFO("image-visible pixels checked: " << fgPixels);
+  REQUIRE(fgPixels > 0);
+
+  // (c) outside the image region the recorded frame == the fork reference
+  // exactly (message + button geometry unchanged); inside it Pass B
+  // intentionally differs (the image now shows) — counted, not equated.
+  int diffs = 0;
+  int imageRegionDiffs = 0;
+  for (int y = 0; y < kMenuH; y++) {
+    for (int x = 0; x < kMenuW; x++) {
+      const bool inImageRegion = (x >= 80 && x < 240 && y >= 60 && y < 180);
+      if (ref[(size_t)y * kMenuW + x] != sdl_tft_buffer[(size_t)y * kMenuW + x]) {
+        if (inImageRegion) imageRegionDiffs++;
+        else diffs++;
+      }
+    }
+  }
+  INFO("diffs outside image region: " << diffs << ", inside (intentional): " << imageRegionDiffs);
+  REQUIRE(diffs == 0);
+  REQUIRE(imageRegionDiffs > 0);
+
+  gfx2d::gfxSpriteFree(gfx2d::gfxSpriteAt(slot));
+  gfx2d::gfx2dAppRecorderRelease();
+}
+// Regression guard for the OK-button latch: the recorder wipes the frame list
+// on every gfxRecorderReset, so the button must be re-recorded EVERY frame once
+// the 5 s deadline passes — a one-shot flag shows it for exactly one frame and
+// then it vanishes. Drives the production per-frame logic (recordRotateScreenFrame)
+// with a scripted clock: before deadline -> due -> later frame.
+TEST_CASE("rotate screen OK button latches across recorded frames",
+          "[gfx][rotate][content]") {
+  auto root = pepit_test::makeSdRoot("rotate_screen_latch");
+  pepit_test::writeSdFile(root, "gfx/rotate_test.bmp", makeBmp(320, 240, 0, 0, 0, 0, 255, 0));
+  SprGuard g;
+  ChromeFlagGuard flagGuard;
+  gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
+  initSDLBuffer();
+  REQUIRE(sdl_tft_buffer != nullptr);
+
+  const int slot = gfx2d::gfxSpriteFindFree();
+  REQUIRE(slot >= 0);
+  REQUIRE(gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(slot), "/gfx/rotate_test.bmp", 0, 0x0000));
+
+  const String message = "Task wechseln";
+  // Probe inside the OK-button rect (230,170,80,60): 0x18db (panel order
+  // 0xDB18 == swapBytes16) in BOTH the joystick and no-joystick variants (the
+  // inner rect covers it), outside the image's fg block (x < 240) and out of
+  // the message's reach (y <= ~36).
+  const size_t probe = (size_t)220 * kMenuW + 300;
+  const uint16_t okButtonColor = 0xDB18;  // panel-order 0x18db
+
+  std::memset(sdl_tft_buffer, 0xCD, (size_t)kMenuW * kMenuH * sizeof(uint16_t));
+  REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
+
+  uint32_t displayOkButtonMs = 1000 + 5000;
+  bool okButtonVisible = false;
+
+  // Frame 1 — before the deadline: no button; the probe shows the keyed image
+  // background (stripBG3D == 0x0000), proving the strip covered the pixel.
+  recordRotateScreenFrame(displayOkButtonMs, okButtonVisible, 1000, slot, true, message, 0xFFFF);
+  presentRecordedFrame3D();
+  REQUIRE(!okButtonVisible);
+  REQUIRE(sdl_tft_buffer[probe] == 0x0000);
+
+  // Frame 2 — deadline passed: the button appears and latches on.
+  recordRotateScreenFrame(displayOkButtonMs, okButtonVisible, 6001, slot, true, message, 0xFFFF);
+  presentRecordedFrame3D();
+  REQUIRE(okButtonVisible);
+  REQUIRE(sdl_tft_buffer[probe] == okButtonColor);
+
+  // Frame 3 — later frame with the deadline consumed: a one-shot flag would
+  // drop the button here; the latch must keep it in the frame.
+  recordRotateScreenFrame(displayOkButtonMs, okButtonVisible, 6002, slot, true, message, 0xFFFF);
+  presentRecordedFrame3D();
+  REQUIRE(okButtonVisible);
+  REQUIRE(sdl_tft_buffer[probe] == okButtonColor);
+
+  gfx2d::gfxSpriteFree(gfx2d::gfxSpriteAt(slot));
   gfx2d::gfx2dAppRecorderRelease();
 }

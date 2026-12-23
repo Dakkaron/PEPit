@@ -843,53 +843,135 @@ static void drawFinished() {
   }
 }
 
+// Non-static: the [gfx][rotate][content] test drives this seam (extern-declared
+// there). The OK-button deadline latches inside: the recorder wipes the frame
+// list on every gfxRecorderReset, so a button recorded in one frame is gone the
+// next — okButtonVisible stays true and every frame re-records it.
+void recordRotateScreenFrame(uint32_t& displayOkButtonMs, bool& okButtonVisible, uint32_t nowMs,
+                             int imageSlot, bool imageReady, const String& changeMessage,
+                             uint16_t textColor) {
+  if (displayOkButtonMs != 0 && nowMs > displayOkButtonMs) {
+    displayOkButtonMs = 0;
+    okButtonVisible = true;
+  }
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  gfx2d::gfxRecorderReset(rec);
+  if (imageReady) {
+    gfx2d::gfxRecBlit(rec, gfx2d::GFX2D_LAYER_UNDER, imageSlot, 0, 0, 0x0000, 1.0f, 0, 0, -1, -1, GFX2D_TRANSP_MASK);
+  }
+  if (!changeMessage.isEmpty()) {
+    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, changeMessage.c_str(), 5, 5, textColor, 4, TL_DATUM);
+  }
+  if (okButtonVisible) {
+    if (isJoystickPresent()) {
+      gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 230, 170, 80, 60, TFT_YELLOW);
+      gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 233, 173, 74, 54, 0x18db);
+    } else {
+      gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 230, 170, 80, 60, 0x18db);
+    }
+    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "OK", 245, 185, textColor, 4, TL_DATUM);
+  }
+}
+
 void displayPhysioRotateScreen() {
-  quiesceWorld3DBlit3D(); // direct TFT writes below must not race with a pipelined push
+  quiesceWorld3DBlit3D(); // the OOM fallback below writes spr directly; a pipelined push may still be reading it
   if (profileData.taskChangeImagePath[currentTask].isEmpty() && profileData.taskChangeMessage[currentTask].isEmpty()) {
     return;
   }
-  spr.fillSprite(TFT_BLACK);
-  spr.pushSpriteFast(0, 0);
-  spr.fillSprite(TFT_BLACK);
-  spr.setTextSize(4);
-  drawBmp(profileData.taskChangeImagePath[currentTask], 0, 0);
-  spr.setTextDatum(TL_DATUM);
-  spr.drawString(profileData.taskChangeMessage[currentTask], 5, 5);
-  spr.pushSpriteFast(0, 0);
+  const String& imagePath = profileData.taskChangeImagePath[currentTask];
+  const String& changeMessage = profileData.taskChangeMessage[currentTask];
+  // Recorder-driven task-change screen (mirrors drawFinished's tail): the
+  // legacy drawBmp image (a direct tft.pushImage one-shot) was overwritten by
+  // the spr.pushSpriteFast loops — never visible. The image is now a gfx2d
+  // sprite (0x0000 key == drawBmpSlice's parseBitmapLine(TFT_BLACK) +
+  // tft.pushImage(..., 0x0000)), part of every recorded frame; freed at the
+  // end because the screen shows once per task change and the next task
+  // usually loads a different image (the legacy drawBmp re-read per call).
+  static int rotateImageSlot = -1;
+  bool imageReady = false;
+  if (!imagePath.isEmpty()) {
+    if (rotateImageSlot < 0) rotateImageSlot = gfx2d::gfxSpriteFindFree();
+    if (rotateImageSlot >= 0) {
+      imageReady = gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(rotateImageSlot), imagePath.c_str(), 0, 0x0000);
+    }
+  }
+
+  const bool recordedFrame = gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+  const bool savedChromeFlag = gfxChromeRecord3D;
+  if (recordedFrame) gfxChromeRecord3D = true;
+  struct RotateScreenGuard {
+    bool savedChrome;
+    ~RotateScreenGuard() { gfxChromeRecord3D = savedChrome; }
+  } rotateScreenGuard{savedChromeFlag};
+
   uint32_t displayOkButtonMs = millis() + 5000;
   boolean joystickLocked = getJoystickButton();
-
+  bool okButtonVisible = false;
+  const uint16_t textColor = spr.textcolor;
+  if (recordedFrame) {
+    // Present the first frame before the wait: legacy showed image+message
+    // before the loop, so a touch already in the OK zone at entry still sees
+    // the task-change frame (the loop body may never run).
+    recordRotateScreenFrame(displayOkButtonMs, okButtonVisible, millis(), rotateImageSlot, imageReady, changeMessage, textColor);
+    presentRecordedFrame3D();
+  } else {
+    // Recorder-pool OOM (dead in practice): image + message direct on spr via gfx2d.
+    spr.fillSprite(TFT_BLACK);
+    gfx2d::Target sprTarget = gfx2d::makeTarget((uint16_t*)spr.getPointer(), 320, 240);
+    if (imageReady) {
+      gfx2d::gfxBlitSprite(sprTarget, gfx2d::gfxSpriteAt(rotateImageSlot), 0, 0, 0x0000, 1.0f, 0, 0, -1, -1,
+                           GFX2D_TRANSP_MASK);
+    }
+    if (!changeMessage.isEmpty()) {
+      gfx2d::gfxDrawString(sprTarget, changeMessage.c_str(), 5, 5, gfx2d::TextStyle{textColor, textColor, 4, TL_DATUM});
+    }
+    doSystemTasks();
+    spr.pushSpriteFast(0, 0);
+  }
   while (!isTouchInZone(230, 170, 80, 60) && (joystickLocked || !getJoystickButton())) {
     if (joystickLocked && !getJoystickButton()) {
       joystickLocked = false;
     }
-    if (displayOkButtonMs!=0 && millis() > displayOkButtonMs) {
-      spr.fillSprite(TFT_BLACK);
-      spr.pushSpriteFast(0, 0);
-      spr.fillSprite(TFT_BLACK);
-      spr.setTextSize(4);
-      drawBmp(profileData.taskChangeImagePath[currentTask], 0, 0);
-      spr.setTextDatum(TL_DATUM);
-      spr.drawString(profileData.taskChangeMessage[currentTask], 5, 5);
-      if (isJoystickPresent()) {
-        spr.fillRect(230, 170, 80, 60, TFT_YELLOW);
-        spr.fillRect(233, 173, 74, 54, 0x18db);
-      } else {
-        spr.fillRect(230, 170, 80, 60, 0x18db);
+    if (recordedFrame) {
+      recordRotateScreenFrame(displayOkButtonMs, okButtonVisible, millis(), rotateImageSlot, imageReady, changeMessage, textColor);
+      doSystemTasks();
+      presentRecordedFrame3D();
+    } else {
+      // spr retains pixels: the button is drawn + pushed once at the deadline.
+      const bool okButtonJustDue = (displayOkButtonMs != 0 && millis() > displayOkButtonMs);
+      if (okButtonJustDue) {
+        displayOkButtonMs = 0;
+        gfx2d::Target sprTarget = gfx2d::makeTarget((uint16_t*)spr.getPointer(), 320, 240);
+        if (isJoystickPresent()) {
+          gfx2d::fillRect(sprTarget, 230, 170, 80, 60, TFT_YELLOW);
+          gfx2d::fillRect(sprTarget, 233, 173, 74, 54, 0x18db);
+        } else {
+          gfx2d::fillRect(sprTarget, 230, 170, 80, 60, 0x18db);
+        }
+        gfx2d::gfxDrawString(sprTarget, "OK", 245, 185, gfx2d::TextStyle{textColor, textColor, 4, TL_DATUM});
+        spr.pushSpriteFast(0, 0);
       }
-      spr.drawString("OK", 245, 185);
-      spr.pushSpriteFast(0, 0);
-      displayOkButtonMs = 0;
+      doSystemTasks();
     }
     handleSerial();
-    doSystemTasks();
     vTaskDelay(1); // watchdog
   }
-  
-  tft.fillScreen(TFT_BLACK);
-  spr.fillScreen(TFT_BLACK);
-  spr.pushSpriteFast(0, 0);
+
+  if (recordedFrame) {
+    // An empty list presents nothing (presentRecordedFrame3D no-ops on
+    // cmdCount == 0); a recorded BG is the black present.
+    gfx2d::gfxRecBG(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
+    presentRecordedFrame3D();
+  } else {
+    tft.fillScreen(TFT_BLACK);
+    spr.fillScreen(TFT_BLACK);
+    spr.pushSpriteFast(0, 0);
+  }
   delay(200);
+  if (rotateImageSlot >= 0) {
+    gfx2d::gfxSpriteFree(gfx2d::gfxSpriteAt(rotateImageSlot));
+    rotateImageSlot = -1;
+  }
 }
 
 inline static unsigned long getLastBlowEvent() {
