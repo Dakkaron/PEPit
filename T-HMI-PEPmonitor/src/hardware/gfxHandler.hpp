@@ -69,6 +69,9 @@ void initSelectionMetadata(uint16_t nr, uint32_t requiredTaskTypes, String* erro
 void drawGameSelectionPage(DISPLAY_T* display, uint16_t startNr, uint16_t nr, bool drawLeftArrow, bool drawRightArrow, uint32_t requiredTaskTypes, uint32_t joystickSelection, String* errorMessage);
 void initProfileSelectionMetadata(uint16_t nr, String* errorMessage);
 void drawProfileSelectionPage(DISPLAY_T* display, uint16_t startNr, uint16_t nr, bool drawLeftArrow, bool drawRightArrow, uint8_t systemUpdateAvailableStatus, int32_t joystickSelection, String* errorMessage);
+// DateTime-selection digit selector, exposed for the page-parity test (the
+// selection loop itself is interactive/touch-driven).
+void displayDigitSelector(int32_t* digit, int32_t min, int32_t max, uint32_t digits, int32_t x, int32_t y);
 void freeGameSelectionResources();
 void drawKeyboard(DISPLAY_T* display, uint16_t keyColor, uint16_t textColor);
 void checkKeyboard(DISPLAY_T* display, String* output, uint32_t maxCharacters, uint16_t keyColor, uint16_t textColor);

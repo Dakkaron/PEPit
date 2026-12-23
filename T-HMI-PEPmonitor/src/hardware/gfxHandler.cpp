@@ -2120,27 +2120,45 @@ void displayFullscreenMessage(String message, uint8_t textSize) {
 }
 
 static bool touchPressed = false;
-static void displayDigitSelector(int32_t* digit, int32_t min, int32_t max, uint32_t digits, int32_t x, int32_t y) {
+void displayDigitSelector(int32_t* digit, int32_t min, int32_t max, uint32_t digits, int32_t x, int32_t y) {
   *digit = _max(_min(*digit, max), min);
   String digitString = String(*digit);
   digitString = leftPad(digitString, digits, "0");
   spr.setTextDatum(CC_DATUM);
   spr.setTextSize(2);
   spr.setTextColor(COLOR_BUTTON_PRIMARY_TEXT);
-  spr.fillRect(x, y, 50, 50, COLOR_BUTTON_PRIMARY_FRAME);
-  spr.fillRect(x+2, y+2, 46, 46, COLOR_BUTTON_PRIMARY);
-  spr.drawString(digitString, x+25, y+17);
+  gfx2d::Gfx2DRecorder* rec = gfxChromeRecord3D ? &gfx2d::gfx2dAppRecorder() : nullptr;
+  if (rec) {
+    gfx2d::gfxRecFillRect(*rec, gfx2d::GFX2D_LAYER_UNDER, x, y, 50, 50, COLOR_BUTTON_PRIMARY_FRAME);
+    gfx2d::gfxRecFillRect(*rec, gfx2d::GFX2D_LAYER_UNDER, x+2, y+2, 46, 46, COLOR_BUTTON_PRIMARY);
+    gfx2d::gfxRecText(*rec, gfx2d::GFX2D_LAYER_UNDER, digitString.c_str(), x+25, y+17,
+                      spr.textcolor, spr.textsize, spr.textdatum);
+  } else {
+    spr.fillRect(x, y, 50, 50, COLOR_BUTTON_PRIMARY_FRAME);
+    spr.fillRect(x+2, y+2, 46, 46, COLOR_BUTTON_PRIMARY);
+    spr.drawString(digitString, x+25, y+17);
+  }
   if (*digit < max) {
-    spr.fillTriangle(x, y-5, x+25, y-35, x+50, y-5, COLOR_BUTTON_PRIMARY_FRAME);
-    spr.fillTriangle(x+4, y-7, x+25, y-32, x+46, y-7, COLOR_BUTTON_PRIMARY);
+    if (rec) {
+      gfx2d::gfxRecTriangle(*rec, gfx2d::GFX2D_LAYER_UNDER, x, y-5, x+25, y-35, x+50, y-5, COLOR_BUTTON_PRIMARY_FRAME);
+      gfx2d::gfxRecTriangle(*rec, gfx2d::GFX2D_LAYER_UNDER, x+4, y-7, x+25, y-32, x+46, y-7, COLOR_BUTTON_PRIMARY);
+    } else {
+      spr.fillTriangle(x, y-5, x+25, y-35, x+50, y-5, COLOR_BUTTON_PRIMARY_FRAME);
+      spr.fillTriangle(x+4, y-7, x+25, y-32, x+46, y-7, COLOR_BUTTON_PRIMARY);
+    }
     if (!touchPressed && isTouchInZone(x, y-35, 50, 25)) {
       (*digit)++;
       touchPressed = true;
     }
   }
   if (*digit > min) {
-    spr.fillTriangle(x, y+55, x+25, y+80, x+50, y+55, COLOR_BUTTON_PRIMARY_FRAME);
-    spr.fillTriangle(x+4, y+57, x+25, y+78, x+46, y+57, COLOR_BUTTON_PRIMARY);
+    if (rec) {
+      gfx2d::gfxRecTriangle(*rec, gfx2d::GFX2D_LAYER_UNDER, x, y+55, x+25, y+80, x+50, y+55, COLOR_BUTTON_PRIMARY_FRAME);
+      gfx2d::gfxRecTriangle(*rec, gfx2d::GFX2D_LAYER_UNDER, x+4, y+57, x+25, y+78, x+46, y+57, COLOR_BUTTON_PRIMARY);
+    } else {
+      spr.fillTriangle(x, y+55, x+25, y+80, x+50, y+55, COLOR_BUTTON_PRIMARY_FRAME);
+      spr.fillTriangle(x+4, y+57, x+25, y+78, x+46, y+57, COLOR_BUTTON_PRIMARY);
+    }
     if (!touchPressed && isTouchInZone(x, y+55, 50, 25)) {
       (*digit)--;
       touchPressed = true;
@@ -2180,9 +2198,24 @@ void displayDateTimeSelection() {
     month = timeinfo.tm_mon + 1;
     year = timeinfo.tm_year + 1900;
   }
+  // The selector owns its whole frame (BG + selectors + labels + button +
+  // chrome + present) — record it while the recorder attaches; OOM falls back
+  // to the fork path for the loop.
+  const bool recordedFrame = gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+  const bool savedChromeFlag = gfxChromeRecord3D;
+  if (recordedFrame) gfxChromeRecord3D = true;
+  struct MenuFlagGuard {
+    bool saved;
+    ~MenuFlagGuard() { gfxChromeRecord3D = saved; }
+  } menuFlagGuard{savedChromeFlag};
   while (true) {
-    spr.fillSprite(TFT_BLACK);
-    doSystemTasks();
+    if (gfxChromeRecord3D) {
+      gfx2d::gfxRecBG(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
+      doSystemTasks();
+    } else {
+      spr.fillSprite(TFT_BLACK);
+      doSystemTasks();
+    }
     displayDigitSelector(&hour, 0, 23, 2, 10, 105);
     displayDigitSelector(&minute, 0, 59, 2, 65, 105);
 
@@ -2192,12 +2225,25 @@ void displayDateTimeSelection() {
 
     spr.setTextDatum(CC_DATUM);
     spr.setTextSize(2);
-    spr.drawString("Uhrzeit", 60, 40);
-    spr.drawString("Datum", 220, 40);
-    spr.setTextColor(COLOR_BUTTON_PRIMARY_TEXT);
-    spr.fillRect(120, 200, 80, 40, COLOR_BUTTON_PRIMARY_FRAME);
-    spr.fillRect(125, 205, 70, 30, COLOR_BUTTON_PRIMARY);
-    spr.drawString("OK", 160, 212);
+    if (gfxChromeRecord3D) {
+      gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+      gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "Uhrzeit", 60, 40,
+                        spr.textcolor, spr.textsize, spr.textdatum);
+      gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "Datum", 220, 40,
+                        spr.textcolor, spr.textsize, spr.textdatum);
+      spr.setTextColor(COLOR_BUTTON_PRIMARY_TEXT);
+      gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_UNDER, 120, 200, 80, 40, COLOR_BUTTON_PRIMARY_FRAME);
+      gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_UNDER, 125, 205, 70, 30, COLOR_BUTTON_PRIMARY);
+      gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "OK", 160, 212,
+                        spr.textcolor, spr.textsize, spr.textdatum);
+    } else {
+      spr.drawString("Uhrzeit", 60, 40);
+      spr.drawString("Datum", 220, 40);
+      spr.setTextColor(COLOR_BUTTON_PRIMARY_TEXT);
+      spr.fillRect(120, 200, 80, 40, COLOR_BUTTON_PRIMARY_FRAME);
+      spr.fillRect(125, 205, 70, 30, COLOR_BUTTON_PRIMARY);
+      spr.drawString("OK", 160, 212);
+    }
     
     if (isTouchInZone(120, 200, 80, 40)) {
       break;
@@ -2205,7 +2251,11 @@ void displayDateTimeSelection() {
       touchPressed = false;
     }
     
-    spr.pushSpriteFast(0, 0);
+    if (gfxChromeRecord3D) {
+      presentRecordedFrame3D();
+    } else {
+      spr.pushSpriteFast(0, 0);
+    }
   }
 
   setTime(year, month, day, hour, minute, 0);

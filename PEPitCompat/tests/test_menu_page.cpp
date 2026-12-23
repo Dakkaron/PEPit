@@ -285,3 +285,65 @@ TEST_CASE("profile selection page: recorded strip present == fork page pixels",
   systemConfig.devServer = savedDevServer;
   gfx2d::gfx2dAppRecorderRelease();
 }
+
+TEST_CASE("datetime digit selector: recorded strip present == fork pixels",
+          "[gfx][datetime]") {
+  auto root = pepit_test::makeSdRoot("datetime_selector");
+  SprGuard g;
+  ChromeFlagGuard flagGuard;
+  gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
+  initSDLBuffer();
+  REQUIRE(sdl_tft_buffer != nullptr);
+  REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
+
+  // Static content (fixed digit, no touch on host) — no retry window needed.
+  for (int32_t value : {0, 15, 23}) {
+    int32_t digit = value;
+    spr.fillSprite(TFT_BLACK);
+    gfxChromeRecord3D = false;
+    displayDigitSelector(&digit, 0, 23, 2, 10, 105);
+    REQUIRE(digit == value);  // no touch => no change
+    std::vector<uint16_t> ref((size_t)kMenuW * kMenuH);
+    REQUIRE(spr.getPointer() != nullptr);
+    std::memcpy(ref.data(), spr.getPointer(), ref.size() * sizeof(uint16_t));
+
+    std::memset(sdl_tft_buffer, 0xCD, (size_t)kMenuW * kMenuH * sizeof(uint16_t));
+    gfxChromeRecord3D = true;
+    gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+    gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
+    displayDigitSelector(&digit, 0, 23, 2, 10, 105);
+    presentRecordedFrame3D();
+    gfxChromeRecord3D = false;
+
+    int sentinelPixels = 0;
+    for (size_t i = 0; i < (size_t)kMenuW * kMenuH; i++) {
+      if (sdl_tft_buffer[i] == 0xCD) sentinelPixels++;
+    }
+    INFO("value " << value << ": sentinel pixels: " << sentinelPixels);
+    REQUIRE(sentinelPixels == 0);
+
+    int diffs = 0;
+    int firstX = -1, firstY = -1;
+    uint16_t firstA = 0, firstB = 0;
+    for (int y = 0; y < kMenuH; y++) {
+      for (int x = 0; x < kMenuW; x++) {
+        const uint16_t a = ref[(size_t)y * kMenuW + x];
+        const uint16_t b = sdl_tft_buffer[(size_t)y * kMenuW + x];
+        if (a != b) {
+          diffs++;
+          if (firstX < 0) {
+            firstX = x;
+            firstY = y;
+            firstA = a;
+            firstB = b;
+          }
+        }
+      }
+    }
+    INFO("value " << value << ": " << diffs << " diffs, first at (" << firstX << ","
+                  << firstY << ") a=0x" << std::hex << firstA << " b=0x" << firstB << std::dec);
+    REQUIRE(diffs == 0);
+  }
+
+  gfx2d::gfx2dAppRecorderRelease();
+}
