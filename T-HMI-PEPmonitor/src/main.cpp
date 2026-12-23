@@ -15,6 +15,8 @@
 #include "esp_pm.h"
 
 #include "hardware/gfxHandler.hpp"
+#include "hardware/engine3d.hpp"
+#include "gfx2d.hpp"
 #include "hardware/pressuresensor.h"
 #include "hardware/touchHandler.h"
 #include "hardware/wifiHandler.h"
@@ -87,6 +89,60 @@ void setBrightness(uint32_t value) {
   }*/
 }
 
+static void* splashBmpAlloc(size_t size) {
+  return heap_caps_malloc(size, MALLOC_CAP_SPIRAM);
+}
+
+// Non-static: the [gfx][splash] test extern-declares and drives these seams
+// (mirroring recordRotateScreenFrame / recordTouchCalibrationFrame).
+void recordSplashGreetingFrame() {
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
+  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "Nicht", 10, 10, TFT_WHITE, 2, TL_DATUM);
+  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "blasen!", 10, 25, TFT_WHITE, 2, TL_DATUM);
+}
+
+// PSRAM-backed pixels in a NON-owning gfx2d slot: gfxSpriteLoadBmp's calloc
+// would take ~150 KB internal RAM this early in boot. Returns the slot, or -1
+// on no free slot / load failure (legacy tolerates a missing splash.bmp).
+int loadSplashBmpSprite(const char* path) {
+  uint16_t* pixels = nullptr;
+  int16_t w = 0, h = 0;
+  const int16_t slot = gfx2d::gfxSpriteFindFree();
+  if (slot < 0) return -1;
+  if (!gfx2d::gfxLoadBmpPixels(path, 0, 0x0000, splashBmpAlloc, &pixels, &w, &h)) {
+    return -1;
+  }
+  gfx2d::Sprite& s = gfx2d::gfxSpriteAt(slot);
+  s.pixels = pixels;
+  s.w = w;
+  s.h = h;
+  s.key = 0x0000;
+  s.hasKey = true;
+  return slot;
+}
+
+void recordSplashBmpFrame(int slot) {
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
+  gfx2d::gfxRecBlit(rec, gfx2d::GFX2D_LAYER_UNDER, slot, 0, 0, 0x0000, 1.0f, 0, 0, -1, -1,
+                    GFX2D_TRANSP_MASK);
+}
+
+void recordSplashVersionFrame(const String& text, uint16_t textColor, int bmpSlot) {
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
+  if (bmpSlot >= 0) {
+    gfx2d::gfxRecBlit(rec, gfx2d::GFX2D_LAYER_UNDER, bmpSlot, 0, 0, 0x0000, 1.0f, 0, 0, -1, -1,
+                      GFX2D_TRANSP_MASK);
+  }
+  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, text.c_str(), 320, 2, textColor, 2, TR_DATUM);
+}
+
+void recordSplashClearFrame() {
+  gfx2d::gfxRecBG(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
+}
+
 void setup() {
   esp_log_level_set("wifi", ESP_LOG_WARN);
   pinMode(PWR_ON_PIN, OUTPUT);
@@ -127,10 +183,16 @@ void setup() {
   tft.fillScreen(TFT_BLACK);
 
   initGfxHandler();
+  const bool splashRecorded = gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
   tft.setTextSize(2);
   if (!isSkipSplashScreen()) {
-    tft.drawString("Nicht", 10, 10);
-    tft.drawString("blasen!", 10, 25);
+    if (splashRecorded) {
+      recordSplashGreetingFrame();
+      presentRecordedFrame3D();
+    } else {
+      tft.drawString("Nicht", 10, 10);
+      tft.drawString("blasen!", 10, 25);
+    }
   }
   String errorMessage;
   initPressureSensor(&errorMessage);
@@ -151,9 +213,24 @@ void setup() {
   spr.fillSprite(TFT_BLACK);
   spr.frameBuffer(1);
   spr.fillSprite(TFT_BLACK);
+  int bmpSlot = -1;
+  uint16_t* bmpPixels = nullptr;
   if (!isSkipSplashScreen()) {
-    loadBmp(&spr, "/gfx/splash.bmp");
-    spr.pushSpriteFast(0,0);
+    if (splashRecorded) {
+      bmpSlot = loadSplashBmpSprite("/gfx/splash.bmp");
+      if (bmpSlot >= 0) {
+        // The sprite stays alive through the version frame: every present
+        // overwrites the whole panel, so frame 3 must re-blit the BMP to keep
+        // it on screen (strict parity — legacy never cleared it before the
+        // final black).
+        bmpPixels = gfx2d::gfxSpriteAt(bmpSlot).pixels;
+        recordSplashBmpFrame(bmpSlot);
+        presentRecordedFrame3D();
+      }
+    } else {
+      loadBmp(&spr, "/gfx/splash.bmp");
+      spr.pushSpriteFast(0,0);
+    }
   }
   checkForPrefsReset();
   initSystemConfig(&errorMessage);
@@ -164,7 +241,18 @@ void setup() {
   tft.setTextColor(TFT_BLACK);
   tft.setTextDatum(TR_DATUM);
   if (!isSkipSplashScreen()) {
-    tft.drawString("Version "+String(VERSION), 320, 2);
+    if (splashRecorded) {
+      // Black-on-black == the legacy invisible version text (pre-existing
+      // bug); migrated as-is for parity.
+      recordSplashVersionFrame("Version " + String(VERSION), TFT_BLACK, bmpSlot);
+      presentRecordedFrame3D();
+      if (bmpSlot >= 0) {
+        gfx2d::gfxSpriteFree(gfx2d::gfxSpriteAt(bmpSlot));  // owned == false: clears the record only
+        free(bmpPixels);
+      }
+    } else {
+      tft.drawString("Version "+String(VERSION), 320, 2);
+    }
     tft.setTextDatum(defaultTextDatum);
     Serial.println(F("done"));
     delay(1000);
@@ -174,6 +262,10 @@ void setup() {
   Serial.print(VERSION);
   Serial.println("' initialized");
 
+  if (splashRecorded) {
+    recordSplashClearFrame();
+    presentRecordedFrame3D();
+  }
   tft.fillScreen(TFT_BLACK);
   spr.frameBuffer(0);
   spr.fillSprite(TFT_BLACK);
