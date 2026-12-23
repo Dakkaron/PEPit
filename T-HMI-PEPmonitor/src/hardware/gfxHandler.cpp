@@ -844,6 +844,13 @@ void printShaded(DISPLAY_T* display, String text, uint8_t shadeStrength, uint16_
 #define MENU_ICON_SPRITE_BASE 24
 static String menuSpritePaths[MENU_SPRITE_COUNT_LIMIT];
 static TFT_eSprite* menuSprites = nullptr;
+// gfx2d mirror of the menu sprite pool: slotId-keyed gfx2d slots, lazy load on
+// path change (same cache key as the fork path). Recorded frames blit from
+// these; fork-presenting contexts keep menuSprites[].
+static int32_t menuGfxSlot[MENU_SPRITE_COUNT_LIMIT] = {
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+static String menuGfxPaths[MENU_SPRITE_COUNT_LIMIT];
 
 static void refreshMenuSprites() {
   if (menuSprites == nullptr) {
@@ -862,6 +869,26 @@ static void refreshMenuSprites() {
 }
 
 static void refreshAndDrawMenuSprite(DISPLAY_T* display, uint32_t slotId, String path, int32_t x, int32_t y) {
+  if (gfxChromeRecord3D) {
+    // The fork loads with mask 0xf81f (key pixels baked) and blits with the
+    // same key — gfx2d mirrors both (load bake == parseBitmapLine port, key
+    // compare in panel order, B2-proven).
+    if (slotId >= MENU_SPRITE_COUNT_LIMIT) return;
+    if (!menuGfxPaths[slotId].equals(path)) {
+      if (menuGfxSlot[slotId] < 0) {
+        menuGfxSlot[slotId] = gfx2d::gfxSpriteFindFree();
+      }
+      if (menuGfxSlot[slotId] >= 0) {
+        gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(menuGfxSlot[slotId]), path.c_str(), 0, 0xf81f);
+      }
+      menuGfxPaths[slotId] = path;
+    }
+    if (menuGfxSlot[slotId] < 0) return;
+    const gfx2d::Sprite& sp = gfx2d::gfxSpriteAt(menuGfxSlot[slotId]);
+    gfx2d::gfxRecBlit(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, menuGfxSlot[slotId],
+                      x - sp.w / 2, y - sp.h / 2, 0xf81f, 1.0f, 0, 0, -1, -1, GFX2D_TRANSP_MASK);
+    return;
+  }
   refreshMenuSprites();
   if (!menuSpritePaths[slotId].equals(path)) {
     Serial.print("(Re-)loading menu sprite ");
@@ -881,6 +908,37 @@ static void refreshAndDrawMenuSprite(DISPLAY_T* display, uint32_t slotId, String
 }
 
 static void drawStringWordWrapped(DISPLAY_T* display, String string, uint32_t charsPerLine, int32_t x, int32_t y) {
+  if (gfxChromeRecord3D) {
+    // drawString honors the live datum/size (the page renderer sets BC/size 1
+    // around the call in both paths); the ops snapshot them. The word stack
+    // keeps the fork's 9px-per-line geometry verbatim.
+    gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+    const uint16_t color = display->textcolor;
+    const uint8_t size = display->textsize;
+    const uint8_t datum = display->textdatum;
+    if (string.length()<=charsPerLine) {
+      gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, string.c_str(), x, y, color, size, datum);
+    } else {
+      int32_t wordCount = 0;
+      int32_t spacePos = 0;
+      while (spacePos >= 0) {
+        spacePos = string.indexOf(" ", spacePos+1);
+        wordCount++;
+      }
+      spacePos = -1;
+      for (int32_t i=1;i<=wordCount;i++) {
+        int32_t nextSpacePos = string.indexOf(" ", spacePos+1);
+        if (nextSpacePos==-1) {
+          nextSpacePos = string.length();
+        }
+        gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER,
+                          string.substring(spacePos+1, nextSpacePos).c_str(),
+                          x, y + (i - wordCount)*9, color, size, datum);
+        spacePos = nextSpacePos;
+      }
+    }
+    return;
+  }
   if (string.length()<=charsPerLine) {
     display->drawString(string, x, y);
   } else {
@@ -953,7 +1011,7 @@ static void drawProfileSelectionPage(DISPLAY_T* display, uint16_t startNr, uint1
   }
 }
 
-static void drawGameSelectionPage(DISPLAY_T* display, uint16_t startNr, uint16_t nr, bool drawLeftArrow, bool drawRightArrow, uint32_t requiredTaskTypes, uint32_t joystickSelection, String* errorMessage) {
+void drawGameSelectionPage(DISPLAY_T* display, uint16_t startNr, uint16_t nr, bool drawLeftArrow, bool drawRightArrow, uint32_t requiredTaskTypes, uint32_t joystickSelection, String* errorMessage) {
   int32_t columns = _min(4, nr);
   int32_t rows = nr>4 ? 2 : 1;
   int32_t cWidth = (290 - 10*columns) / columns;
@@ -965,14 +1023,28 @@ static void drawGameSelectionPage(DISPLAY_T* display, uint16_t startNr, uint16_t
     for (int32_t r = 0; r<rows; r++) {
       if (c + r*columns < nr) {
         uint32_t gameId = startNr + c + r*columns;
+        const int32_t cellX = 20 + c*(cWidth + 10);
+        const int32_t cellY = 30+r*(cHeight+10);
         if (joystickSelection == gameId) {
-          display->fillRect(20 + c*(cWidth + 10), 30+r*(cHeight+10), cWidth, cHeight, TFT_YELLOW);
-          display->fillRect(23 + c*(cWidth + 10), 33+r*(cHeight+10), cWidth-6, cHeight-6, TFT_BLUE);
+          if (gfxChromeRecord3D) {
+            gfx2d::gfxRecFillRect(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
+                                  cellX, cellY, cWidth, cHeight, TFT_YELLOW);
+            gfx2d::gfxRecFillRect(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
+                                  cellX + 3, cellY + 3, cWidth - 6, cHeight - 6, TFT_BLUE);
+          } else {
+            display->fillRect(cellX, cellY, cWidth, cHeight, TFT_YELLOW);
+            display->fillRect(cellX + 3, cellY + 3, cWidth - 6, cHeight - 6, TFT_BLUE);
+          }
         } else {
-          display->fillRect(20 + c*(cWidth + 10), 30+r*(cHeight+10), cWidth, cHeight, TFT_BLUE);
+          if (gfxChromeRecord3D) {
+            gfx2d::gfxRecFillRect(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
+                                  cellX, cellY, cWidth, cHeight, TFT_BLUE);
+          } else {
+            display->fillRect(cellX, cellY, cWidth, cHeight, TFT_BLUE);
+          }
         }
-        refreshAndDrawMenuSprite(display, MENU_GAME_SPRITE_BASE + (gameId % MENU_GAME_SPRITE_COUNT), selectionImagePaths[gameId], 20 + c*(cWidth + 10) + cWidth/2, 30+r*(cHeight+10) + cHeight/2);
-        drawStringWordWrapped(display, selectionNames[gameId], 13, 20 + c*(cWidth + 10) + cWidth/2, 30+r*(cHeight+10) + cHeight - 3);
+        refreshAndDrawMenuSprite(display, MENU_GAME_SPRITE_BASE + (gameId % MENU_GAME_SPRITE_COUNT), selectionImagePaths[gameId], cellX + cWidth/2, cellY + cHeight/2);
+        drawStringWordWrapped(display, selectionNames[gameId], 13, cellX + cWidth/2, cellY + cHeight - 3);
       }
     }
   }
@@ -1089,15 +1161,10 @@ void freeGameSelectionResources() {
   freeSelectionMetadata();
 }
 
-int16_t displayGameSelection(DISPLAY_T* display, uint16_t nr, uint32_t requiredTaskTypes, String* errorMessage) {
-  uint16_t startNr = 0;
-  uint32_t ms = millis();
-  uint32_t lastMs = millis();
-  boolean joystickClickUnlocked = false;
-  int32_t joystickSelection = isJoystickPresent() ? 0 : -1;
-  uint32_t numberOfClicksOnBattery = 0;
-  boolean touched = false;
-
+// Selection metadata (names + logo paths) for the page renderers. Extracted
+// from displayGameSelection so the page-parity test can populate it without
+// driving the interactive loop.
+void initSelectionMetadata(uint16_t nr, uint32_t requiredTaskTypes, String* errorMessage) {
   if (selectionMode != SELECTION_MODE_GAME || selectionNames == nullptr || selectionNumberOfSlots != nr) {
     selectionMode = SELECTION_MODE_GAME;
     freeSelectionMetadata();
@@ -1115,6 +1182,28 @@ int16_t displayGameSelection(DISPLAY_T* display, uint16_t nr, uint32_t requiredT
       strcpy(selectionNames[gameId], gameName.c_str());
     }
   }
+}
+
+int16_t displayGameSelection(DISPLAY_T* display, uint16_t nr, uint32_t requiredTaskTypes, String* errorMessage) {
+  uint16_t startNr = 0;
+  uint32_t ms = millis();
+  uint32_t lastMs = millis();
+  boolean joystickClickUnlocked = false;
+  int32_t joystickSelection = isJoystickPresent() ? 0 : -1;
+  uint32_t numberOfClicksOnBattery = 0;
+  boolean touched = false;
+
+  initSelectionMetadata(nr, requiredTaskTypes, errorMessage);
+
+  // The menu owns its whole frame (BG + page + chrome + present) — record it
+  // while the recorder attaches; OOM falls back to the fork path for the loop.
+  const bool recordedFrame = gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+  const bool savedChromeFlag = gfxChromeRecord3D;
+  if (recordedFrame) gfxChromeRecord3D = true;
+  struct MenuFlagGuard {
+    bool saved;
+    ~MenuFlagGuard() { gfxChromeRecord3D = saved; }
+  } menuFlagGuard{savedChromeFlag};
 
   while (true) {
     lastMs = ms;
@@ -1137,10 +1226,17 @@ int16_t displayGameSelection(DISPLAY_T* display, uint16_t nr, uint32_t requiredT
     if (selection != -1 && selection<nr) {
       return selection;
     }
-    display->fillSprite(TFT_BLACK);
-    drawGameSelectionPage(display, startNr, _min(nr - startNr, 8), startNr>0, (nr-startNr)>8, requiredTaskTypes, joystickSelection, errorMessage);
-    doSystemTasks();
-    display->pushSpriteFast(0,0);
+    if (gfxChromeRecord3D) {
+      gfx2d::gfxRecBG(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
+      drawGameSelectionPage(display, startNr, _min(nr - startNr, 8), startNr>0, (nr-startNr)>8, requiredTaskTypes, joystickSelection, errorMessage);
+      doSystemTasks();
+      presentRecordedFrame3D();
+    } else {
+      display->fillSprite(TFT_BLACK);
+      drawGameSelectionPage(display, startNr, _min(nr - startNr, 8), startNr>0, (nr-startNr)>8, requiredTaskTypes, joystickSelection, errorMessage);
+      doSystemTasks();
+      display->pushSpriteFast(0,0);
+    }
     if (millis()>GAME_SELECTION_POWEROFF_TIMEOUT) {
       power_off();
     }

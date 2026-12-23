@@ -63,6 +63,10 @@ bool drawAndCheckButton(DISPLAY_T* display, String text, int16_t x, int16_t y, i
 int16_t displayProfileSelection(DISPLAY_T* display, uint16_t nr, String* errorMessage);
 int16_t displayGameSelection(DISPLAY_T* display, uint16_t nr, uint32_t requiredTaskTypes, String* errorMessage);
 bool displayGameDescription(DISPLAY_T* display, String gamePath);
+// Selection-metadata population, split out of displayGameSelection so the
+// page-parity test can seed names/logos without driving the interactive loop.
+void initSelectionMetadata(uint16_t nr, uint32_t requiredTaskTypes, String* errorMessage);
+void drawGameSelectionPage(DISPLAY_T* display, uint16_t startNr, uint16_t nr, bool drawLeftArrow, bool drawRightArrow, uint32_t requiredTaskTypes, uint32_t joystickSelection, String* errorMessage);
 void freeGameSelectionResources();
 void drawKeyboard(DISPLAY_T* display, uint16_t keyColor, uint16_t textColor);
 void checkKeyboard(DISPLAY_T* display, String* output, uint32_t maxCharacters, uint16_t keyColor, uint16_t textColor);

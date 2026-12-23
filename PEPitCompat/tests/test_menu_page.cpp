@@ -1,0 +1,187 @@
+/*
+ * PEPitCompat — game-selection page parity: the recorded page (gfxRec* ops
+ * strip-presented into the panel buffer) must equal the fork page drawn on
+ * spr. Exercises the menu infrastructure: keyed menu-sprite mirrors (0xf81f
+ * load-bake + blit key), the word-wrapped name stack (BC_DATUM centering),
+ * and the selection highlight fillRects. requiredTaskTypes=0 matches any
+ * non-hidden game, so the fixtures are minimal.
+ */
+
+#include "catch_amalgamated.hpp"
+
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include "Arduino.h"
+#include "SD_MMC.h"
+#include "gfx2d.hpp"
+#include "gfxHandler.hpp"
+#include "hardware/MyFont.h"
+#include "TFT_eSPI.h"
+#include "engine3d.hpp"
+#include "systemconfig.h"
+#include "test_helpers.h"
+
+namespace {
+
+constexpr int kMenuW = 320;
+constexpr int kMenuH = 240;
+
+// 24-bit BMP (BITMAPINFOHEADER, BI_RGB, bottom-up, rows padded to 4 bytes).
+std::string makeBmp(int w, int h, uint8_t bgR, uint8_t bgG, uint8_t bgB,
+                    uint8_t fgR, uint8_t fgG, uint8_t fgB) {
+  auto put16 = [](std::string& s, uint16_t v) {
+    s.push_back((char)(v & 0xFF));
+    s.push_back((char)((v >> 8) & 0xFF));
+  };
+  auto put32 = [](std::string& s, uint32_t v) {
+    s.push_back((char)(v & 0xFF));
+    s.push_back((char)((v >> 8) & 0xFF));
+    s.push_back((char)((v >> 16) & 0xFF));
+    s.push_back((char)((v >> 24) & 0xFF));
+  };
+  const int rowBytes = (w * 3 + 3) & ~3;
+  const int imgBytes = rowBytes * h;
+  std::string s;
+  s.push_back('B');
+  s.push_back('M');
+  put32(s, 14 + 40 + imgBytes);
+  put16(s, 0);
+  put16(s, 0);
+  put32(s, 14 + 40);
+  put32(s, 40);
+  put32(s, (uint32_t)w);
+  put32(s, (uint32_t)h);
+  put16(s, 1);
+  put16(s, 24);
+  put32(s, 0);
+  put32(s, (uint32_t)imgBytes);
+  put32(s, 2835);
+  put32(s, 2835);
+  put32(s, 0);
+  put32(s, 0);
+  for (int y = h - 1; y >= 0; y--) {
+    for (int x = 0; x < w; x++) {
+      const bool fg = (x >= w / 4 && x < w - w / 4 && y >= h / 4 && y < h - h / 4);
+      s.push_back((char)(fg ? fgB : bgB));
+      s.push_back((char)(fg ? fgG : bgG));
+      s.push_back((char)(fg ? fgR : bgR));
+    }
+    for (int p = w * 3; p < rowBytes; p++) s.push_back((char)0);
+  }
+  return s;
+}
+
+struct SprGuard {
+  SprGuard() {
+    spr.setColorDepth(16);
+    spr.createSprite(320, 240, 2);
+    spr.frameBuffer(1);
+    spr.fillSprite(TFT_BLACK);
+    spr.setFreeFont(&Font5x7Fixed);
+    spr.setTextColor(TFT_WHITE);
+    spr.setTextSize(1);
+    spr.setTextDatum(TL_DATUM);
+  }
+  ~SprGuard() { spr.deleteSprite(); }
+};
+
+struct ChromeFlagGuard {
+  ~ChromeFlagGuard() { gfxChromeRecord3D = false; }
+};
+
+void seedMenuFixtures(const std::filesystem::path& root) {
+  // Two visible games; the long names exercise the word-wrap stack (>13
+  // chars). Logo background = 0xf81f (magenta) — the menu sprite key, so the
+  // key-drop path is genuinely exercised on both stacks.
+  for (int i = 0; i < 2; i++) {
+    const std::string n = std::to_string(i);
+    const std::string name = i == 0 ? "Blas Test Spiel" : "Kurzer Name";
+    pepit_test::writeSdFile(root, "games/game" + n + "/gameconfig.ini",
+                            "[game]\nname=" + name + "\ntemplate=monster\nprefsNamespace=menu-test-" + n + "\nisHidden=false\n");
+    pepit_test::writeSdFile(root, "games/game" + n + "/logo.bmp",
+                            makeBmp(32, 32, 255, 0, 255, 40 + i * 100, 160, 200));
+  }
+  // Page arrows (drawn with drawLeftArrow/drawRightArrow = true).
+  pepit_test::writeSdFile(root, "gfx/arrow_left.bmp", makeBmp(24, 24, 255, 0, 255, 200, 200, 40));
+  pepit_test::writeSdFile(root, "gfx/arrow_right.bmp", makeBmp(24, 24, 255, 0, 255, 40, 200, 200));
+}
+
+}  // namespace
+
+TEST_CASE("game selection page: recorded strip present == fork page pixels",
+          "[gfx][menu]") {
+  auto root = pepit_test::makeSdRoot("menu_page");
+  seedMenuFixtures(root);
+  SprGuard g;
+  ChromeFlagGuard flagGuard;
+  gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
+  initSDLBuffer();
+  REQUIRE(sdl_tft_buffer != nullptr);
+  const bool savedDevServer = systemConfig.devServer;
+  systemConfig.devServer = false;
+  REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
+
+  String err;
+  initSelectionMetadata(2, 0, &err);
+  REQUIRE(err.isEmpty());
+
+  // Page content is static (fixed names/logos, no millis-driven text) — no
+  // blink retry window needed; one shot per direction.
+  for (uint32_t joystickSelection : {0u, 1u, 5u}) {
+    // Pass A: the fork page on spr.
+    spr.fillSprite(TFT_BLACK);
+    gfxChromeRecord3D = false;
+    drawGameSelectionPage(&spr, 0, 2, true, true, 0, joystickSelection, &err);
+    REQUIRE(err.isEmpty());
+    std::vector<uint16_t> ref((size_t)kMenuW * kMenuH);
+    REQUIRE(spr.getPointer() != nullptr);
+    std::memcpy(ref.data(), spr.getPointer(), ref.size() * sizeof(uint16_t));
+
+    // Pass B: the recorded page strip-presented into the panel buffer.
+    std::memset(sdl_tft_buffer, 0xCD, (size_t)kMenuW * kMenuH * sizeof(uint16_t));
+    gfxChromeRecord3D = true;
+    gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+    gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
+    drawGameSelectionPage(&spr, 0, 2, true, true, 0, joystickSelection, &err);
+    REQUIRE(err.isEmpty());
+    presentRecordedFrame3D();
+    gfxChromeRecord3D = false;
+
+    int sentinelPixels = 0;
+    for (size_t i = 0; i < (size_t)kMenuW * kMenuH; i++) {
+      if (sdl_tft_buffer[i] == 0xCD) sentinelPixels++;
+    }
+    INFO("joystickSelection " << joystickSelection << ": sentinel pixels: " << sentinelPixels);
+    REQUIRE(sentinelPixels == 0);
+
+    int diffs = 0;
+    int firstX = -1, firstY = -1;
+    uint16_t firstA = 0, firstB = 0;
+    for (int y = 0; y < kMenuH; y++) {
+      for (int x = 0; x < kMenuW; x++) {
+        const uint16_t a = ref[(size_t)y * kMenuW + x];
+        const uint16_t b = sdl_tft_buffer[(size_t)y * kMenuW + x];
+        if (a != b) {
+          diffs++;
+          if (firstX < 0) {
+            firstX = x;
+            firstY = y;
+            firstA = a;
+            firstB = b;
+          }
+        }
+      }
+    }
+    INFO("joystickSelection " << joystickSelection << ": " << diffs << " diffs, first at ("
+                              << firstX << "," << firstY << ") a=0x" << std::hex << firstA
+                              << " b=0x" << firstB << std::dec);
+    REQUIRE(diffs == 0);
+  }
+
+  systemConfig.devServer = savedDevServer;
+  gfx2d::gfx2dAppRecorderRelease();
+}
