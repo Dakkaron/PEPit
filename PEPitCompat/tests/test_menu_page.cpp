@@ -19,6 +19,7 @@
 #include "SD_MMC.h"
 #include "gfx2d.hpp"
 #include "gfxHandler.hpp"
+#include "games/games.h"
 #include "hardware/MyFont.h"
 #include "TFT_eSPI.h"
 #include "engine3d.hpp"
@@ -419,6 +420,81 @@ TEST_CASE("game description frame: recorded strip present == fork pixels",
                           << " b=0x" << firstB << std::dec);
     REQUIRE(diffs == 0);
   }
+
+  systemConfig.devServer = savedDevServer;
+  gfx2d::gfx2dAppRecorderRelease();
+}
+
+TEST_CASE("execution list frame: recorded strip present == fork pixels",
+          "[gfx][execlist]") {
+  auto root = pepit_test::makeSdRoot("exec_list");
+  // Arrow sprites (keyed 0xf81f background, like the menu logos).
+  pepit_test::writeSdFile(root, "gfx/arrow_up.bmp", makeBmp(24, 24, 255, 0, 255, 200, 200, 40));
+  pepit_test::writeSdFile(root, "gfx/arrow_down.bmp", makeBmp(24, 24, 255, 0, 255, 40, 200, 200));
+  SprGuard g;
+  ChromeFlagGuard flagGuard;
+  gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
+  initSDLBuffer();
+  REQUIRE(sdl_tft_buffer != nullptr);
+  const bool savedDevServer = systemConfig.devServer;
+  systemConfig.devServer = false;
+  REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
+
+  // CSV: header (skipped by the startsWith check) + rows; the first two share
+  // a date (grouped, no separator), the third differs (separator + date shown).
+  // Static content (no touch on host => no scroll / deepSleepReset) — no blink
+  // window needed. skipLines/totalLineCount compute on the first call and are
+  // shared by both passes.
+  char log[] = "profileName;executionDate;executionTime\n"
+               "TestProfile;2026-12-23;14:30;3;1;5000\n"
+               "TestProfile;2026-12-23;14:35;2;2;7000\n"
+               "OtherProfile;2026-12-22;09:00;5;0;3000\n";
+
+  String err;
+  // Pass A: the fork frame on spr.
+  gfxChromeRecord3D = false;
+  displayExecutionList(&spr, log, &err);
+  REQUIRE(err.isEmpty());
+  std::vector<uint16_t> ref((size_t)kMenuW * kMenuH);
+  REQUIRE(spr.getPointer() != nullptr);
+  std::memcpy(ref.data(), spr.getPointer(), ref.size() * sizeof(uint16_t));
+
+  // Pass B: the recorded frame strip-presented into the panel buffer.
+  std::memset(sdl_tft_buffer, 0xCD, (size_t)kMenuW * kMenuH * sizeof(uint16_t));
+  gfxChromeRecord3D = true;
+  displayExecutionList(&spr, log, &err);
+  REQUIRE(err.isEmpty());
+  presentRecordedFrame3D();
+  gfxChromeRecord3D = false;
+
+  int sentinelPixels = 0;
+  for (size_t i = 0; i < (size_t)kMenuW * kMenuH; i++) {
+    if (sdl_tft_buffer[i] == 0xCD) sentinelPixels++;
+  }
+  INFO("sentinel pixels: " << sentinelPixels);
+  REQUIRE(sentinelPixels == 0);
+
+  int diffs = 0;
+  int firstX = -1, firstY = -1;
+  uint16_t firstA = 0, firstB = 0;
+  for (int y = 0; y < kMenuH; y++) {
+    for (int x = 0; x < kMenuW; x++) {
+      const uint16_t a = ref[(size_t)y * kMenuW + x];
+      const uint16_t b = sdl_tft_buffer[(size_t)y * kMenuW + x];
+      if (a != b) {
+        diffs++;
+        if (firstX < 0) {
+          firstX = x;
+          firstY = y;
+          firstA = a;
+          firstB = b;
+        }
+      }
+    }
+  }
+  INFO(diffs << " diffs, first at (" << firstX << "," << firstY << ") a=0x" << std::hex
+             << firstA << " b=0x" << firstB << std::dec);
+  REQUIRE(diffs == 0);
 
   systemConfig.devServer = savedDevServer;
   gfx2d::gfx2dAppRecorderRelease();

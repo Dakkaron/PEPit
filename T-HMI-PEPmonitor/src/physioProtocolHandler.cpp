@@ -97,6 +97,15 @@ uint32_t runProfileSelection() {
       profileSuccessfullyLoaded = false;
       continue;
     } else if (selectedProfileId == EXECUTION_LIST_SELECTION_ID) {
+      // The execution list owns its whole frame (content + chrome + present) —
+      // record it while the recorder attaches; OOM falls back to the fork path.
+      const bool recordedFrame = gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+      const bool savedChromeFlag = gfxChromeRecord3D;
+      if (recordedFrame) gfxChromeRecord3D = true;
+      struct ExecListFlagGuard {
+        bool saved;
+        ~ExecListFlagGuard() { gfxChromeRecord3D = saved; }
+      } execListFlagGuard{savedChromeFlag};
       spr.fillSprite(TFT_BLACK);
       spr.pushSpriteFast(0,0);
       tft.fillScreen(TFT_BLACK);
@@ -113,8 +122,12 @@ uint32_t runProfileSelection() {
         lastMs = ms;
         ms = millis();
         doSystemTasks();
-        spr.pushSpriteFast(0,0);
-        spr.fillSprite(TFT_BLACK);
+        if (gfxChromeRecord3D) {
+          presentRecordedFrame3D();
+        } else {
+          spr.pushSpriteFast(0,0);
+          spr.fillSprite(TFT_BLACK);
+        }
         handleSerial();
         vTaskDelay(1); // watchdog
       }

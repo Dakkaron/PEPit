@@ -5,6 +5,7 @@
 #include "systemStateHandler.h"
 #include "hardware/powerHandler.h"
 #include "hardware/engine3d.hpp"
+#include "gfx2d.hpp"
 
 #define EXECUTION_LOG_MAX_LINES 24
 
@@ -154,6 +155,22 @@ int32_t charArrIndexOf(char* arr, int32_t len, char c, uint32_t offset = 0) {
   return res;
 }
 
+// gfx2d mirror of the execution-list arrow sprites (keyed 0xf81f — the fork's
+// loadBmp mask + pushToSprite key). Lazy-loaded on the first recorded frame.
+static int32_t execArrowGfxSlot[2] = {-1, -1};
+
+static void loadExecArrowsGfx() {
+  static const char* paths[2] = {"/gfx/arrow_up.bmp", "/gfx/arrow_down.bmp"};
+  for (int i = 0; i < 2; i++) {
+    if (execArrowGfxSlot[i] < 0) {
+      execArrowGfxSlot[i] = gfx2d::gfxSpriteFindFree();
+      if (execArrowGfxSlot[i] >= 0) {
+        gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(execArrowGfxSlot[i]), paths[i], 0, 0xf81f);
+      }
+    }
+  }
+}
+
 bool displayExecutionList(DISPLAY_T* display, char* executionLog, String* errorMessage) {
   static uint32_t skipLines = 0xFFFFFFFF;
   static int32_t totalLineCount = -1;
@@ -162,8 +179,11 @@ bool displayExecutionList(DISPLAY_T* display, char* executionLog, String* errorM
   uint32_t yPos = 40;
   uint32_t executionLogLength = strlen(executionLog);
   char lineBuff[256];
+  gfx2d::Gfx2DRecorder* rec = gfxChromeRecord3D ? &gfx2d::gfx2dAppRecorder() : nullptr;
 
-  if (sprites == nullptr) {
+  if (rec) {
+    loadExecArrowsGfx();
+  } else if (sprites == nullptr) {
     sprites = (TFT_eSprite*) heap_caps_malloc(sizeof(TFT_eSprite) * 2, MALLOC_CAP_SPIRAM);
     for (size_t i = 0; i < 2; ++i) {
       new (&sprites[i]) TFT_eSprite(&tft);
@@ -175,9 +195,15 @@ bool displayExecutionList(DISPLAY_T* display, char* executionLog, String* errorM
 
   if (executionLogLength==0 || charArrIndexOf(executionLog, executionLogLength, '\n')==-1) {
     spr.setTextSize(2);
-    spr.drawString("Keine gespeicherten Ausführungen.", 0, 100);
-    spr.fillRect(240, 200, 100, 40, 0x001F);
-    spr.drawString("Zurück", 250, 215);
+    if (rec) {
+      gfx2d::gfxRecText(*rec, gfx2d::GFX2D_LAYER_UNDER, "Keine gespeicherten Ausführungen.", 0, 100, spr.textcolor, spr.textsize, spr.textdatum);
+      gfx2d::gfxRecFillRect(*rec, gfx2d::GFX2D_LAYER_UNDER, 240, 200, 100, 40, 0x001F);
+      gfx2d::gfxRecText(*rec, gfx2d::GFX2D_LAYER_UNDER, "Zurück", 250, 215, spr.textcolor, spr.textsize, spr.textdatum);
+    } else {
+      spr.drawString("Keine gespeicherten Ausführungen.", 0, 100);
+      spr.fillRect(240, 200, 100, 40, 0x001F);
+      spr.drawString("Zurück", 250, 215);
+    }
     spr.setTextSize(1);
     if (isTouchInZone(240, 200, 100, 40)) {
       deepSleepReset();
@@ -204,13 +230,22 @@ bool displayExecutionList(DISPLAY_T* display, char* executionLog, String* errorM
     }
   }
 
-  spr.drawString("Datum", 0, 32);
-  spr.drawString("Zeit", 58, 32);
-  spr.drawString("Profil", 90, 32);
-  spr.drawString("OK", 160, 32);
-  spr.drawString("NOK", 180, 32);
-  spr.drawString("Dauer", 210, 32);
-  spr.drawFastHLine(0, 39, 320, 0xffff);
+  {
+    const char* cols[6] = {"Datum", "Zeit", "Profil", "OK", "NOK", "Dauer"};
+    const int32_t xs[6] = {0, 58, 90, 160, 180, 210};
+    for (int c = 0; c < 6; c++) {
+      if (rec) {
+        gfx2d::gfxRecText(*rec, gfx2d::GFX2D_LAYER_UNDER, cols[c], xs[c], 32, spr.textcolor, spr.textsize, spr.textdatum);
+      } else {
+        spr.drawString(cols[c], xs[c], 32);
+      }
+    }
+    if (rec) {
+      gfx2d::gfxRecHLine(*rec, gfx2d::GFX2D_LAYER_UNDER, 0, 39, 320, 0xffff);
+    } else {
+      spr.drawFastHLine(0, 39, 320, 0xffff);
+    }
+  }
 
   lineStart = 0;
   uint32_t lineCount = 0;
@@ -236,8 +271,12 @@ bool displayExecutionList(DISPLAY_T* display, char* executionLog, String* errorM
         date = "";
       } else {
         if (yPos > 40) {
-          spr.drawFastHLine(0, yPos-1, 320, 0x528a);
-        }      
+          if (rec) {
+            gfx2d::gfxRecHLine(*rec, gfx2d::GFX2D_LAYER_UNDER, 0, yPos-1, 320, 0x528a);
+          } else {
+            spr.drawFastHLine(0, yPos-1, 320, 0x528a);
+          }
+        }
         lastDate = date;
       }
       String time = getCsvToken(&line, 2);
@@ -246,18 +285,30 @@ bool displayExecutionList(DISPLAY_T* display, char* executionLog, String* errorM
       String fails = getCsvToken(&line, 4);
       int32_t durationSeconds = getCsvToken(&line, 5).toInt() / 1000;
       String duration = leftPadString(String(durationSeconds/60), 2, "0") + ":" + leftPadString(String(durationSeconds%60), 2, "0");
-      spr.drawString(date, 0, yPos);
-      spr.drawString(time, 58, yPos);
-      spr.drawString(profile, 90, yPos);
-      spr.drawString(successes, 160, yPos);
-      spr.drawString(fails, 180, yPos);
-      spr.drawString(duration, 210, yPos);
+      const char* cols[6] = {date.c_str(), time.c_str(), profile.c_str(), successes.c_str(), fails.c_str(), duration.c_str()};
+      const int32_t xs[6] = {0, 58, 90, 160, 180, 210};
+      for (int c = 0; c < 6; c++) {
+        if (rec) {
+          gfx2d::gfxRecText(*rec, gfx2d::GFX2D_LAYER_UNDER, cols[c], xs[c], yPos, spr.textcolor, spr.textsize, spr.textdatum);
+        } else {
+          spr.drawString(cols[c], xs[c], yPos);
+        }
+      }
     }
     yPos += 8;
     lineStart = lineEnd + 1;
   }
-  sprites[0].pushToSprite(&spr, 280, 40, 0xf81f);
-  sprites[1].pushToSprite(&spr, 280, 158, 0xf81f);
+  if (rec) {
+    if (execArrowGfxSlot[0] >= 0) {
+      gfx2d::gfxRecBlit(*rec, gfx2d::GFX2D_LAYER_UNDER, execArrowGfxSlot[0], 280, 40, 0xf81f, 1.0f, 0, 0, -1, -1, GFX2D_TRANSP_MASK);
+    }
+    if (execArrowGfxSlot[1] >= 0) {
+      gfx2d::gfxRecBlit(*rec, gfx2d::GFX2D_LAYER_UNDER, execArrowGfxSlot[1], 280, 158, 0xf81f, 1.0f, 0, 0, -1, -1, GFX2D_TRANSP_MASK);
+    }
+  } else {
+    sprites[0].pushToSprite(&spr, 280, 40, 0xf81f);
+    sprites[1].pushToSprite(&spr, 280, 158, 0xf81f);
+  }
   if (skipLines > 0 && isTouchInZone(280, 40, 32, 32)) {
     skipLines--;
   } else if (skipLines < totalLineCount - EXECUTION_LOG_MAX_LINES && isTouchInZone(280, 158, 32, 32)) {
@@ -265,12 +316,21 @@ bool displayExecutionList(DISPLAY_T* display, char* executionLog, String* errorM
   }
   uint32_t scrollBarHeight = (160*EXECUTION_LOG_MAX_LINES)/totalLineCount;
   uint32_t scrollBarY = (160*skipLines)/totalLineCount;
-  spr.fillRect(315, scrollBarY+40, 5, scrollBarHeight, TFT_WHITE);
+  if (rec) {
+    gfx2d::gfxRecFillRect(*rec, gfx2d::GFX2D_LAYER_UNDER, 315, scrollBarY+40, 5, scrollBarHeight, TFT_WHITE);
+  } else {
+    spr.fillRect(315, scrollBarY+40, 5, scrollBarHeight, TFT_WHITE);
+  }
 
   spr.setTextSize(2);
-  spr.fillRect(240, 200, 100, 40, 0x001F);
+  if (rec) {
+    gfx2d::gfxRecFillRect(*rec, gfx2d::GFX2D_LAYER_UNDER, 240, 200, 100, 40, 0x001F);
+    gfx2d::gfxRecText(*rec, gfx2d::GFX2D_LAYER_UNDER, "Zurück", 250, 215, spr.textcolor, spr.textsize, spr.textdatum);
+  } else {
+    spr.fillRect(240, 200, 100, 40, 0x001F);
     spr.drawString("Zurück", 250, 215);
-    spr.setTextSize(1);
+  }
+  spr.setTextSize(1);
   if (isTouchInZone(240, 200, 100, 40)) {
     deepSleepReset();
   }
