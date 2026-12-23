@@ -85,8 +85,28 @@ public:
     bool operator!=(const char* rhs) const { return data != std::string(rhs); }
     String operator+(const String& rhs) const { return String(data + rhs.data); }
     String operator+(char c) const { String s; s.data = data + c; return s; }
+    // Numeric appends (WString parity): int8_t/uint8_t/... promote to int and
+    // append the decimal form — without these, String + int8_t resolves to
+    // operator+(char) and appends a raw byte (firmware path-building like
+    // "car"+i+"_top.bmp" would silently corrupt).
+    String operator+(int num) const { return String(data + String(num).data); }
+    String operator+(unsigned int num) const { return String(data + String((uint32_t)num).data); }
+    String operator+(long num) const { return String(data + String(num).data); }
+    String operator+(unsigned long num) const { return String(data + String((size_t)num).data); }
+    String operator+(float num) const { return String(data + String(num).data); }
+    String operator+(double num) const { return String(data + String((float)num).data); }
+    String operator+(long long num) const { char b[32]; snprintf(b, sizeof(b), "%lld", num); return String(data + std::string(b)); }
+    String operator+(unsigned long long num) const { char b[32]; snprintf(b, sizeof(b), "%llu", num); return String(data + std::string(b)); }
     String& operator+=(const String& rhs) { data += rhs.data; return *this; }
     String& operator+=(char c) { data += c; return *this; }
+    String& operator+=(int num) { data += String(num).data; return *this; }
+    String& operator+=(unsigned int num) { data += String((uint32_t)num).data; return *this; }
+    String& operator+=(long num) { data += String(num).data; return *this; }
+    String& operator+=(unsigned long num) { data += String((size_t)num).data; return *this; }
+    String& operator+=(float num) { data += String(num).data; return *this; }
+    String& operator+=(double num) { data += String((float)num).data; return *this; }
+    String& operator+=(long long num) { char b[32]; snprintf(b, sizeof(b), "%lld", num); data += b; return *this; }
+    String& operator+=(unsigned long long num) { char b[32]; snprintf(b, sizeof(b), "%llu", num); data += b; return *this; }
     String operator+(const char* rhs) const { return String(data + std::string(rhs)); }
 
     // Modification
