@@ -138,6 +138,37 @@ const char* kGameScript =
     "SetTextDatum(4)\n"
     "DrawString(\"post\", 200, 110)\n";
 
+// The progression-menu script: stateless (identical frame every run, so the
+// fork pass and the recorded pass draw the same content in one shared Lua
+// state). It exercises the recorded text path — size/color/datum are set per
+// call and snapshotted by gfxRecText — including a centered size>1 string
+// (the gfx2d cwidth-scaling centering case) and the primitives. It never calls
+// CloseProgressionMenu, so displayProgressionMenu returns true (still running).
+const char* kProgMenuScript =
+    "SetTextSize(2)\n"
+    "DrawString(\"Progression\", 10, 40)\n"
+    "FillRect(20, 70, 120, 40, 0xF800)\n"
+    "DrawRect(160, 70, 100, 40, 0x07E0)\n"
+    "FillCircle(60, 160, 25, 0x001F)\n"
+    "DrawCircle(150, 160, 25, 0xFFE0)\n"
+    "DrawLine(200, 140, 300, 200, 0x001F)\n"
+    "DrawFastHLine(20, 210, 150, 0xFFFF)\n"
+    "DrawFastVLine(180, 130, 60, 0xFFFF)\n"
+    "SetTextColor(0x001F)\n"
+    "SetTextSize(1)\n"
+    "SetTextDatum(4)\n"
+    "DrawString(\"mid\", 60, 160)\n"
+    "SetTextColor(0xFFFF)\n"
+    "SetTextSize(2)\n"
+    "SetTextDatum(4)\n"
+    "DrawString(\"CTR\", 100, 100)\n"
+    "SetTextDatum(0)\n"
+    "SetTextSize(3)\n"
+    "DrawString(\"3\", 250, 45)\n"
+    "FillRect(240, 200, 80, 40, 0x001F)\n"
+    "SetTextSize(2)\n"
+    "DrawString(\"Fertig\", 255, 215)\n";
+
 void seedFixtures(const std::filesystem::path& root) {
   const std::string icon = makeIconBmp(16, 16);
   for (const char* p : {"gfx/battery_low.bmp", "gfx/battery_half.bmp",
@@ -156,6 +187,27 @@ void seedFixtures(const std::filesystem::path& root) {
   pepit_test::writeSdFile(root, "games/testgame/init.lua", "\n");
   pepit_test::writeSdFile(root, "games/testgame/scripts/pep.lua", kGameScript);
   pepit_test::writeSdFile(root, "games/testgame/scripts/tramp.lua", kGameScript);
+}
+
+// Progression-menu fixture: a lua-template game whose config points at a
+// progression-menu script (the live displayProgressionMenu_lua path).
+void seedProgMenuFixtures(const std::filesystem::path& root) {
+  const std::string icon = makeIconBmp(16, 16);
+  for (const char* p : {"gfx/battery_low.bmp", "gfx/battery_half.bmp",
+                        "gfx/battery_full.bmp", "gfx/battery_charging.bmp",
+                        "gfx/wifi.bmp", "gfx/nowifi.bmp",
+                        "gfx/inhale.bmp", "gfx/exhale.bmp"}) {
+    pepit_test::writeSdFile(root, p, icon);
+  }
+  pepit_test::writeSdFile(root, "games/testgame/gameconfig.ini",
+                          "[game]\n"
+                          "name=Test Game\n"
+                          "template=lua\n"
+                          "prefsNamespace=game-test\n"
+                          "progressionMenuScriptPath=scripts/progressionMenu.lua\n");
+  pepit_test::writeSdFile(root, "games/testgame/init.lua", "\n");
+  pepit_test::writeSdFile(root, "games/testgame/scripts/progressionMenu.lua",
+                          kProgMenuScript);
 }
 
 void compare(const std::vector<uint16_t>& a, const std::vector<uint16_t>& b,
@@ -359,5 +411,82 @@ TEST_CASE("drawTrampolineDisplay recorded frame (Lua game) == legacy direct fram
   REQUIRE(compared);
 
   jumpData = savedJumpData;
+  systemConfig.devServer = savedDevServer;
+}
+
+TEST_CASE("displayProgressionMenu recorded frame (Lua game) == legacy direct frame",
+          "[lua-game][progression][parity]") {
+  auto root = pepit_test::makeSdRoot("lua_game_progmenu");
+  seedProgMenuFixtures(root);
+  SprGuard g;
+  ChromeFlagGuard flagGuard;
+  LuaRecGuard recGuard;
+  gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
+  // Bind the Lua screen surface to the global spr before initGames (the
+  // progression-menu dispatcher only binds luaDisplay when it is null, and an
+  // earlier test may have left it pointing at a destroyed sprite).
+  luaDisplay = &spr;
+  luaFramebuffer = &spr;
+  String err;
+  initGames("/games/testgame/", &err);
+  REQUIRE(err.isEmpty());
+  REQUIRE(isLuaGame());
+  initSDLBuffer();
+  REQUIRE(sdl_tft_buffer != nullptr);
+  const bool savedDevServer = systemConfig.devServer;
+  systemConfig.devServer = false;
+
+  bool compared = false;
+  for (int attempt = 0; attempt < 64 && !compared; attempt++) {
+    // Pass A: the legacy frame — the script draws immediate on spr (recorder
+    // off) + fork chrome; its pixels are what the legacy present pushes.
+    spr.fillSprite(TFT_BLACK);
+    luaGfxRecorderEnable(false);
+    gfxChromeRecord3D = false;
+    String menuErr;
+    REQUIRE(displayProgressionMenu(&spr, &menuErr));
+    REQUIRE(menuErr.isEmpty());
+    const uint32_t m0 = millis();
+    doSystemTasks();
+    std::vector<uint16_t> ref((size_t)kW * kH);
+    REQUIRE(spr.getPointer() != nullptr);
+    std::memcpy(ref.data(), spr.getPointer(), ref.size() * sizeof(uint16_t));
+
+    // Pass B: the recorded frame — displayProgressionMenu_lua resets the
+    // recorder per frame (luaFrameStart) and the script records UNDER, chrome
+    // records OVER, presentRecordedFrame3D strip-presents into the panel
+    // buffer. The 0xCD sentinel proves the panel came from the recorder: an
+    // empty recorder makes presentRecordedFrame3D return without writing, so
+    // the sentinel would survive.
+    std::memset(sdl_tft_buffer, 0xCD, (size_t)kW * kH * sizeof(uint16_t));
+    REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
+    luaGfxRecorderEnable(true);
+    gfxChromeRecord3D = true;
+    String menuErr2;
+    REQUIRE(displayProgressionMenu(&spr, &menuErr2));
+    REQUIRE(menuErr2.isEmpty());
+    doSystemTasks();
+    presentRecordedFrame3D();
+    const uint32_t m1 = millis();
+    luaGfxRecorderEnable(false);
+    gfxChromeRecord3D = false;
+
+    // The chrome reads millis() directly; a blink/page boundary between the
+    // two frames would differ legitimately — retry instead of flaking.
+    if (!blinkWindowOk(m0, m1)) continue;
+
+    int sentinelPixels = 0;
+    for (size_t i = 0; i < (size_t)kW * kH; i++) {
+      if (sdl_tft_buffer[i] == 0xCD) sentinelPixels++;
+    }
+    INFO("sentinel pixels: " << sentinelPixels);
+    REQUIRE(sentinelPixels == 0);
+
+    compare(ref, std::vector<uint16_t>(sdl_tft_buffer, sdl_tft_buffer + (size_t)kW * kH),
+            "legacy frame vs recorded strip-present");
+    compared = true;
+  }
+  REQUIRE(compared);
+
   systemConfig.devServer = savedDevServer;
 }

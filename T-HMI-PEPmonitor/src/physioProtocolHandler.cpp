@@ -80,14 +80,36 @@ uint32_t runProfileSelection() {
     if (selectedProfileId == PROGRESS_MENU_SELECTION_ID) {
       runGameSelection(REQUIRED_TASK_TYPE_PROGRESSION_MENU, false);
       uint32_t ms = millis();
-      spr.fillSprite(TFT_BLACK);
+      // Recorder-only progression menu: the Lua script records its frame via
+      // the Phase-4 wrappers (displayProgressionMenu_lua resets the recorder
+      // per frame through luaFrameStart), chrome records OVER, and the frame
+      // strip-presents. Recorder-pool OOM falls back to the legacy spr path.
+      const bool recordedFrame = gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+      const bool savedChromeFlag = gfxChromeRecord3D;
+      if (recordedFrame) {
+        luaGfxRecorderEnable(true);
+        gfxChromeRecord3D = true;
+      }
+      struct ProgMenuGuard {
+        bool recorded;
+        bool savedChrome;
+        ~ProgMenuGuard() {
+          gfxChromeRecord3D = savedChrome;
+          if (recorded) luaGfxRecorderEnable(false);
+        }
+      } progMenuGuard{recordedFrame, savedChromeFlag};
+      if (!recordedFrame) spr.fillSprite(TFT_BLACK);
       while (displayProgressionMenu(&spr, &errorMessage)) {
         checkFailWithMessage(errorMessage);
         lastMs = ms;
         ms = millis();
         doSystemTasks();
-        spr.pushSpriteFast(0,0);
-        spr.fillSprite(TFT_BLACK);
+        if (recordedFrame) {
+          presentRecordedFrame3D();
+        } else {
+          spr.pushSpriteFast(0,0);
+          spr.fillSprite(TFT_BLACK);
+        }
         handleSerial();
         vTaskDelay(1); // watchdog
       }
