@@ -1,5 +1,4 @@
 #include "games.h"
-#include "gameMonsterCatcher.h"
 #include "gameRacing.h"
 #include "gameLua.h"
 #include "systemStateHandler.h"
@@ -16,9 +15,7 @@ void initGames(String gamePath, String* errorMessage) {
   // 3D handles and mask-mode eligibility are per-game state.
   resetWorld3D();
   readGameConfig(gamePath, &gameConfig, errorMessage);
-  if (gameConfig.templateName == "monster") {
-    initGames_monsterCatcher(gamePath, &gameConfig, errorMessage);
-  } else if (gameConfig.templateName == "race") {
+  if (gameConfig.templateName == "race") {
     initGames_racing(gamePath, &gameConfig, errorMessage);
   } else if (gameConfig.templateName == "lua") {
     initGames_lua(gamePath, &gameConfig, errorMessage);
@@ -37,9 +34,7 @@ bool isLuaGame() {
 }
 
 void drawShortBlowGame(DISPLAY_T* display, BlowData* blowData, String* errorMessage) {
-  if (gameConfig.templateName == "monster") {
-    drawShortBlowGame_monsterCatcher(display, blowData, errorMessage);
-  } else if (gameConfig.templateName == "race") {
+  if (gameConfig.templateName == "race") {
     drawShortBlowGame_racing(display, blowData, errorMessage);
   } else if (gameConfig.templateName == "lua") {
     drawShortBlowGame_lua(display, blowData, errorMessage);
@@ -49,9 +44,7 @@ void drawShortBlowGame(DISPLAY_T* display, BlowData* blowData, String* errorMess
 }
 
 void drawEqualBlowGame(DISPLAY_T* display, BlowData* blowData, String* errorMessage) {
-  if (gameConfig.templateName == "monster") {
-    drawEqualBlowGame_monsterCatcher(display, blowData, errorMessage);
-  } else if (gameConfig.templateName == "race") {
+  if (gameConfig.templateName == "race") {
     drawEqualBlowGame_racing(display, blowData, errorMessage);
   } else if (gameConfig.templateName == "lua") {
     drawEqualBlowGame_lua(display, blowData, errorMessage);
@@ -61,9 +54,7 @@ void drawEqualBlowGame(DISPLAY_T* display, BlowData* blowData, String* errorMess
 }
 
 void drawLongBlowGame(DISPLAY_T* display, BlowData* blowData, String* errorMessage) {
-  if (gameConfig.templateName == "monster") {
-    drawLongBlowGame_monsterCatcher(display, blowData, errorMessage);
-  } else if (gameConfig.templateName == "race") {
+  if (gameConfig.templateName == "race") {
     drawLongBlowGame_racing(display, blowData, errorMessage);
   } else if (gameConfig.templateName == "lua") {
     drawLongBlowGame_lua(display, blowData, errorMessage);
@@ -73,9 +64,7 @@ void drawLongBlowGame(DISPLAY_T* display, BlowData* blowData, String* errorMessa
 }
 
 void drawTrampolineGame(DISPLAY_T* display, JumpData* jumpData, String* errorMessage) {
-  if (gameConfig.templateName == "monster") {
-    drawTrampolineGame_monsterCatcher(display, jumpData, errorMessage);
-  } else if (gameConfig.templateName == "race") {
+  if (gameConfig.templateName == "race") {
     drawTrampolineGame_racing(display, jumpData, errorMessage);
   } else if (gameConfig.templateName == "lua") {
     drawTrampolineGame_lua(display, jumpData, errorMessage);
@@ -85,9 +74,7 @@ void drawTrampolineGame(DISPLAY_T* display, JumpData* jumpData, String* errorMes
 }
 
 void drawInhalationGame(DISPLAY_T* display, BlowData* blowData, String* errorMessage) {
-  if (gameConfig.templateName == "monster") {
-    drawInhalationGame_monsterCatcher(display, blowData, errorMessage);
-  } else if (gameConfig.templateName == "race") {
+  if (gameConfig.templateName == "race") {
     drawInhalationGame_racing(display, blowData, errorMessage);
   } else if (gameConfig.templateName == "lua") {
     drawInhalationGame_lua(display, blowData, errorMessage);
@@ -97,9 +84,7 @@ void drawInhalationGame(DISPLAY_T* display, BlowData* blowData, String* errorMes
 }
 
 void drawInhalationBlowGame(DISPLAY_T* display, BlowData* blowData, String* errorMessage) {
-  if (gameConfig.templateName == "monster") {
-    drawInhalationBlowGame_monsterCatcher(display, blowData, errorMessage);
-  } else if (gameConfig.templateName == "race") {
+  if (gameConfig.templateName == "race") {
     drawInhalationBlowGame_racing(display, blowData, errorMessage);
   } else if (gameConfig.templateName == "lua") {
     drawInhalationBlowGame_lua(display, blowData, errorMessage);
@@ -109,9 +94,7 @@ void drawInhalationBlowGame(DISPLAY_T* display, BlowData* blowData, String* erro
 }
 
 bool displayProgressionMenu(DISPLAY_T *display, String *errorMessage) {
-  if (gameConfig.templateName == "monster") {
-    return displayProgressionMenu_monsterCatcher(display, errorMessage);
-  } else if (gameConfig.templateName == "race") {
+  if (gameConfig.templateName == "race") {
     return displayProgressionMenu_racing(display, errorMessage);
   } else if (gameConfig.templateName == "lua") {
     return displayProgressionMenu_lua(display, errorMessage);

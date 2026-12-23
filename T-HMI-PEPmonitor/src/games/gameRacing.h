@@ -24,6 +24,4 @@ void drawInhalationGame_racing(DISPLAY_T* display, BlowData* blowData, String* e
 void drawInhalationBlowGame_racing(DISPLAY_T* display, BlowData* blowData, String* errorMessage);
 bool displayProgressionMenu_racing(DISPLAY_T *display, String *errorMessage);
 
-#define TRAINER_ANIM_PATH "gfx/trainer/brendan.bmp"
-
 #endif /* __GAME_RACING_H__*/

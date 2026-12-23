@@ -277,7 +277,7 @@ TEST_CASE("readGameConfig: maps game fields", "[config]") {
     writeSdFile(root, "games/testgame/gameconfig.ini",
                 "[game]\n"
                 "name=Test Game\n"
-                "template=monster\n"
+                "template=race\n"
                 "prefsNamespace=game-test\n"
                 "pepShortScriptPath=scripts/short.lua\n"
                 "isHidden=false\n");
@@ -288,7 +288,7 @@ TEST_CASE("readGameConfig: maps game fields", "[config]") {
 
     REQUIRE(err.isEmpty());
     REQUIRE(gc.name == "Test Game");
-    REQUIRE(gc.templateName == "monster");
+    REQUIRE(gc.templateName == "race");
     REQUIRE(gc.prefsNamespace == "game-test");
     REQUIRE(gc.pepShortScriptPath == "scripts/short.lua");
     REQUIRE(gc.isHidden == false);
@@ -299,7 +299,7 @@ TEST_CASE("readGameConfig: trailing slash is added automatically", "[config]") {
     writeSdFile(root, "games/testgame/gameconfig.ini",
                 "[game]\n"
                 "name=Slash Test\n"
-                "template=monster\n"
+                "template=race\n"
                 "prefsNamespace=game-test\n"
                 "isHidden=true\n");
 

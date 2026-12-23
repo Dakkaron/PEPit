@@ -27,11 +27,11 @@ const uint32_t ALL4 = REQUIRED_TASK_TYPE_SHORTBLOWS |
                        REQUIRED_TASK_TYPE_EQUALBLOWS |
                        REQUIRED_TASK_TYPE_TRAMPOLINE;
 
-const char* MONSTER_INI =
+const char* RACE_TEMPLATE_INI =
     "[game]\n"
-    "name=Monster Game\n"
-    "template=monster\n"
-    "prefsNamespace=monster\n"
+    "name=Race Template Game\n"
+    "template=race\n"
+    "prefsNamespace=racetemplate\n"
     "isHidden=false\n";
 
 const char* HIDDEN_INI =
@@ -74,11 +74,7 @@ const char* SCRIPT_INI_MISSING_FILES =
 
 auto buildGameTree() {
     auto root = makeSdRoot("gametree");
-    // SD_MMC.begin() seeds factory data, which includes the factory monster
-    // game (/games/monster). These tests count exact game numbers, so remove
-    // it to keep the tree fully controlled.
-    std::filesystem::remove_all(root / "games" / "monster");
-    writeSdFile(root, "games/monsterGame/gameconfig.ini", MONSTER_INI);
+    writeSdFile(root, "games/raceTemplateGame/gameconfig.ini", RACE_TEMPLATE_INI);
     writeSdFile(root, "games/scriptGame/gameconfig.ini", SCRIPT_INI);
     writeSdFile(root, "games/scriptGame/scripts/short.lua", "-- short\n");
     writeSdFile(root, "games/scriptGame/scripts/long.lua", "-- long\n");
@@ -97,14 +93,14 @@ auto buildGameTree() {
 TEST_CASE("gameSupportsTaskTypesAndIsNotHidden: template shortcut gives all 4 base types", "[game]") {
     buildGameTree();
     String err;
-    REQUIRE(gameSupportsTaskTypesAndIsNotHidden("/games/monsterGame/", ALL4, &err) == true);
-    REQUIRE(gameSupportsTaskTypesAndIsNotHidden("/games/monsterGame/", REQUIRED_TASK_TYPE_TRAMPOLINE, &err) == true);
+    REQUIRE(gameSupportsTaskTypesAndIsNotHidden("/games/raceTemplateGame/", ALL4, &err) == true);
+    REQUIRE(gameSupportsTaskTypesAndIsNotHidden("/games/raceTemplateGame/", REQUIRED_TASK_TYPE_TRAMPOLINE, &err) == true);
 }
 
 TEST_CASE("gameSupportsTaskTypesAndIsNotHidden: template games do NOT support inhalation", "[game]") {
     buildGameTree();
     String err;
-    REQUIRE(gameSupportsTaskTypesAndIsNotHidden("/games/monsterGame/",
+    REQUIRE(gameSupportsTaskTypesAndIsNotHidden("/games/raceTemplateGame/",
             ALL4 | REQUIRED_TASK_TYPE_INHALATION, &err) == false);
 }
 
@@ -121,7 +117,6 @@ TEST_CASE("gameSupportsTaskTypesAndIsNotHidden: script game gains a type per exi
 
 TEST_CASE("gameSupportsTaskTypesAndIsNotHidden: a declared script path only counts if the file is on the card", "[game]") {
     auto root = makeSdRoot("gametree-missing");
-    std::filesystem::remove_all(root / "games" / "monster");
     writeSdFile(root, "games/missingGame/gameconfig.ini", SCRIPT_INI_MISSING_FILES);
     writeSdFile(root, "games/missingGame/scripts/short.lua", "-- short\n");
     writeSdFile(root, "games/missingGame/scripts/long.lua", "-- long, stored in lower case\n");
@@ -139,7 +134,6 @@ TEST_CASE("gameSupportsTaskTypesAndIsNotHidden: a declared script path only coun
 
 TEST_CASE("gameSupportsTaskTypesAndIsNotHidden: a game without the script directory supports nothing", "[game]") {
     auto root = makeSdRoot("gametree-nodir");
-    std::filesystem::remove_all(root / "games" / "monster");
     writeSdFile(root, "games/noDirGame/gameconfig.ini", SCRIPT_INI);
 
     String err;
@@ -158,7 +152,7 @@ TEST_CASE("gameSupportsTaskTypesAndIsNotHidden: a hidden game never qualifies, e
 TEST_CASE("getNumberOfGames: counts only qualifying (non-hidden) games", "[game]") {
     buildGameTree();
     String err;
-    // monsterGame + scriptGame qualify; hiddenGame/partialGame/notAGame don't
+    // raceTemplateGame + scriptGame qualify; hiddenGame/partialGame/notAGame don't
     REQUIRE(getNumberOfGames(&err, ALL4) == 2);
     REQUIRE(err.isEmpty());
 }
@@ -166,7 +160,7 @@ TEST_CASE("getNumberOfGames: counts only qualifying (non-hidden) games", "[game]
 TEST_CASE("getNumberOfGames: with a single required type, the partial game counts too", "[game]") {
     buildGameTree();
     String err;
-    // monster + script + partial all support short blows
+    // race template + script + partial all support short blows
     REQUIRE(getNumberOfGames(&err, REQUIRED_TASK_TYPE_SHORTBLOWS) == 3);
 }
 
@@ -181,11 +175,11 @@ TEST_CASE("getGamePath: ids 0 and 1 map onto the two qualifying games (order-ind
 
     const std::string s0 = p0.c_str();
     const std::string s1 = p1.c_str();
-    const std::string monster = "/games/monsterGame/";
+    const std::string raceTemplate = "/games/raceTemplateGame/";
     const std::string script = "/games/scriptGame/";
 
-    REQUIRE((s0 == monster || s0 == script));
-    REQUIRE((s1 == monster || s1 == script));
+    REQUIRE((s0 == raceTemplate || s0 == script));
+    REQUIRE((s1 == raceTemplate || s1 == script));
     REQUIRE(s0 != s1);  // each qualifying game is counted exactly once
 }
 

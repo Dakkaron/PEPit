@@ -184,7 +184,7 @@ void buildGameCache(String* errorMessage) {
       }
     }
     uint32_t gameTaskTypes = 0;
-    if (entry.config.templateName == "monster" || entry.config.templateName == "race") {
+    if (entry.config.templateName == "race") {
       gameTaskTypes = REQUIRED_TASK_TYPE_SHORTBLOWS | REQUIRED_TASK_TYPE_LONGBLOWS | REQUIRED_TASK_TYPE_EQUALBLOWS | REQUIRED_TASK_TYPE_TRAMPOLINE;
     } else {
       for (uint32_t bit = 0; bit < GAME_SCRIPT_PATH_COUNT; bit++) {

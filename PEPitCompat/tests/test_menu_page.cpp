@@ -111,7 +111,7 @@ void seedMenuFixtures(const std::filesystem::path& root) {
     const std::string n = std::to_string(i);
     const std::string name = i == 0 ? "Blas Test Spiel" : "Kurzer Name";
     pepit_test::writeSdFile(root, "games/game" + n + "/gameconfig.ini",
-                            "[game]\nname=" + name + "\ntemplate=monster\nprefsNamespace=menu-test-" + n + "\nisHidden=false\n");
+                            "[game]\nname=" + name + "\ntemplate=race\nprefsNamespace=menu-test-" + n + "\nisHidden=false\n");
     pepit_test::writeSdFile(root, "games/game" + n + "/logo.bmp",
                             makeBmp(32, 32, 255, 0, 255, 40 + i * 100, 160, 200));
   }
@@ -363,7 +363,7 @@ TEST_CASE("game description frame: recorded strip present == fork pixels",
   // A game with a scrollable description: # (size 2), - (bullet), * (yellow
   // segment), indented + plain lines — enough lines that the scrollbar draws.
   pepit_test::writeSdFile(root, "games/descGame/gameconfig.ini",
-                          "[game]\nname=Desc Game\ntemplate=monster\nprefsNamespace=desc-test\nisHidden=false\n");
+                          "[game]\nname=Desc Game\ntemplate=race\nprefsNamespace=desc-test\nisHidden=false\n");
   std::string desc = "#Desc Game Title\n- Blows are *important* here\n";
   for (int i = 0; i < 16; i++) {
     desc += "- bullet point number " + std::to_string(i) + "\n";

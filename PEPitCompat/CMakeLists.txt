@@ -89,12 +89,8 @@ set(ORIGINAL_SOURCES
     src/games/games.h
     src/games/gameLua.cpp
     src/games/gameLua.h
-    src/games/gameMonsterCatcher.cpp
-    src/games/gameMonsterCatcher.h
     src/games/gameRacing.cpp
     src/games/gameRacing.h
-    src/games/monsterDetails.cpp
-    src/games/monsterDetails.h
 )
 
 # ============================================================
