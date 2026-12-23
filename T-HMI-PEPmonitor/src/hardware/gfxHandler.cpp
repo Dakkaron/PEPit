@@ -1631,6 +1631,12 @@ static void drawSystemStatsRecorded() {
   } else if ((millis() >> 10) & 0x01) { // WIFI_CONNECTION_SEARCHING, blink once per second
     recordIcon(iconSlots[4], 34, 0, 0xf81f);
   }
+  // Fork parity side-effect: drawSystemStats pins datum/size for the NEXT
+  // frame's game draws (the menu pages leave BR/CC datums behind); the
+  // recorded frame must reproduce it or datum drifts once recording is
+  // the only mode.
+  spr.setTextDatum(TL_DATUM);
+  spr.setTextSize(1);
   // Pages are battery, time and (with the dev server on) the IP address. Strings are
   // fetched only on a page change: getFormattedTime churns Strings and rewrites the
   // prefs-backed datetime, so fetching per frame would tax the game frame.

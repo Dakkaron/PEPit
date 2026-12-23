@@ -323,11 +323,12 @@ static void drawInhalationDisplayLegacy() {
   spr.pushSpriteFast(0, 0);
 }
 
-// Whole-frame recorder path: the Lua game records its own 2D ops (RenderWorld
+// Whole-frame recorder path: the game records its 2D ops (Lua games via the
+// Phase-4 wrappers, C++ templates via their dual-mode renderers; RenderWorld
 // defers the 3D strip loop), the HUD + chrome record OVER, and
 // blitWorld3DFrame3D composites + presents every strip. The frame clear is
-// the per-strip BG fill, so no spr fill happens here. Transitional: C++ game
-// templates keep drawInhalationDisplayLegacy until their renderers migrate.
+// the per-strip BG fill, so no spr fill happens here. The ...Legacy bodies
+// below survive only as the recorder-pool OOM fallback.
 static void drawInhalationDisplayRecorded() {
   if (!gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024)) {
     drawInhalationDisplayLegacy(); // pool OOM: legacy frame beats a HUD-less strip frame
@@ -370,11 +371,7 @@ static void drawInhalationDisplayRecorded() {
 }
 
 void drawInhalationDisplay() {
-  if (isLuaGame()) {
-    drawInhalationDisplayRecorded();
-    return;
-  }
-  drawInhalationDisplayLegacy();
+  drawInhalationDisplayRecorded();
 }
 
 static void drawInhaleExhaleIcons(BlowData* blowData) {
@@ -522,11 +519,7 @@ static void drawPEPDisplayRecorded() {
 }
 
 void drawPEPDisplay() {
-  if (isLuaGame()) {
-    drawPEPDisplayRecorded();
-    return;
-  }
-  drawPEPDisplayLegacy();
+  drawPEPDisplayRecorded();
 }
 
 static void drawTrampolineDisplayLegacy() {
@@ -597,11 +590,7 @@ static void drawTrampolineDisplayRecorded() {
 }
 
 void drawTrampolineDisplay() {
-  if (isLuaGame()) {
-    drawTrampolineDisplayRecorded();
-    return;
-  }
-  drawTrampolineDisplayLegacy();
+  drawTrampolineDisplayRecorded();
 }
 
 static void handleLogExecutions() {

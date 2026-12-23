@@ -47,27 +47,12 @@ static int32_t nitroLGfxSlot = -1;
 static int32_t nitroSGfxSlot = -1;
 static int32_t nitroEffectGfxSlot[5] = {-1, -1, -1, -1, -1};
 
-// gfx2d's findFree does not reserve (a slot is claimed when its pixels land)
-// and gfxSpriteLoadAnimBmp writes N consecutive records — the nitroEffect
-// frames get a contiguous run allocated at game load; the single-frame cars
-// claim a slot lazily at their first load (findFree + immediate load reserves
-// it).
-static int32_t allocGfxRun(int16_t count) {
-  for (int16_t start = 0; start + count <= GFX2D_SPRITE_LIMIT; start++) {
-    bool ok = true;
-    for (int16_t i = 0; i < count; i++) {
-      if (gfx2d::gfxSpriteCreated(start + i)) {
-        ok = false;
-        break;
-      }
-    }
-    if (ok) return start;
-  }
-  return -1;
-}
-
+// Reserved run (gfxSpriteFindFreeRun claims the slots immediately): the
+// nitroEffect anim frames need contiguous records, and reserving at alloc time
+// keeps lazy single-frame car claims from stealing part of the run.
 static void allocRaceGfxSlots() {
-  int32_t run = allocGfxRun(5);
+  if (nitroEffectGfxSlot[0] >= 0) return;  // reclaim the previous session's run
+  int32_t run = gfx2d::gfxSpriteFindFreeRun(5);
   for (int16_t i = 0; i < 5; i++) nitroEffectGfxSlot[i] = run >= 0 ? run + i : -1;
 }
 
@@ -99,8 +84,12 @@ static void raceBlit(DISPLAY_T* display, TFT_eSprite& sp, int32_t slot,
 // replace (the fork takes int32 args, so the conversion happens at the call).
 static void raceHLine(DISPLAY_T* display, int32_t x, int32_t y, float w, uint32_t color) {
   if (gfxChromeRecord3D) {
+    int32_t wi = (int32_t)w;
+    // Fork drawFastHLine clips off-screen rows to no-ops; skip them so the
+    // 4096-op frame budget survives the race's negative-mY tunnel rows.
+    if (wi <= 0 || y < 0 || y >= 240 || x >= 320 || x + wi <= 0) return;
     gfx2d::gfxRecHLine(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, x, y,
-                       (int32_t)w, color);
+                       wi, color);
   } else {
     display->drawFastHLine(x, y, w, color);
   }
@@ -108,8 +97,10 @@ static void raceHLine(DISPLAY_T* display, int32_t x, int32_t y, float w, uint32_
 
 static void raceVLine(DISPLAY_T* display, int32_t x, int32_t y, float h, uint32_t color) {
   if (gfxChromeRecord3D) {
+    int32_t hi = (int32_t)h;
+    if (hi <= 0 || x < 0 || x >= 320 || y >= 240 || y + hi <= 0) return;
     gfx2d::gfxRecVLine(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, x, y,
-                       (int32_t)h, color);
+                       hi, color);
   } else {
     display->drawFastVLine(x, y, h, color);
   }
@@ -117,6 +108,7 @@ static void raceVLine(DISPLAY_T* display, int32_t x, int32_t y, float h, uint32_
 
 static void racePixel(DISPLAY_T* display, int32_t x, int32_t y, uint32_t color) {
   if (gfxChromeRecord3D) {
+    if (x < 0 || x >= 320 || y < 0 || y >= 240) return;
     // No PIXEL op in the recorder; a 1x1 fill is pixel-identical.
     gfx2d::gfxRecFillRect(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
                           x, y, 1, 1, color);
@@ -127,6 +119,7 @@ static void racePixel(DISPLAY_T* display, int32_t x, int32_t y, uint32_t color) 
 
 static void raceFillRect(DISPLAY_T* display, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color) {
   if (gfxChromeRecord3D) {
+    if (w <= 0 || h <= 0 || x >= 320 || y >= 240 || x + w <= 0 || y + h <= 0) return;
     gfx2d::gfxRecFillRect(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
                           x, y, w, h, color);
   } else {
@@ -151,6 +144,12 @@ void initGames_racing(String gamePath, GameConfig* gameConfig, String* errorMess
   setGamePrefsNamespace(gameConfig->prefsNamespace.c_str());
   nitro = prefs.getUInt("nitro", 0);
   allocRaceGfxSlots();
+  // The nitroEffect run loads immediately: its slots stay free (uncreated)
+  // until the first load, and the lazy car claims below would grab them.
+  if (nitroEffectGfxSlot[0] >= 0) {
+    gfx2d::gfxSpriteLoadAnimBmp(&gfx2d::gfxSpriteAt(nitroEffectGfxSlot[0]), 5,
+                                (racerGamePath + "gfx/nitroEffect.bmp").c_str(), 0, 0x0000);
+  }
   for (int8_t i=0; i<4; i++) {
     loadBmp(&pitstopCarSprite[i], racerGamePath + "gfx/car"+i+"_top.bmp", FLIPPED_H);
     raceLoadGfx(pitstopCarGfxSlot[i], racerGamePath + "gfx/car"+i+"_top.bmp", FLIPPED_H);
@@ -173,16 +172,6 @@ void initGames_racing(String gamePath, GameConfig* gameConfig, String* errorMess
     &nitroEffectSprite[4],
   };
   loadBmpAnim(nitroSpriteRefs, racerGamePath + "gfx/nitroEffect.bmp", 5);
-  {
-    bool ok = true;
-    for (int8_t i = 0; i < 5; i++) {
-      if (nitroEffectGfxSlot[i] < 0) { ok = false; break; }
-    }
-    if (ok) {
-      gfx2d::gfxSpriteLoadAnimBmp(&gfx2d::gfxSpriteAt(nitroEffectGfxSlot[0]), 5,
-                                  (racerGamePath + "gfx/nitroEffect.bmp").c_str(), 0, 0x0000);
-    }
-  }
   loadBmp(&nitroLSprite, racerGamePath + "gfx/nitroL.bmp");
   raceLoadGfx(nitroLGfxSlot, racerGamePath + "gfx/nitroL.bmp", 0);
   loadBmp(&nitroSSprite, racerGamePath + "gfx/nitroS.bmp");
@@ -290,12 +279,31 @@ void legacy_drawRace_tunnel(DISPLAY_T* display, float x, int32_t y, float w, int
   raceHLine(display, x-w*0.2, y-wallHeight, w*1.4, (roadYOffset/6) % 2 ? 0x5AEB : 0x8410);
 
   if (drawMountain) {
-    for (int32_t mY = 0; mY<y-wallHeight; mY++) {
-      raceHLine(display, 0, mY, 320, 0x7bef);
-    }
-    for (int32_t mY = y-wallHeight; mY<y; mY++) {
-      raceHLine(display, 0, mY, x-w*0.2, 0x7bef);
-      raceHLine(display, x+w*1.2, mY, 320, 0x7bef);
+    if (gfxChromeRecord3D) {
+      // Constant-color bands: FillRects are pixel-identical to the per-row
+      // HLines the fork draws (nothing intervenes) at a fraction of the
+      // recorded-op cost — the loop form would blow the 4096-op frame budget.
+      int32_t top = (int32_t)(y - wallHeight);
+      int32_t leftW = (int32_t)(x - w*0.2);
+      int32_t rightX = (int32_t)(x + w*1.2);
+      int32_t bandTop = top < 0 ? 0 : top;
+      int32_t bandBot = y > 240 ? 240 : y;
+      if (bandBot > bandTop) {
+        raceFillRect(display, 0, bandTop, leftW, bandBot - bandTop, 0x7bef);
+        raceFillRect(display, rightX, bandTop, 320 - rightX, bandBot - bandTop, 0x7bef);
+      }
+      int32_t skyH = top > 240 ? 240 : top;
+      if (skyH > 0) {
+        raceFillRect(display, 0, 0, 320, skyH, 0x7bef);
+      }
+    } else {
+      for (int32_t mY = 0; mY<y-wallHeight; mY++) {
+        raceHLine(display, 0, mY, 320, 0x7bef);
+      }
+      for (int32_t mY = y-wallHeight; mY<y; mY++) {
+        raceHLine(display, 0, mY, x-w*0.2, 0x7bef);
+        raceHLine(display, x+w*1.2, mY, 320, 0x7bef);
+      }
     }
   }
 
@@ -512,16 +520,17 @@ void drawLongBlowGame_racing(DISPLAY_T* display, BlowData* blowData, String* err
   }
   display->print(currentPosition);
   if (gfxChromeRecord3D) {
-    // The conditional pad + print() collapse to one string at the raw cursor;
-    // the size mirrors the setTextSize(4) the fork path runs above.
+    // The conditional pad + print() collapse to one string at the raw cursor —
+    // print() ignores datum, so L_BASELINE nets the gfxDrawString baseline
+    // shift to zero (the printShaded pattern); the size mirrors the
+    // setTextSize(4) the fork path runs above.
     String position;
     if (currentPosition<10) {
       position += " ";
     }
     position += String((int32_t)currentPosition);
     gfx2d::gfxRecText(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
-                      position.c_str(), 260, 200, spr.textcolor, 4,
-                      spr.textdatum);
+                      position.c_str(), 260, 200, spr.textcolor, 4, L_BASELINE);
   }
 
   if (nitro > 0) {

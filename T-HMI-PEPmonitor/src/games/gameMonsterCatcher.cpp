@@ -35,34 +35,36 @@ static int32_t attackGfxSlot[2][8] = {
 static void loadPlayerMonsterId(String* errorMessage);
 static void savePlayerMonsterId();
 
-// gfx2d's findFree does not reserve (a slot is claimed when its pixels land)
-// and gfxSpriteLoadAnimBmp writes N consecutive records — the anim frames get
-// a contiguous run allocated at game load; single-frame assets claim a slot
-// lazily at their first load (findFree + immediate load reserves it).
-static int32_t allocGfxRun(int16_t count) {
-  for (int16_t start = 0; start + count <= GFX2D_SPRITE_LIMIT; start++) {
-    bool ok = true;
-    for (int16_t i = 0; i < count; i++) {
-      if (gfx2d::gfxSpriteCreated(start + i)) {
-        ok = false;
-        break;
-      }
-    }
-    if (ok) return start;
+// Release the previous session's slots so a re-init reclaims them; slots that
+// were never loaded stayed free for other games, and freeing an empty record
+// is a no-op.
+static void freeGfxSlots(int32_t* slots, int16_t count) {
+  for (int16_t i = 0; i < count; i++) {
+    if (slots[i] >= 0) gfx2d::gfxSpriteFree(gfx2d::gfxSpriteAt(slots[i]));
   }
-  return -1;
 }
 
+// Reserved runs (gfxSpriteFindFreeRun claims the slots immediately): anim
+// frames need contiguous records, and an assigned-but-unloaded slot must not
+// be handed to another allocator (chrome icons) — a later run load would then
+// overwrite the icon's pixels and the stale icon slot would blit garbage.
 static void allocMonsterGfxSlots() {
-  int32_t run = allocGfxRun(4);
+  freeGfxSlots(playerGfxSlot, 4);
+  freeGfxSlots(enemyGfxSlot, 2);
+  freeGfxSlots(bushGfxSlot, 4);
+  if (ballGfxSlot >= 0) gfx2d::gfxSpriteFree(gfx2d::gfxSpriteAt(ballGfxSlot));
+  for (int8_t s = 0; s < 2; s++) freeGfxSlots(attackGfxSlot[s], 8);
+  ballGfxSlot = -1;
+
+  int32_t run = gfx2d::gfxSpriteFindFreeRun(4);
   for (int16_t i = 0; i < 4; i++) playerGfxSlot[i] = run >= 0 ? run + i : -1;
-  run = allocGfxRun(2);
+  run = gfx2d::gfxSpriteFindFreeRun(2);
   for (int16_t i = 0; i < 2; i++) enemyGfxSlot[i] = run >= 0 ? run + i : -1;
-  run = allocGfxRun(4);
+  run = gfx2d::gfxSpriteFindFreeRun(4);
   for (int16_t i = 0; i < 4; i++) bushGfxSlot[i] = run >= 0 ? run + i : -1;
-  ballGfxSlot = allocGfxRun(1);
+  ballGfxSlot = gfx2d::gfxSpriteFindFreeRun(1);
   for (int8_t s = 0; s < 2; s++) {
-    run = allocGfxRun(8);
+    run = gfx2d::gfxSpriteFindFreeRun(8);
     for (int16_t i = 0; i < 8; i++) attackGfxSlot[s][i] = run >= 0 ? run + i : -1;
   }
 }
@@ -417,9 +419,12 @@ static void drawCombat(DISPLAY_T* display, BlowData* blowData, uint8_t numberOfA
   display->setTextSize(2);
   display->print(enemyMonsterData.name);
   if (gfxChromeRecord3D) {
+    // print() draws at the raw cursor ignoring datum; L_BASELINE nets the
+    // gfxDrawString free-font baseline shift to zero (the printShaded pattern,
+    // [shaded]-proven). Size mirrors the setTextSize(2) the fork path runs.
     gfx2d::gfxRecText(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
                       enemyMonsterData.name.c_str(), 200, 33, spr.textcolor,
-                      spr.textsize, spr.textdatum);
+                      spr.textsize, L_BASELINE);
   }
   uint16_t hpPerCycle = 100 / blowData->totalBlowCount;
   drawProgressBar(display, hpPerCycle*2*((blowData->totalBlowCount-blowData->blowCount + 1)/2), 100, 200, 20, 100, 10);
@@ -503,9 +508,10 @@ void drawLongBlowGame_monsterCatcher(DISPLAY_T* display, BlowData* blowData, Str
   display->drawString("gefangen", 240, 220);
   if (gfxChromeRecord3D) {
     // The sequential size-2 print() pieces collapse to one string at the raw
-    // cursor (same placement the fork cursor + datum produce); "gefangen"
-    // records at its own drawString spot. Sizes mirror the setTextSize calls
-    // the fork path runs above.
+    // cursor — print() ignores datum, so L_BASELINE nets the gfxDrawString
+    // baseline shift to zero (the printShaded pattern); "gefangen" mirrors a
+    // drawString call and keeps the live datum. Sizes mirror the setTextSize
+    // calls the fork path runs above.
     gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
     String counter;
     if (caughtMonsters<100) {
@@ -518,7 +524,7 @@ void drawLongBlowGame_monsterCatcher(DISPLAY_T* display, BlowData* blowData, Str
     counter += "/";
     counter += String(monsterCount);
     gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, counter.c_str(), 230, 200,
-                      spr.textcolor, 2, spr.textdatum);
+                      spr.textcolor, 2, L_BASELINE);
     gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "gefangen", 240, 220,
                       spr.textcolor, 1, spr.textdatum);
   }
@@ -772,4 +778,4 @@ void initGames_monsterCatcher(String gamePath, GameConfig* gameConfig, String* e
 bool displayProgressionMenu_monsterCatcher(DISPLAY_T* display, String* errorMessage) {
   // TODO: display a paginized view of pokemon
   return false;
-}
+}
