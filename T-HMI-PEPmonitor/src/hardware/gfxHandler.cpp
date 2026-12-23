@@ -965,8 +965,9 @@ static char** selectionNames;
 static uint32_t selectionNumberOfSlots = 0;
 static uint32_t selectionMode = SELECTION_MODE_NO_SELECTION;
 
-static void drawProfileSelectionPage(DISPLAY_T* display, uint16_t startNr, uint16_t nr, bool drawLeftArrow, bool drawRightArrow, uint8_t systemUpdateAvailableStatus, int32_t joystickSelection, String* errorMessage) {
+void drawProfileSelectionPage(DISPLAY_T* display, uint16_t startNr, uint16_t nr, bool drawLeftArrow, bool drawRightArrow, uint8_t systemUpdateAvailableStatus, int32_t joystickSelection, String* errorMessage) {
   refreshMenuSprites();
+  gfx2d::Gfx2DRecorder* rec = gfxChromeRecord3D ? &gfx2d::gfx2dAppRecorder() : nullptr;
   int32_t columns = _min(4, nr);
   int32_t rows = nr>4 ? 2 : 1;
   int32_t cWidth = (290 - 10*columns) / columns;
@@ -976,17 +977,28 @@ static void drawProfileSelectionPage(DISPLAY_T* display, uint16_t startNr, uint1
       int32_t pageSlot = c + r*columns;
       int32_t profileId = startNr + pageSlot;
       if (pageSlot < nr) {
+        const int32_t cellX = 20 + c*(cWidth + 10);
+        const int32_t cellY = 30+r*(cHeight+10);
         if (joystickSelection == profileId) {
-          display->fillRect(20 + c*(cWidth + 10), 30+r*(cHeight+10), cWidth, cHeight, TFT_YELLOW);
-          display->fillRect(23 + c*(cWidth + 10), 33+r*(cHeight+10), cWidth-6, cHeight-6, TFT_BLUE);
+          if (rec) {
+            gfx2d::gfxRecFillRect(*rec, gfx2d::GFX2D_LAYER_UNDER, cellX, cellY, cWidth, cHeight, TFT_YELLOW);
+            gfx2d::gfxRecFillRect(*rec, gfx2d::GFX2D_LAYER_UNDER, cellX + 3, cellY + 3, cWidth - 6, cHeight - 6, TFT_BLUE);
+          } else {
+            display->fillRect(cellX, cellY, cWidth, cHeight, TFT_YELLOW);
+            display->fillRect(cellX + 3, cellY + 3, cWidth - 6, cHeight - 6, TFT_BLUE);
+          }
         } else {
-          display->fillRect(20 + c*(cWidth + 10), 30+r*(cHeight+10), cWidth, cHeight, TFT_BLUE);
+          if (rec) {
+            gfx2d::gfxRecFillRect(*rec, gfx2d::GFX2D_LAYER_UNDER, cellX, cellY, cWidth, cHeight, TFT_BLUE);
+          } else {
+            display->fillRect(cellX, cellY, cWidth, cHeight, TFT_BLUE);
+          }
         }
-        refreshAndDrawMenuSprite(display, MENU_PROFILE_SPRITE_BASE + (profileId % MENU_PROFILE_SPRITE_COUNT), selectionImagePaths[profileId], 20 + c*(cWidth + 10) + cWidth/2, 30+r*(cHeight+10) + cHeight/2);
+        refreshAndDrawMenuSprite(display, MENU_PROFILE_SPRITE_BASE + (profileId % MENU_PROFILE_SPRITE_COUNT), selectionImagePaths[profileId], cellX + cWidth/2, cellY + cHeight/2);
         uint8_t textDatumBackup = display->getTextDatum();
         display->setTextDatum(BC_DATUM);
         display->setTextSize(1);
-        drawStringWordWrapped(display, selectionNames[profileId], 13, 20 + c*(cWidth + 10) + cWidth/2, 30+r*(cHeight+10) + cHeight - 3);
+        drawStringWordWrapped(display, selectionNames[profileId], 13, cellX + cWidth/2, cellY + cHeight - 3);
         display->setTextDatum(textDatumBackup);
       }
     }
@@ -996,12 +1008,22 @@ static void drawProfileSelectionPage(DISPLAY_T* display, uint16_t startNr, uint1
   if (systemUpdateAvailableStatus == FIRMWARE_UPDATE_AVAILABLE) {
     display->setTextDatum(BR_DATUM);
     display->setTextSize(1);
-    display->drawString("System-Update verfügbar", SCREEN_WIDTH - 35, SCREEN_HEIGHT - 1, GFXFF);
+    if (rec) {
+      gfx2d::gfxRecText(*rec, gfx2d::GFX2D_LAYER_UNDER, "System-Update verfügbar",
+                        SCREEN_WIDTH - 35, SCREEN_HEIGHT - 1, display->textcolor, 1, display->textdatum);
+    } else {
+      display->drawString("System-Update verfügbar", SCREEN_WIDTH - 35, SCREEN_HEIGHT - 1, GFXFF);
+    }
     refreshAndDrawMenuSprite(display, MENU_ICON_SPRITE_BASE + 2, "/gfx/systemupdate.bmp", SCREEN_WIDTH - 16, SCREEN_HEIGHT - 16);
   } else if (systemUpdateAvailableStatus == FIRMWARE_UPDATE_CHECK_RUNNING) {
     display->setTextDatum(BR_DATUM);
     display->setTextSize(1);
-    display->drawString("Suche System-Update...", SCREEN_WIDTH - 35, SCREEN_HEIGHT - 1, GFXFF);
+    if (rec) {
+      gfx2d::gfxRecText(*rec, gfx2d::GFX2D_LAYER_UNDER, "Suche System-Update...",
+                        SCREEN_WIDTH - 35, SCREEN_HEIGHT - 1, display->textcolor, 1, display->textdatum);
+    } else {
+      display->drawString("Suche System-Update...", SCREEN_WIDTH - 35, SCREEN_HEIGHT - 1, GFXFF);
+    }
   }
   if (drawLeftArrow) {
     refreshAndDrawMenuSprite(display, MENU_ICON_SPRITE_BASE + 3, "/gfx/arrow_left.bmp", 16, SCREEN_HEIGHT/2 + 16);
@@ -1530,14 +1552,10 @@ bool displayGameDescription(DISPLAY_T* display, String gamePath) {
   }
 }
 
-int16_t displayProfileSelection(DISPLAY_T* display, uint16_t nr, String* errorMessage) {
-  uint16_t startNr = 0;
-  uint32_t ms = millis();
-  uint32_t lastMs = millis();
-  int32_t joystickSelection = isJoystickPresent() ? 0 : -1;
-
-  uint8_t systemupdateAvailableStatus = getSystemUpdateAvailableStatus();
-
+// Profile selection metadata (names + image paths), split out of
+// displayProfileSelection so the page-parity test can seed it without driving
+// the interactive loop (same seam shape as initSelectionMetadata).
+void initProfileSelectionMetadata(uint16_t nr, String* errorMessage) {
   if (selectionMode != SELECTION_MODE_PROFILE || selectionNames == nullptr || selectionNumberOfSlots != nr) {
     selectionMode = SELECTION_MODE_PROFILE;
     freeSelectionMetadata();
@@ -1548,7 +1566,7 @@ int16_t displayProfileSelection(DISPLAY_T* display, uint16_t nr, String* errorMe
       ProfileData profileData;
       readProfileData(profileId, &profileData, errorMessage);
       if (!errorMessage->isEmpty()) {
-        return 0;
+        return;
       }
       selectionImagePaths[profileId] = (char*)malloc((profileData.imagePath.length()+1) * sizeof(char));
       strcpy(selectionImagePaths[profileId], profileData.imagePath.c_str());
@@ -1556,6 +1574,30 @@ int16_t displayProfileSelection(DISPLAY_T* display, uint16_t nr, String* errorMe
       strcpy(selectionNames[profileId], profileData.name.c_str());
     }
   }
+}
+
+int16_t displayProfileSelection(DISPLAY_T* display, uint16_t nr, String* errorMessage) {
+  uint16_t startNr = 0;
+  uint32_t ms = millis();
+  uint32_t lastMs = millis();
+  int32_t joystickSelection = isJoystickPresent() ? 0 : -1;
+
+  uint8_t systemupdateAvailableStatus = getSystemUpdateAvailableStatus();
+
+  initProfileSelectionMetadata(nr, errorMessage);
+  if (!errorMessage->isEmpty()) {
+    return 0;
+  }
+
+  // The menu owns its whole frame (BG + page + chrome + present) — record it
+  // while the recorder attaches; OOM falls back to the fork path for the loop.
+  const bool recordedFrame = gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+  const bool savedChromeFlag = gfxChromeRecord3D;
+  if (recordedFrame) gfxChromeRecord3D = true;
+  struct MenuFlagGuard {
+    bool saved;
+    ~MenuFlagGuard() { gfxChromeRecord3D = saved; }
+  } menuFlagGuard{savedChromeFlag};
 
   while (true) {
     lastMs = ms;
@@ -1574,10 +1616,22 @@ int16_t displayProfileSelection(DISPLAY_T* display, uint16_t nr, String* errorMe
         case 3:
           throbber = "\\";break;
       }
-      display->fillRect(SCREEN_WIDTH - 15, SCREEN_HEIGHT - 19, 15, 19, TFT_BLACK);
-      display->setTextSize(2);
-      display->setTextDatum(BR_DATUM);
-      display->drawString(throbber, SCREEN_WIDTH - 2, SCREEN_HEIGHT - 2);
+      // The fork draws the throbber, then the frame's fillSprite clears it —
+      // recorded the same way: the ops land before gfxRecBG's frame clear.
+      // The recorded op carries size/datum explicitly; the fork path keeps
+      // its original state mutation (size 2 / BR left set afterwards).
+      if (gfxChromeRecord3D) {
+        gfx2d::gfxRecFillRect(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
+                              SCREEN_WIDTH - 15, SCREEN_HEIGHT - 19, 15, 19, TFT_BLACK);
+        gfx2d::gfxRecText(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
+                          throbber.c_str(), SCREEN_WIDTH - 2, SCREEN_HEIGHT - 2,
+                          display->textcolor, 2, BR_DATUM);
+      } else {
+        display->fillRect(SCREEN_WIDTH - 15, SCREEN_HEIGHT - 19, 15, 19, TFT_BLACK);
+        display->setTextSize(2);
+        display->setTextDatum(BR_DATUM);
+        display->drawString(throbber, SCREEN_WIDTH - 2, SCREEN_HEIGHT - 2);
+      }
 
       systemupdateAvailableStatus = getSystemUpdateAvailableStatus();
     }
@@ -1594,10 +1648,17 @@ int16_t displayProfileSelection(DISPLAY_T* display, uint16_t nr, String* errorMe
     if (selection != -1 && (selection<nr || selection == PROGRESS_MENU_SELECTION_ID || selection == SYSTEM_UPDATE_SELECTION_ID || selection == EXECUTION_LIST_SELECTION_ID)) {
       return selection;
     }
-    display->fillSprite(TFT_BLACK);
-    drawProfileSelectionPage(display, startNr, _min(nr - startNr, 8), startNr>0, (nr-startNr)>8, systemupdateAvailableStatus, joystickSelection, errorMessage);
-    doSystemTasks();
-    display->pushSpriteFast(0,0);
+    if (gfxChromeRecord3D) {
+      gfx2d::gfxRecBG(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
+      drawProfileSelectionPage(display, startNr, _min(nr - startNr, 8), startNr>0, (nr-startNr)>8, systemupdateAvailableStatus, joystickSelection, errorMessage);
+      doSystemTasks();
+      presentRecordedFrame3D();
+    } else {
+      display->fillSprite(TFT_BLACK);
+      drawProfileSelectionPage(display, startNr, _min(nr - startNr, 8), startNr>0, (nr-startNr)>8, systemupdateAvailableStatus, joystickSelection, errorMessage);
+      doSystemTasks();
+      display->pushSpriteFast(0,0);
+    }
     if (millis()>GAME_SELECTION_POWEROFF_TIMEOUT) {
       power_off();
     }

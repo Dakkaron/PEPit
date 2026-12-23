@@ -22,6 +22,7 @@
 #include "hardware/MyFont.h"
 #include "TFT_eSPI.h"
 #include "engine3d.hpp"
+#include "updateHandler.h"
 #include "systemconfig.h"
 #include "test_helpers.h"
 
@@ -110,6 +111,29 @@ void seedMenuFixtures(const std::filesystem::path& root) {
   pepit_test::writeSdFile(root, "gfx/arrow_right.bmp", makeBmp(24, 24, 255, 0, 255, 40, 200, 200));
 }
 
+void seedProfileFixtures(const std::filesystem::path& root) {
+  // Two profiles with keyed portraits + the page's menu icons.
+  std::string ini;
+  for (int i = 0; i < 2; i++) {
+    const std::string name = i == 0 ? "Profil Ein Sehr Langer Name" : "P2";
+    ini += "[profile_" + std::to_string(i) + "]\n";
+    ini += "name=" + name + "\n";
+    ini += "imagePath=gfx/profile" + std::to_string(i) + ".bmp\n";
+    ini += "cycles=1\n";
+    ini += "task_0_type=pepLong\n";
+    ini += "task_0_minStrength=110\n";
+    ini += "task_0_targetStrength=200\n";
+    ini += "task_0_repetitions=10\n";
+    ini += "task_0_time=5000\n";
+    pepit_test::writeSdFile(root, "gfx/profile" + std::to_string(i) + ".bmp",
+                            makeBmp(24, 24, 255, 0, 255, 60 + i * 90, 200, 120));
+  }
+  pepit_test::writeSdFile(root, "profiles.ini", ini);
+  pepit_test::writeSdFile(root, "gfx/progressionmenu.bmp", makeBmp(16, 16, 255, 0, 255, 250, 120, 40));
+  pepit_test::writeSdFile(root, "gfx/executionlist.bmp", makeBmp(16, 16, 255, 0, 255, 40, 120, 250));
+  pepit_test::writeSdFile(root, "gfx/systemupdate.bmp", makeBmp(16, 16, 255, 0, 255, 120, 250, 120));
+}
+
 }  // namespace
 
 TEST_CASE("game selection page: recorded strip present == fork page pixels",
@@ -180,6 +204,82 @@ TEST_CASE("game selection page: recorded strip present == fork page pixels",
                               << firstX << "," << firstY << ") a=0x" << std::hex << firstA
                               << " b=0x" << firstB << std::dec);
     REQUIRE(diffs == 0);
+  }
+
+  systemConfig.devServer = savedDevServer;
+  gfx2d::gfx2dAppRecorderRelease();
+}
+
+TEST_CASE("profile selection page: recorded strip present == fork page pixels",
+          "[gfx][menuprofile]") {
+  auto root = pepit_test::makeSdRoot("menu_profile_page");
+  seedProfileFixtures(root);
+  SprGuard g;
+  ChromeFlagGuard flagGuard;
+  gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
+  initSDLBuffer();
+  REQUIRE(sdl_tft_buffer != nullptr);
+  const bool savedDevServer = systemConfig.devServer;
+  systemConfig.devServer = false;
+  REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
+
+  String err;
+  initProfileSelectionMetadata(2, &err);
+  REQUIRE(err.isEmpty());
+
+  // Both update statuses: NOT_AVAILABLE (plain page) and AVAILABLE (BR_DATUM
+  // "System-Update verfügbar" text + icon). Page content is static — no blink
+  // retry window needed.
+  for (uint8_t status : {FIRMWARE_UPDATE_NOT_AVAILABLE, FIRMWARE_UPDATE_AVAILABLE}) {
+    for (uint32_t joystickSelection : {0u, 1u}) {
+      spr.fillSprite(TFT_BLACK);
+      gfxChromeRecord3D = false;
+      drawProfileSelectionPage(&spr, 0, 2, true, true, status, joystickSelection, &err);
+      REQUIRE(err.isEmpty());
+      std::vector<uint16_t> ref((size_t)kMenuW * kMenuH);
+      REQUIRE(spr.getPointer() != nullptr);
+      std::memcpy(ref.data(), spr.getPointer(), ref.size() * sizeof(uint16_t));
+
+      std::memset(sdl_tft_buffer, 0xCD, (size_t)kMenuW * kMenuH * sizeof(uint16_t));
+      gfxChromeRecord3D = true;
+      gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+      gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
+      drawProfileSelectionPage(&spr, 0, 2, true, true, status, joystickSelection, &err);
+      REQUIRE(err.isEmpty());
+      presentRecordedFrame3D();
+      gfxChromeRecord3D = false;
+
+      int sentinelPixels = 0;
+      for (size_t i = 0; i < (size_t)kMenuW * kMenuH; i++) {
+        if (sdl_tft_buffer[i] == 0xCD) sentinelPixels++;
+      }
+      INFO("status " << (int)status << " joystick " << joystickSelection
+                     << ": sentinel pixels: " << sentinelPixels);
+      REQUIRE(sentinelPixels == 0);
+
+      int diffs = 0;
+      int firstX = -1, firstY = -1;
+      uint16_t firstA = 0, firstB = 0;
+      for (int y = 0; y < kMenuH; y++) {
+        for (int x = 0; x < kMenuW; x++) {
+          const uint16_t a = ref[(size_t)y * kMenuW + x];
+          const uint16_t b = sdl_tft_buffer[(size_t)y * kMenuW + x];
+          if (a != b) {
+            diffs++;
+            if (firstX < 0) {
+              firstX = x;
+              firstY = y;
+              firstA = a;
+              firstB = b;
+            }
+          }
+        }
+      }
+      INFO("status " << (int)status << " joystick " << joystickSelection << ": " << diffs
+                     << " diffs, first at (" << firstX << "," << firstY << ") a=0x" << std::hex
+                     << firstA << " b=0x" << firstB << std::dec);
+      REQUIRE(diffs == 0);
+    }
   }
 
   systemConfig.devServer = savedDevServer;

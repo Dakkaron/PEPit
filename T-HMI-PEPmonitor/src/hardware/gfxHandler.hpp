@@ -67,6 +67,8 @@ bool displayGameDescription(DISPLAY_T* display, String gamePath);
 // page-parity test can seed names/logos without driving the interactive loop.
 void initSelectionMetadata(uint16_t nr, uint32_t requiredTaskTypes, String* errorMessage);
 void drawGameSelectionPage(DISPLAY_T* display, uint16_t startNr, uint16_t nr, bool drawLeftArrow, bool drawRightArrow, uint32_t requiredTaskTypes, uint32_t joystickSelection, String* errorMessage);
+void initProfileSelectionMetadata(uint16_t nr, String* errorMessage);
+void drawProfileSelectionPage(DISPLAY_T* display, uint16_t startNr, uint16_t nr, bool drawLeftArrow, bool drawRightArrow, uint8_t systemUpdateAvailableStatus, int32_t joystickSelection, String* errorMessage);
 void freeGameSelectionResources();
 void drawKeyboard(DISPLAY_T* display, uint16_t keyColor, uint16_t textColor);
 void checkKeyboard(DISPLAY_T* display, String* output, uint32_t maxCharacters, uint16_t keyColor, uint16_t textColor);
