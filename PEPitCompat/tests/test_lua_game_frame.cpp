@@ -169,6 +169,23 @@ const char* kProgMenuScript =
     "SetTextSize(2)\n"
     "DrawString(\"Fertig\", 255, 215)\n";
 
+// The win-screen script: stateless (identical frame every run). It exercises
+// the recorded text path including a centered size>1 title (datum 1, the
+// gfx2d cwidth-scaling case) and shapes; it never calls CloseWinScreen, so
+// displayWinScreen returns true (still running). Content stays at y>=30 so it
+// does not overlap the chrome status bar (the parity frame is win-screen +
+// chrome with no shared pixels).
+const char* kWinScreenScript =
+    "SetTextSize(3)\n"
+    "SetTextDatum(1)\n"
+    "DrawString(\"1. Platz\", 160, 30)\n"
+    "SetTextSize(2)\n"
+    "SetTextDatum(0)\n"
+    "DrawString(\"Preisgeld:\", 10, 200)\n"
+    "DrawString(\"50 EUR\", 110, 200)\n"
+    "DrawRect(200, 60, 90, 40, 0x07E0)\n"
+    "FillRect(240, 200, 80, 40, 0x001F)\n";
+
 void seedFixtures(const std::filesystem::path& root) {
   const std::string icon = makeIconBmp(16, 16);
   for (const char* p : {"gfx/battery_low.bmp", "gfx/battery_half.bmp",
@@ -208,6 +225,27 @@ void seedProgMenuFixtures(const std::filesystem::path& root) {
   pepit_test::writeSdFile(root, "games/testgame/init.lua", "\n");
   pepit_test::writeSdFile(root, "games/testgame/scripts/progressionMenu.lua",
                           kProgMenuScript);
+}
+
+// Win-screen fixture: a lua-template game whose config points at a win-screen
+// script (the live displayWinScreen_lua path).
+void seedWinScreenFixtures(const std::filesystem::path& root) {
+  const std::string icon = makeIconBmp(16, 16);
+  for (const char* p : {"gfx/battery_low.bmp", "gfx/battery_half.bmp",
+                        "gfx/battery_full.bmp", "gfx/battery_charging.bmp",
+                        "gfx/wifi.bmp", "gfx/nowifi.bmp",
+                        "gfx/inhale.bmp", "gfx/exhale.bmp"}) {
+    pepit_test::writeSdFile(root, p, icon);
+  }
+  pepit_test::writeSdFile(root, "games/testgame/gameconfig.ini",
+                          "[game]\n"
+                          "name=Test Game\n"
+                          "template=lua\n"
+                          "prefsNamespace=game-test\n"
+                          "winScreenScriptPath=scripts/winScreen.lua\n");
+  pepit_test::writeSdFile(root, "games/testgame/init.lua", "\n");
+  pepit_test::writeSdFile(root, "games/testgame/scripts/winScreen.lua",
+                          kWinScreenScript);
 }
 
 void compare(const std::vector<uint16_t>& a, const std::vector<uint16_t>& b,
@@ -465,6 +503,79 @@ TEST_CASE("displayProgressionMenu recorded frame (Lua game) == legacy direct fra
     String menuErr2;
     REQUIRE(displayProgressionMenu(&spr, &menuErr2));
     REQUIRE(menuErr2.isEmpty());
+    doSystemTasks();
+    presentRecordedFrame3D();
+    const uint32_t m1 = millis();
+    luaGfxRecorderEnable(false);
+    gfxChromeRecord3D = false;
+
+    // The chrome reads millis() directly; a blink/page boundary between the
+    // two frames would differ legitimately — retry instead of flaking.
+    if (!blinkWindowOk(m0, m1)) continue;
+
+    int sentinelPixels = 0;
+    for (size_t i = 0; i < (size_t)kW * kH; i++) {
+      if (sdl_tft_buffer[i] == 0xCD) sentinelPixels++;
+    }
+    INFO("sentinel pixels: " << sentinelPixels);
+    REQUIRE(sentinelPixels == 0);
+
+    compare(ref, std::vector<uint16_t>(sdl_tft_buffer, sdl_tft_buffer + (size_t)kW * kH),
+            "legacy frame vs recorded strip-present");
+    compared = true;
+  }
+  REQUIRE(compared);
+
+  systemConfig.devServer = savedDevServer;
+}
+
+TEST_CASE("displayWinScreen recorded frame (Lua game) == legacy direct frame",
+          "[lua-game][winscreen][parity]") {
+  auto root = pepit_test::makeSdRoot("lua_game_winscreen");
+  seedWinScreenFixtures(root);
+  SprGuard g;
+  ChromeFlagGuard flagGuard;
+  LuaRecGuard recGuard;
+  gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
+  luaDisplay = &spr;
+  luaFramebuffer = &spr;
+  String err;
+  initGames("/games/testgame/", &err);
+  REQUIRE(err.isEmpty());
+  REQUIRE(isLuaGame());
+  initSDLBuffer();
+  REQUIRE(sdl_tft_buffer != nullptr);
+  const bool savedDevServer = systemConfig.devServer;
+  systemConfig.devServer = false;
+
+  bool compared = false;
+  for (int attempt = 0; attempt < 64 && !compared; attempt++) {
+    // Pass A: the legacy frame — the script draws immediate on spr (recorder
+    // off) + fork chrome; its pixels are what the legacy present pushes.
+    spr.fillSprite(TFT_BLACK);
+    luaGfxRecorderEnable(false);
+    gfxChromeRecord3D = false;
+    String winErr;
+    REQUIRE(displayWinScreen(&spr, &winErr));
+    REQUIRE(winErr.isEmpty());
+    const uint32_t m0 = millis();
+    doSystemTasks();
+    std::vector<uint16_t> ref((size_t)kW * kH);
+    REQUIRE(spr.getPointer() != nullptr);
+    std::memcpy(ref.data(), spr.getPointer(), ref.size() * sizeof(uint16_t));
+
+    // Pass B: the recorded frame — displayWinScreen_lua resets the recorder
+    // per frame (luaFrameStart), the script records UNDER, chrome records
+    // OVER, presentRecordedFrame3D strip-presents into the panel buffer. The
+    // 0xCD sentinel proves the recorder fed the panel (an empty recorder
+    // makes presentRecordedFrame3D return without writing).
+    std::memset(sdl_tft_buffer, 0xCD, (size_t)kW * kH * sizeof(uint16_t));
+    REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
+    luaGfxRecorderEnable(true);
+    gfxChromeRecord3D = true;
+    String winErr2;
+    REQUIRE(displayWinScreen(&spr, &winErr2));
+    REQUIRE(winErr2.isEmpty());
     doSystemTasks();
     presentRecordedFrame3D();
     const uint32_t m1 = millis();

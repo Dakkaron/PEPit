@@ -697,15 +697,40 @@ static void drawFinished() {
     tft.fillScreen(TFT_BLACK);
     Serial.print("##### start displaying win screen: ");
     Serial.println(millis());
-    while (displayWinScreen(&spr, &errorMessage) && millis() < winscreenTimeout) {
-      checkFailWithMessage(errorMessage);
-      spr.pushSpriteFast(0,0);
-      spr.fillSprite(TFT_BLACK);
-      handleSerial();
-      doSystemTasks();
-      vTaskDelay(1); // watchdog
-      if (isTouchInZone(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT)) {
-        winscreenTimeout = millis() + WIN_SCREEN_TIMEOUT;
+    {
+      // Recorder-only win-screen loop (mirrors the progression menu): the
+      // script records UNDER, chrome records OVER, frame strip-presents;
+      // pool OOM falls back to spr. Chrome is drawn before the present (the
+      // original presented it a frame late; the static frame is unchanged).
+      // The win-screen image + update modal below stay legacy for now.
+      const bool recordedFrame = gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+      const bool savedChromeFlag = gfxChromeRecord3D;
+      if (recordedFrame) {
+        luaGfxRecorderEnable(true);
+        gfxChromeRecord3D = true;
+      }
+      struct WinScreenLoopGuard {
+        bool recorded;
+        bool savedChrome;
+        ~WinScreenLoopGuard() {
+          gfxChromeRecord3D = savedChrome;
+          if (recorded) luaGfxRecorderEnable(false);
+        }
+      } winScreenLoopGuard{recordedFrame, savedChromeFlag};
+      while (displayWinScreen(&spr, &errorMessage) && millis() < winscreenTimeout) {
+        checkFailWithMessage(errorMessage);
+        doSystemTasks();
+        if (recordedFrame) {
+          presentRecordedFrame3D();
+        } else {
+          spr.pushSpriteFast(0,0);
+          spr.fillSprite(TFT_BLACK);
+        }
+        handleSerial();
+        vTaskDelay(1); // watchdog
+        if (isTouchInZone(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT)) {
+          winscreenTimeout = millis() + WIN_SCREEN_TIMEOUT;
+        }
       }
     }
     Serial.print("##### Display winscreen done: ");
