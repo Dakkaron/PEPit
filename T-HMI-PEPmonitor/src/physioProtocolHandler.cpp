@@ -742,94 +742,105 @@ static void drawFinished() {
       Serial.println("Win screen path: "+winScreenPath);
       checkFailWithMessage(errorMessage);
     }
-    spr.frameBuffer(1);
-    spr.fillSprite(TFT_BLACK);
-    spr.frameBuffer(2);
-    spr.fillSprite(TFT_BLACK);
-    tft.fillScreen(TFT_BLACK);
-    drawBmp(winScreenPath, 0, 0);
-    if (getSystemUpdateAvailableStatus() == FIRMWARE_UPDATE_AVAILABLE) {
-      uint32_t beforeShowUpdateTimeout = millis() + SHOW_SYSTEM_UPDATE_ON_WINSCREEN_TIMEOUT;
-      Serial.print("Starting update timeout: ");
-      Serial.print(beforeShowUpdateTimeout);
-      Serial.print(" . ");
-      Serial.println(millis());
-      while (millis() < beforeShowUpdateTimeout) {
-        spr.fillRect(32,0,66,20,TFT_BLACK);
+    // Recorder-driven win screen: the win image is redrawn as part of every
+    // whole recorded frame (gfx2d blit UNDER + chrome/modal/button OVER ->
+    // presentRecordedFrame3D). This replaces the legacy drawBmpSlice (a direct
+    // tft.pushImage one-shot the spr.pushSpriteFast loops immediately
+    // overwrote) and the spr/tft mix. Win image + update icon are gfx2d
+    // sprites (0x0000 key, == the fork's tft.pushImage(...,0x0000)).
+    static int winImageSlot = -1;
+    static int updateIconSlot = -1;
+    if (winImageSlot < 0) winImageSlot = gfx2d::gfxSpriteFindFree();
+    if (updateIconSlot < 0) updateIconSlot = gfx2d::gfxSpriteFindFree();
+    if (winImageSlot >= 0) gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(winImageSlot), winScreenPath.c_str(), 0, 0x0000);
+    if (updateIconSlot >= 0) gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(updateIconSlot), "/gfx/systemupdate.bmp", 0, 0x0000);
+
+    const bool recordedFrame = gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+    const bool savedChromeFlag = gfxChromeRecord3D;
+    if (recordedFrame) gfxChromeRecord3D = true;
+    struct WinScreenTailGuard {
+      bool savedChrome;
+      ~WinScreenTailGuard() { gfxChromeRecord3D = savedChrome; }
+    } winScreenTailGuard{savedChromeFlag};
+
+    const bool updateAvailable = (getSystemUpdateAvailableStatus() == FIRMWARE_UPDATE_AVAILABLE);
+    const uint32_t modalShowMs = updateAvailable ? (millis() + SHOW_SYSTEM_UPDATE_ON_WINSCREEN_TIMEOUT) : 0;
+    winscreenTimeout = millis() + WIN_SCREEN_TIMEOUT;
+    bool isUpdateStarted = false;
+    while (!isUpdateStarted && millis() < winscreenTimeout) {
+      // Update modal appears SHOW_SYSTEM_UPDATE_ON_WINSCREEN_TIMEOUT after the
+      // win screen starts; with no update the restart button shows immediately.
+      const bool showModal = updateAvailable && ((int32_t)(millis() - modalShowMs) >= 0);
+      if (recordedFrame) {
+        gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+        gfx2d::gfxRecorderReset(rec);
+        if (winImageSlot >= 0) {
+          gfx2d::gfxRecBlit(rec, gfx2d::GFX2D_LAYER_UNDER, winImageSlot, 0, 0, 0x0000, 1.0f, 0, 0, -1, -1, GFX2D_TRANSP_MASK);
+        }
+        if (showModal) {
+          gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 25, 25, 270, 190, 0x001F);
+          gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 30, 30, 260, 180, 0x94b2);
+          if (updateIconSlot >= 0) {
+            gfx2d::gfxRecBlit(rec, gfx2d::GFX2D_LAYER_OVER, updateIconSlot, 144, 35, 0x0000, 1.0f, 0, 0, -1, -1, GFX2D_TRANSP_MASK);
+          }
+          gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "Update verfügbar", 160, 80, 0xFFFF, 2, 1);
+          gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 60, 110, 200, 45, COLOR_BUTTON_PRIMARY);
+          gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "Update jetzt starten", 160, 125, 0xFFFF, 2, 1);
+          gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 60, 160, 200, 45, COLOR_BUTTON_PRIMARY);
+          gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "Neustart", 160, 175, 0xFFFF, 2, 1);
+        } else if (!updateAvailable) {
+          if (isJoystickPresent()) {
+            gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 55, 175, 210, 55, TFT_YELLOW);
+            gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 58, 178, 204, 49, COLOR_BUTTON_PRIMARY);
+          } else {
+            gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 55, 175, 210, 55, COLOR_BUTTON_PRIMARY_FRAME);
+            gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 60, 180, 200, 45, COLOR_BUTTON_PRIMARY);
+          }
+          gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "Neustart", 160, 195, COLOR_BUTTON_PRIMARY_TEXT, 2, 1);
+        }
+        doSystemTasks();
+        presentRecordedFrame3D();
+      } else {
+        // Recorder-pool OOM (dead in practice: the win-screen Lua loop above
+        // attaches the pool): win image + chrome direct on spr via gfx2d.
+        spr.fillSprite(TFT_BLACK);
+        if (winImageSlot >= 0 && winImageSlot < GFX2D_SPRITE_LIMIT) {
+          gfx2d::Target sprTarget = gfx2d::makeTarget((uint16_t*)spr.getPointer(), 320, 240);
+          gfx2d::gfxBlitSprite(sprTarget, gfx2d::gfxSpriteAt(winImageSlot), 0, 0, 0x0000, 1.0f, 0, 0, -1, -1,
+                               GFX2D_TRANSP_MASK);
+        }
         doSystemTasks();
         spr.pushSpriteFast(0,0);
-        vTaskDelay(1); // watchdog
+        spr.fillSprite(TFT_BLACK);
       }
-      Serial.println("Ending update timeout.");
-
-      tft.fillRect(25, 25, 270, 190, 0x001F);
-      tft.fillRect(30, 30, 260, 180, 0x94b2);
-      drawBmp("/gfx/systemupdate.bmp", 144, 35, false);
-      // TODO: Add joystick controls for the update/reboot buttons
-      tft.setTextColor(0xFFFF);
-      tft.setTextSize(2);
-      tft.setTextDatum(1);
-      tft.drawString("Update verfügbar", 160, 80);
-      tft.fillRect(60, 110, 200, 45, COLOR_BUTTON_PRIMARY);
-      tft.drawString("Update jetzt starten", 160, 125);
-      tft.fillRect(60, 160, 200, 45, COLOR_BUTTON_PRIMARY);
-      tft.drawString("Neustart", 160, 175);
-      bool isUpdateStarted = false;
-      winscreenTimeout = millis() + WIN_SCREEN_TIMEOUT;
-      Serial.print("Starting winscreen timeout: ");
-      Serial.print(winscreenTimeout);
-      Serial.print(" . ");
-      Serial.println(millis());
-      while (millis() < winscreenTimeout && !isUpdateStarted) {
+      if (showModal) {
         isUpdateStarted = isTouchInZone(60, 110, 200, 45);
         if (isTouchInZone(60, 160, 200, 45)) {
           tft.fillScreen(TFT_BLACK);
           deepSleepReset();
         }
-        Serial.print(winscreenTimeout);
-        Serial.print(" . ");
-        Serial.print(millis());
-        Serial.print(" - ");
-        Serial.println(isUpdateStarted);
-        spr.fillRect(32,0,66,20,TFT_BLACK);
-        doSystemTasks();
-        spr.pushSpriteFast(0,0);
-        vTaskDelay(1); // watchdog
+      } else if (!updateAvailable) {
+        if (isTouchInZone(60, 160, 200, 45) || getJoystickButton()) {
+          tft.fillScreen(TFT_BLACK);
+          deepSleepReset();
+        }
       }
-      Serial.print("Ending winscreen timeout: ");
-      Serial.println(isUpdateStarted);
-      if (isUpdateStarted) {
-        Serial.println("Starting update.");
-        String errorMessage;
-        tft.fillScreen(TFT_BLACK);
-        downloadAndRunSystemUpdate(&errorMessage, false);
-        checkFailWithMessage(errorMessage);
-      } else {
-        Serial.println("Power off.");
-        power_off();
-      }
+      handleSerial();
+      vTaskDelay(1); // watchdog
+    }
+    if (isUpdateStarted) {
+      Serial.println("Starting update.");
+      String updateErrorMessage;
+      tft.fillScreen(TFT_BLACK);
+      downloadAndRunSystemUpdate(&updateErrorMessage, false);
+      checkFailWithMessage(updateErrorMessage);
     } else {
-      tft.setTextDatum(1);
-      tft.setTextColor(COLOR_BUTTON_PRIMARY_TEXT);
-      if (isJoystickPresent()) {
-        tft.fillRect(55, 175, 210, 55, TFT_YELLOW);
-        tft.fillRect(58, 178, 204, 49, COLOR_BUTTON_PRIMARY);
-      } else {
-        tft.fillRect(55, 175, 210, 55, COLOR_BUTTON_PRIMARY_FRAME);
-        tft.fillRect(60, 180, 200, 45, COLOR_BUTTON_PRIMARY);
-      }
-      tft.drawString("Neustart", 160, 195);
+      Serial.println("Power off.");
+      power_off();
     }
   } else if (millis() > winscreenTimeout) {
     power_off();
   }
-  if (getSystemUpdateAvailableStatus() != FIRMWARE_UPDATE_AVAILABLE && (isTouchInZone(60, 160, 200, 45) || getJoystickButton())) {
-    tft.fillScreen(TFT_BLACK);
-    deepSleepReset();
-  }
-  spr.fillRect(32,0,66,20,TFT_BLACK);
-  doSystemTasks();
-  spr.pushSpriteFast(0,0);
 }
 
 void displayPhysioRotateScreen() {

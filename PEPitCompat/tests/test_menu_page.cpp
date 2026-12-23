@@ -20,6 +20,7 @@
 #include "gfx2d.hpp"
 #include "gfxHandler.hpp"
 #include "games/games.h"
+#include "constants.h"
 #include "hardware/MyFont.h"
 #include "TFT_eSPI.h"
 #include "engine3d.hpp"
@@ -497,5 +498,114 @@ TEST_CASE("execution list frame: recorded strip present == fork pixels",
   REQUIRE(diffs == 0);
 
   systemConfig.devServer = savedDevServer;
+  gfx2d::gfx2dAppRecorderRelease();
+}
+// Win-screen tail smoke test: the unified recorder loop in drawFinished draws
+// the win image (gfx2d blit, 0x0000 key) + update modal (fillRect/text) as one
+// whole recorded frame. The legacy fork path drew the win image via drawBmpSlice
+// (tft.pushImage) and the modal via tft.*, then the spr.pushSpriteFast loops
+// overwrote them — so there is no correct legacy frame to parity against. This
+// verifies the gfx2d frame content (win image blit + modal, recorded UNDER/OVER
+// and strip-presented) equals the same content drawn with the fork's own spr
+// primitives (loadBmp+pushToSprite 0x0000 / fillRect / drawString) — the exact
+// primitives drawFinished's legacy modal used.
+TEST_CASE("win screen frame content: recorded gfx2d == fork spr reference",
+          "[gfx][winscreen][content]") {
+  auto root = pepit_test::makeSdRoot("win_screen_content");
+  // Win image: green field (visible as the border around the modal) + red
+  // center block. Update icon: black (0x0000) background keyed out over the
+  // modal + yellow center.
+  pepit_test::writeSdFile(root, "gfx/winscreen_test.bmp", makeBmp(320, 240, 0, 200, 0, 200, 0, 0));
+  pepit_test::writeSdFile(root, "gfx/systemupdate.bmp", makeBmp(16, 16, 0, 0, 0, 255, 255, 0));
+  SprGuard g;
+  ChromeFlagGuard flagGuard;
+  gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
+  initSDLBuffer();
+  REQUIRE(sdl_tft_buffer != nullptr);
+
+  // gfx2d sprites (0x0000 key == drawBmpSlice's parseBitmapLine(TFT_BLACK) +
+  // tft.pushImage(..., 0x0000)).
+  const int winSlot = gfx2d::gfxSpriteFindFree();
+  REQUIRE(winSlot >= 0);
+  REQUIRE(gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(winSlot), "/gfx/winscreen_test.bmp", 0, 0x0000));
+  const int iconSlot = gfx2d::gfxSpriteFindFree();
+  REQUIRE(iconSlot >= 0);
+  REQUIRE(gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(iconSlot), "/gfx/systemupdate.bmp", 0, 0x0000));
+
+  // Pass A: fork reference on spr — win image + icon via loadBmp+pushToSprite
+  // (0x0000 key), modal via spr.fillRect/drawString.
+  spr.fillSprite(TFT_BLACK);
+  {
+    TFT_eSprite temp(&tft);
+    loadBmp(&temp, "/gfx/winscreen_test.bmp");
+    temp.pushToSprite(&spr, 0, 0, 0x0000);
+    temp.deleteSprite();
+  }
+  spr.fillRect(25, 25, 270, 190, 0x001F);
+  spr.fillRect(30, 30, 260, 180, 0x94b2);
+  {
+    TFT_eSprite temp(&tft);
+    loadBmp(&temp, "/gfx/systemupdate.bmp");
+    temp.pushToSprite(&spr, 144, 35, 0x0000);
+    temp.deleteSprite();
+  }
+  spr.setTextColor(0xFFFF);
+  spr.setTextSize(2);
+  spr.setTextDatum(1);
+  spr.drawString("Update verfügbar", 160, 80);
+  spr.fillRect(60, 110, 200, 45, COLOR_BUTTON_PRIMARY);
+  spr.drawString("Update jetzt starten", 160, 125);
+  spr.fillRect(60, 160, 200, 45, COLOR_BUTTON_PRIMARY);
+  spr.drawString("Neustart", 160, 175);
+  std::vector<uint16_t> ref((size_t)kMenuW * kMenuH);
+  REQUIRE(spr.getPointer() != nullptr);
+  std::memcpy(ref.data(), spr.getPointer(), ref.size() * sizeof(uint16_t));
+
+  // Pass B: the recorded gfx2d frame — win image UNDER + modal OVER (the exact
+  // op sequence drawFinished's unified loop records), strip-presented.
+  std::memset(sdl_tft_buffer, 0xCD, (size_t)kMenuW * kMenuH * sizeof(uint16_t));
+  REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  gfx2d::gfxRecorderReset(rec);
+  gfx2d::gfxRecBlit(rec, gfx2d::GFX2D_LAYER_UNDER, winSlot, 0, 0, 0x0000, 1.0f, 0, 0, -1, -1, GFX2D_TRANSP_MASK);
+  gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 25, 25, 270, 190, 0x001F);
+  gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 30, 30, 260, 180, 0x94b2);
+  gfx2d::gfxRecBlit(rec, gfx2d::GFX2D_LAYER_OVER, iconSlot, 144, 35, 0x0000, 1.0f, 0, 0, -1, -1, GFX2D_TRANSP_MASK);
+  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "Update verfügbar", 160, 80, 0xFFFF, 2, 1);
+  gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 60, 110, 200, 45, COLOR_BUTTON_PRIMARY);
+  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "Update jetzt starten", 160, 125, 0xFFFF, 2, 1);
+  gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 60, 160, 200, 45, COLOR_BUTTON_PRIMARY);
+  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "Neustart", 160, 175, 0xFFFF, 2, 1);
+  presentRecordedFrame3D();
+
+  int sentinelPixels = 0;
+  for (size_t i = 0; i < (size_t)kMenuW * kMenuH; i++) {
+    if (sdl_tft_buffer[i] == 0xCD) sentinelPixels++;
+  }
+  INFO("sentinel pixels: " << sentinelPixels);
+  REQUIRE(sentinelPixels == 0);
+
+  int diffs = 0;
+  int firstX = -1, firstY = -1;
+  uint16_t firstA = 0, firstB = 0;
+  for (int y = 0; y < kMenuH; y++) {
+    for (int x = 0; x < kMenuW; x++) {
+      const uint16_t a = ref[(size_t)y * kMenuW + x];
+      const uint16_t b = sdl_tft_buffer[(size_t)y * kMenuW + x];
+      if (a != b) {
+        diffs++;
+        if (firstX < 0) {
+          firstX = x;
+          firstY = y;
+          firstA = a;
+          firstB = b;
+        }
+      }
+    }
+  }
+  INFO(diffs << " diffs, first at (" << firstX << "," << firstY << ") a=0x" << std::hex
+             << firstA << " b=0x" << firstB << std::dec);
+  REQUIRE(diffs == 0);
+
   gfx2d::gfx2dAppRecorderRelease();
 }
