@@ -347,3 +347,79 @@ TEST_CASE("datetime digit selector: recorded strip present == fork pixels",
 
   gfx2d::gfx2dAppRecorderRelease();
 }
+
+TEST_CASE("game description frame: recorded strip present == fork pixels",
+          "[gfx][description]") {
+  auto root = pepit_test::makeSdRoot("game_description");
+  // A game with a scrollable description: # (size 2), - (bullet), * (yellow
+  // segment), indented + plain lines — enough lines that the scrollbar draws.
+  pepit_test::writeSdFile(root, "games/descGame/gameconfig.ini",
+                          "[game]\nname=Desc Game\ntemplate=monster\nprefsNamespace=desc-test\nisHidden=false\n");
+  std::string desc = "#Desc Game Title\n- Blows are *important* here\n";
+  for (int i = 0; i < 16; i++) {
+    desc += "- bullet point number " + std::to_string(i) + "\n";
+  }
+  desc += "  Indented continuation line\nPlain white closing line\n";
+  pepit_test::writeSdFile(root, "games/descGame/description.txt", desc);
+
+  SprGuard g;
+  ChromeFlagGuard flagGuard;
+  gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
+  initSDLBuffer();
+  REQUIRE(sdl_tft_buffer != nullptr);
+  const bool savedDevServer = systemConfig.devServer;
+  systemConfig.devServer = false;
+  REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
+
+  const String gamePath = "/games/descGame/";
+  // Both focus states (which button is highlighted); static content — no blink
+  // window needed.
+  for (int32_t focusedButton : {0, 1}) {
+    // Pass A: the fork frame on spr (drawDescriptionFrame clears + draws).
+    gfxChromeRecord3D = false;
+    drawGameDescriptionFrameForTest(&spr, gamePath, 0, focusedButton);
+    std::vector<uint16_t> ref((size_t)kMenuW * kMenuH);
+    REQUIRE(spr.getPointer() != nullptr);
+    std::memcpy(ref.data(), spr.getPointer(), ref.size() * sizeof(uint16_t));
+
+    // Pass B: the recorded frame strip-presented into the panel buffer.
+    std::memset(sdl_tft_buffer, 0xCD, (size_t)kMenuW * kMenuH * sizeof(uint16_t));
+    gfxChromeRecord3D = true;
+    drawGameDescriptionFrameForTest(&spr, gamePath, 0, focusedButton);
+    presentRecordedFrame3D();
+    gfxChromeRecord3D = false;
+
+    int sentinelPixels = 0;
+    for (size_t i = 0; i < (size_t)kMenuW * kMenuH; i++) {
+      if (sdl_tft_buffer[i] == 0xCD) sentinelPixels++;
+    }
+    INFO("focusedButton " << focusedButton << ": sentinel pixels: " << sentinelPixels);
+    REQUIRE(sentinelPixels == 0);
+
+    int diffs = 0;
+    int firstX = -1, firstY = -1;
+    uint16_t firstA = 0, firstB = 0;
+    for (int y = 0; y < kMenuH; y++) {
+      for (int x = 0; x < kMenuW; x++) {
+        const uint16_t a = ref[(size_t)y * kMenuW + x];
+        const uint16_t b = sdl_tft_buffer[(size_t)y * kMenuW + x];
+        if (a != b) {
+          diffs++;
+          if (firstX < 0) {
+            firstX = x;
+            firstY = y;
+            firstA = a;
+            firstB = b;
+          }
+        }
+      }
+    }
+    INFO("focusedButton " << focusedButton << ": " << diffs << " diffs, first at ("
+                          << firstX << "," << firstY << ") a=0x" << std::hex << firstA
+                          << " b=0x" << firstB << std::dec);
+    REQUIRE(diffs == 0);
+  }
+
+  systemConfig.devServer = savedDevServer;
+  gfx2d::gfx2dAppRecorderRelease();
+}

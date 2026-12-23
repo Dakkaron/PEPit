@@ -63,6 +63,9 @@ bool drawAndCheckButton(DISPLAY_T* display, String text, int16_t x, int16_t y, i
 int16_t displayProfileSelection(DISPLAY_T* display, uint16_t nr, String* errorMessage);
 int16_t displayGameSelection(DISPLAY_T* display, uint16_t nr, uint32_t requiredTaskTypes, String* errorMessage);
 bool displayGameDescription(DISPLAY_T* display, String gamePath);
+// Test seam: build the description scene + draw one frame (no interactive loop).
+void drawGameDescriptionFrameForTest(DISPLAY_T* display, const String& gamePath,
+                                     int32_t firstLine, int32_t focusedButton);
 // Selection-metadata population, split out of displayGameSelection so the
 // page-parity test can seed names/logos without driving the interactive loop.
 void initSelectionMetadata(uint16_t nr, uint32_t requiredTaskTypes, String* errorMessage);

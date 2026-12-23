@@ -1390,31 +1390,53 @@ static void buildDescriptionLines(DISPLAY_T* display, char* buffer, std::vector<
 }
 
 static void drawDescriptionButton(DISPLAY_T* display, String text, int32_t x, int32_t y, int32_t w, int32_t h, bool focused) {
-  display->fillRect(x, y, w, h, focused ? TFT_YELLOW : COLOR_BUTTON_PRIMARY_FRAME);
-  display->fillRect(x + 2, y + 2, w - 4, h - 4, COLOR_BUTTON_PRIMARY);
+  gfx2d::Gfx2DRecorder* rec = gfxChromeRecord3D ? &gfx2d::gfx2dAppRecorder() : nullptr;
+  if (rec) {
+    gfx2d::gfxRecFillRect(*rec, gfx2d::GFX2D_LAYER_UNDER, x, y, w, h, focused ? TFT_YELLOW : COLOR_BUTTON_PRIMARY_FRAME);
+    gfx2d::gfxRecFillRect(*rec, gfx2d::GFX2D_LAYER_UNDER, x + 2, y + 2, w - 4, h - 4, COLOR_BUTTON_PRIMARY);
+  } else {
+    display->fillRect(x, y, w, h, focused ? TFT_YELLOW : COLOR_BUTTON_PRIMARY_FRAME);
+    display->fillRect(x + 2, y + 2, w - 4, h - 4, COLOR_BUTTON_PRIMARY);
+  }
   uint8_t datumBak = display->getTextDatum();
   display->setTextColor(COLOR_BUTTON_PRIMARY_TEXT);
   display->setFreeFont(MYFONT5x7);
   display->setTextSize(DESCRIPTION_BUTTON_TEXT_SIZE);
   display->setTextDatum(CC_DATUM);
   // With CC_DATUM, GFXFF glyphs hang below the datum, so lift it by half the glyph height.
-  display->drawString(text, x + w/2, y + h/2 - DESCRIPTION_BUTTON_GLYPH_HALF_HEIGHT);
+  if (rec) {
+    gfx2d::gfxRecText(*rec, gfx2d::GFX2D_LAYER_UNDER, text.c_str(), x + w/2,
+                      y + h/2 - DESCRIPTION_BUTTON_GLYPH_HALF_HEIGHT, display->textcolor,
+                      display->textsize, display->textdatum);
+  } else {
+    display->drawString(text, x + w/2, y + h/2 - DESCRIPTION_BUTTON_GLYPH_HALF_HEIGHT);
+  }
   display->setTextDatum(datumBak);
 }
 
-// Returns true when the game should be started, false when the user cancelled.
-bool displayGameDescription(DISPLAY_T* display, String gamePath) {
+// Description scene: the parsed lines + per-frame layout constants. Built once
+// (buildDescriptionScene) and drawn per frame (drawDescriptionFrame) — split
+// out so the page-parity test can drive a single frame without the loop.
+struct DescScene {
+  std::vector<DescLine> lines;
+  std::vector<int32_t> lineHeights;
+  int32_t totalHeight = 0;
+  int32_t visibleHeight = 0;
+  bool scrollable = false;
+  int32_t maxFirstLine = 0;
+};
+
+static void buildDescriptionScene(DISPLAY_T* display, const String& gamePath, DescScene* scene) {
   String localError;
   GameConfig gameConfig;
   readGameConfig(gamePath, &gameConfig, &localError);
 
-  std::vector<DescLine> lines;
   char* buffer = readFileToNewPSBuffer((gamePath + "description.txt").c_str());
   if (buffer != nullptr) {
-    buildDescriptionLines(display, buffer, &lines);
+    buildDescriptionLines(display, buffer, &scene->lines);
     free(buffer);
   }
-  if (lines.empty()) {
+  if (scene->lines.empty()) {
     DescLine line;
     line.bullet = false;
     line.indent = 0;
@@ -1424,21 +1446,81 @@ bool displayGameDescription(DISPLAY_T* display, String gamePath) {
     segment.color = TFT_WHITE;
     segment.spaceAfter = false;
     line.segments.push_back(segment);
-    lines.push_back(line);
+    scene->lines.push_back(line);
   }
 
-  std::vector<int32_t> lineHeights;
-  int32_t totalHeight = 0;
   display->setFreeFont(MYFONT5x7);
-  for (uint32_t i = 0; i < lines.size(); i++) {
-    display->setTextSize(lines[i].fontsize);
-    int32_t height = display->fontHeight(GFXFF);
-    lineHeights.push_back(height);
-    totalHeight += height;
+  scene->totalHeight = 0;
+  for (uint32_t i = 0; i < scene->lines.size(); i++) {
+    display->setTextSize(scene->lines[i].fontsize);
+    scene->lineHeights.push_back(display->fontHeight(GFXFF));
+    scene->totalHeight += scene->lineHeights[i];
   }
-  int32_t visibleHeight = DESCRIPTION_TEXT_BOTTOM - DESCRIPTION_TEXT_TOP;
-  bool scrollable = totalHeight > visibleHeight;
-  int32_t maxFirstLine = scrollable ? (int32_t)lines.size() - 1 : 0;
+  scene->visibleHeight = DESCRIPTION_TEXT_BOTTOM - DESCRIPTION_TEXT_TOP;
+  scene->scrollable = scene->totalHeight > scene->visibleHeight;
+  scene->maxFirstLine = scene->scrollable ? (int32_t)scene->lines.size() - 1 : 0;
+}
+
+// One description frame: BG + text lines (colored segments, bullets) +
+// scrollbar + the two buttons. doSystemTasks/present stay with the caller.
+static void drawDescriptionFrame(DISPLAY_T* display, const DescScene& scene,
+                                 int32_t firstLine, int32_t focusedButton) {
+  gfx2d::Gfx2DRecorder* rec = gfxChromeRecord3D ? &gfx2d::gfx2dAppRecorder() : nullptr;
+  if (rec) {
+    gfx2d::gfxRecBG(*rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
+  } else {
+    display->fillSprite(TFT_BLACK);
+  }
+  display->setTextDatum(TL_DATUM);
+
+  int32_t y = DESCRIPTION_TEXT_TOP;
+  for (int32_t i = firstLine; i < (int32_t)scene.lines.size() && y < DESCRIPTION_TEXT_BOTTOM; i++) {
+    display->setTextSize(scene.lines[i].fontsize);
+    int32_t x = DESCRIPTION_MARGIN_LEFT;
+    if (scene.lines[i].bullet) {
+      if (rec) {
+        gfx2d::gfxRecFCircle(*rec, gfx2d::GFX2D_LAYER_UNDER, x + 2, y + scene.lineHeights[i]/2, 2, TFT_WHITE);
+      } else {
+        display->fillCircle(x + 2, y + scene.lineHeights[i]/2, 2, TFT_WHITE);
+      }
+    }
+    x += scene.lines[i].indent;
+    for (const DescSegment& segment : scene.lines[i].segments) {
+      display->setTextColor(segment.color);
+      if (rec) {
+        gfx2d::gfxRecText(*rec, gfx2d::GFX2D_LAYER_UNDER, segment.text.c_str(), x, y,
+                          display->textcolor, display->textsize, display->textdatum);
+      } else {
+        display->drawString(segment.text.c_str(), x, y);
+      }
+      x += descriptionWidth(display, segment.text);
+      if (segment.spaceAfter) x += descriptionWidth(display, " ");
+    }
+    y += scene.lineHeights[i];
+  }
+
+  if (scene.scrollable) {
+    int32_t scrolledHeight = 0;
+    for (int32_t i = 0; i < firstLine; i++) scrolledHeight += scene.lineHeights[i];
+    int32_t thumbHeight = _max(8, scene.visibleHeight*scene.visibleHeight/scene.totalHeight);
+    int32_t thumbY = DESCRIPTION_TEXT_TOP + (scene.visibleHeight - thumbHeight)*scrolledHeight/scene.totalHeight;
+    if (rec) {
+      gfx2d::gfxRecFillRect(*rec, gfx2d::GFX2D_LAYER_UNDER, DESCRIPTION_SCROLLBAR_X, thumbY, 5, thumbHeight, TFT_WHITE);
+    } else {
+      display->fillRect(DESCRIPTION_SCROLLBAR_X, thumbY, 5, thumbHeight, TFT_WHITE);
+    }
+  }
+
+  display->setTextSize(1);
+  display->setTextColor(TFT_WHITE);
+  drawDescriptionButton(display, "Zurück", DESCRIPTION_CANCEL_X, DESCRIPTION_BUTTON_Y, DESCRIPTION_CANCEL_WIDTH, DESCRIPTION_BUTTON_HEIGHT, focusedButton == 0);
+  drawDescriptionButton(display, "Spielen", DESCRIPTION_PLAY_X, DESCRIPTION_BUTTON_Y, DESCRIPTION_PLAY_WIDTH, DESCRIPTION_BUTTON_HEIGHT, focusedButton == 1);
+}
+
+// Returns true when the game should be started, false when the user cancelled.
+bool displayGameDescription(DISPLAY_T* display, String gamePath) {
+  DescScene scene;
+  buildDescriptionScene(display, gamePath, &scene);
 
   int32_t firstLine = 0;
   int32_t dragRemainder = 0;
@@ -1451,6 +1533,16 @@ bool displayGameDescription(DISPLAY_T* display, String gamePath) {
 
   uint8_t textDatumBak = display->getTextDatum();
 
+  // The screen owns its whole frame (BG + description + chrome + present) —
+  // record it while the recorder attaches; OOM falls back to the fork path.
+  const bool recordedFrame = gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+  const bool savedChromeFlag = gfxChromeRecord3D;
+  if (recordedFrame) gfxChromeRecord3D = true;
+  struct MenuFlagGuard {
+    bool saved;
+    ~MenuFlagGuard() { gfxChromeRecord3D = saved; }
+  } menuFlagGuard{savedChromeFlag};
+
   while (true) {
     handleSerial();
 
@@ -1462,9 +1554,9 @@ bool displayGameDescription(DISPLAY_T* display, String gamePath) {
         focusedButton = x > 0 ? 1 : 0;
         joystickMoved = true;
       }
-      if (scrollable && fabs(y) > 0.2 && millis()-lastScrollMs > 250) {
+      if (scene.scrollable && fabs(y) > 0.2 && millis()-lastScrollMs > 250) {
         firstLine += y > 0 ? 1 : -1;
-        firstLine = _min(_max(firstLine, 0), maxFirstLine);
+        firstLine = _min(_max(firstLine, 0), scene.maxFirstLine);
         lastScrollMs = millis();
       }
       if (joystickMoved && fabs(x) <= 0.2 && fabs(y) <= 0.2) {
@@ -1490,16 +1582,16 @@ bool displayGameDescription(DISPLAY_T* display, String gamePath) {
         display->setTextDatum(textDatumBak);
         return true;
       }
-      if (scrollable && ty >= DESCRIPTION_TEXT_TOP && ty < DESCRIPTION_TEXT_BOTTOM) {
+      if (scene.scrollable && ty >= DESCRIPTION_TEXT_TOP && ty < DESCRIPTION_TEXT_BOTTOM) {
         if (touchPressed && lastTouchY >= 0) {
           dragRemainder += lastTouchY - ty;
-          while (dragRemainder >= lineHeights[firstLine] && firstLine < maxFirstLine) {
-            dragRemainder -= lineHeights[firstLine];
+          while (dragRemainder >= scene.lineHeights[firstLine] && firstLine < scene.maxFirstLine) {
+            dragRemainder -= scene.lineHeights[firstLine];
             firstLine++;
           }
-          while (firstLine > 0 && dragRemainder <= -lineHeights[firstLine-1]) {
+          while (firstLine > 0 && dragRemainder <= -scene.lineHeights[firstLine-1]) {
             firstLine--;
-            dragRemainder += lineHeights[firstLine];
+            dragRemainder += scene.lineHeights[firstLine];
           }
         }
         touchPressed = true;
@@ -1511,45 +1603,27 @@ bool displayGameDescription(DISPLAY_T* display, String gamePath) {
       dragRemainder = 0;
     }
 
-    display->fillSprite(TFT_BLACK);
-    display->setTextDatum(TL_DATUM);
-
-    int32_t y = DESCRIPTION_TEXT_TOP;
-    for (int32_t i = firstLine; i < (int32_t)lines.size() && y < DESCRIPTION_TEXT_BOTTOM; i++) {
-      display->setTextSize(lines[i].fontsize);
-      int32_t x = DESCRIPTION_MARGIN_LEFT;
-      if (lines[i].bullet) {
-        display->fillCircle(x + 2, y + lineHeights[i]/2, 2, TFT_WHITE);
-      }
-      x += lines[i].indent;
-      for (const DescSegment& segment : lines[i].segments) {
-        display->setTextColor(segment.color);
-        display->drawString(segment.text.c_str(), x, y);
-        x += descriptionWidth(display, segment.text);
-        if (segment.spaceAfter) x += descriptionWidth(display, " ");
-      }
-      y += lineHeights[i];
-    }
-
-    if (scrollable) {
-      int32_t scrolledHeight = 0;
-      for (int32_t i = 0; i < firstLine; i++) scrolledHeight += lineHeights[i];
-      int32_t thumbHeight = _max(8, visibleHeight*visibleHeight/totalHeight);
-      int32_t thumbY = DESCRIPTION_TEXT_TOP + (visibleHeight - thumbHeight)*scrolledHeight/totalHeight;
-      display->fillRect(DESCRIPTION_SCROLLBAR_X, thumbY, 5, thumbHeight, TFT_WHITE);
-    }
-
-    display->setTextSize(1);
-    display->setTextColor(TFT_WHITE);
-    drawDescriptionButton(display, "Zurück", DESCRIPTION_CANCEL_X, DESCRIPTION_BUTTON_Y, DESCRIPTION_CANCEL_WIDTH, DESCRIPTION_BUTTON_HEIGHT, focusedButton == 0);
-    drawDescriptionButton(display, "Spielen", DESCRIPTION_PLAY_X, DESCRIPTION_BUTTON_Y, DESCRIPTION_PLAY_WIDTH, DESCRIPTION_BUTTON_HEIGHT, focusedButton == 1);
-
+    drawDescriptionFrame(display, scene, firstLine, focusedButton);
     doSystemTasks();
-    display->pushSpriteFast(0, 0);
+    if (gfxChromeRecord3D) {
+      presentRecordedFrame3D();
+    } else {
+      display->pushSpriteFast(0, 0);
+    }
     if (millis() > GAME_SELECTION_POWEROFF_TIMEOUT) {
       power_off();
     }
   }
+}
+
+// Test seam: build the description scene for gamePath and draw ONE frame (no
+// interactive loop), so the page-parity test can compare fork vs recorded
+// without driving joystick/touch. Same seam shape as the menu pages.
+void drawGameDescriptionFrameForTest(DISPLAY_T* display, const String& gamePath,
+                                     int32_t firstLine, int32_t focusedButton) {
+  DescScene scene;
+  buildDescriptionScene(display, gamePath, &scene);
+  drawDescriptionFrame(display, scene, firstLine, focusedButton);
 }
 
 // Profile selection metadata (names + image paths), split out of
