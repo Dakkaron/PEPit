@@ -9,10 +9,16 @@
 #include "constants.h"
 #include "hardware/gfxHandler.hpp"
 #include "hardware/powerHandler.h"
+#include "hardware/engine3d.hpp"
+#include "gfx2d.hpp"
+#include "systemStateHandler.h"
 
 
 static touch_calibration_t calibration_data[4];
 static std::vector<touch_calibration_t> raw_data;
+
+static const int32_t kTouchCalibCircleX[4] = {0, 0, 320, 320};
+static const int32_t kTouchCalibCircleY[4] = {240, 0, 0, 240};
 
 XPT2046 touch = XPT2046(SPI, TOUCHSCREEN_CS_PIN, TOUCHSCREEN_IRQ_PIN);
 
@@ -25,29 +31,54 @@ static void writeTouchCalibration() {
   applyGamePrefsNamespace();
 }
 
+// Non-static: the [gfx][calibration] parity test extern-declares and drives
+// these seams (mirroring recordRotateScreenFrame).
+void recordTouchCalibrationFrame(int32_t point, uint16_t textColor) {
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
+  gfx2d::gfxRecCircle(rec, gfx2d::GFX2D_LAYER_OVER, kTouchCalibCircleX[point],
+                      kTouchCalibCircleY[point], 10, TFT_WHITE);
+  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "Bitte den Kreis antippen", 5, 120,
+                    textColor, 2, TL_DATUM);
+}
+
+void recordTouchCalibrationDoneFrame(uint16_t textColor) {
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
+  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "Kalibrierung", 5, 120,
+                    textColor, 2, TL_DATUM);
+  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "abgeschlossen", 5, 160,
+                    textColor, 2, TL_DATUM);
+}
+
 void runTouchCalibration() {
+  const bool recordedFrame = gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+  const bool savedChromeFlag = gfxChromeRecord3D;
+  if (recordedFrame) gfxChromeRecord3D = true;
+  struct TouchCalibrationGuard {
+    bool savedChrome;
+    ~TouchCalibrationGuard() { gfxChromeRecord3D = savedChrome; }
+  } touchCalibrationGuard{savedChromeFlag};
+  const uint16_t textColor = spr.textcolor;
+
   for (int32_t point=0;point<4;point++) {
     Serial.println(1);
-    spr.fillSprite(TFT_BLACK);
-    switch (point) {
-    case 0:
-      spr.drawCircle(0, 240, 10, TFT_WHITE);
-      break;
-    case 1:
-      spr.drawCircle(0, 0, 10, TFT_WHITE);
-      break;
-    case 2:
-      spr.drawCircle(320, 0, 10, TFT_WHITE);
-      break;
-    case 3:
-      spr.drawCircle(320, 240, 10, TFT_WHITE);
-      break;
+    if (recordedFrame) {
+      recordTouchCalibrationFrame(point, textColor);
+      doSystemTasks();
+      presentRecordedFrame3D();
+    } else {
+      // Recorder-pool OOM (dead in practice): frame direct on spr via gfx2d.
+      gfx2d::Target sprTarget = gfx2d::makeTarget((uint16_t*)spr.getPointer(), 320, 240);
+      gfx2d::fillScreen(sprTarget, TFT_BLACK);
+      gfx2d::drawCircle(sprTarget, kTouchCalibCircleX[point], kTouchCalibCircleY[point],
+                        10, TFT_WHITE);
+      gfx2d::gfxDrawString(sprTarget, "Bitte den Kreis antippen", 5, 120,
+                           gfx2d::TextStyle{textColor, textColor, 2, TL_DATUM});
+      spr.pushSpriteFast(0,0);
     }
-    Serial.println(2);
-    spr.setTextSize(2);
-    spr.drawString("Bitte den Kreis antippen", 5, 120, 2);
-    spr.pushSpriteFast(0,0);
 
+    Serial.println(2);
     Serial.println(3);
     while (!touch.pressed()) {
       vTaskDelay(1); // watchdog
@@ -86,10 +117,19 @@ void runTouchCalibration() {
   }
   Serial.println(7);
   writeTouchCalibration();
-  spr.fillSprite(TFT_BLACK);
-  spr.drawString("Kalibrierung", 5, 120, 2);
-  spr.drawString("abgeschlossen", 5, 160, 2);
-  spr.pushSprite(0,0);
+  if (recordedFrame) {
+    recordTouchCalibrationDoneFrame(textColor);
+    doSystemTasks();
+    presentRecordedFrame3D();
+  } else {
+    gfx2d::Target sprTarget = gfx2d::makeTarget((uint16_t*)spr.getPointer(), 320, 240);
+    gfx2d::fillScreen(sprTarget, TFT_BLACK);
+    gfx2d::gfxDrawString(sprTarget, "Kalibrierung", 5, 120,
+                         gfx2d::TextStyle{textColor, textColor, 2, TL_DATUM});
+    gfx2d::gfxDrawString(sprTarget, "abgeschlossen", 5, 160,
+                         gfx2d::TextStyle{textColor, textColor, 2, TL_DATUM});
+    spr.pushSprite(0,0);
+  }
   Serial.println("## Calibration result");
   Serial.println(calibration_data[0].rawX);
   Serial.println(calibration_data[0].rawY);

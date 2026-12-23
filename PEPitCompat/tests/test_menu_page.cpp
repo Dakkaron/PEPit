@@ -35,6 +35,12 @@ void recordRotateScreenFrame(uint32_t& displayOkButtonMs, bool& okButtonVisible,
                              int imageSlot, bool imageReady, const String& changeMessage,
                              uint16_t textColor);
 
+// Seams into touchHandler.cpp (defined there without a header — same pattern
+// as recordRotateScreenFrame): the recorded calibration corner + completion
+// frames.
+void recordTouchCalibrationFrame(int32_t point, uint16_t textColor);
+void recordTouchCalibrationDoneFrame(uint16_t textColor);
+
 namespace {
 
 constexpr int kMenuW = 320;
@@ -767,5 +773,116 @@ TEST_CASE("rotate screen OK button latches across recorded frames",
   REQUIRE(sdl_tft_buffer[probe] == okButtonColor);
 
   gfx2d::gfxSpriteFree(gfx2d::gfxSpriteAt(slot));
+  gfx2d::gfx2dAppRecorderRelease();
+}
+// Touch-calibration frame parity: the recorded frames (BG + circle + prompt /
+// completion texts) must reproduce the fork's corner circle exactly. The
+// prompt text is an ACCEPTED FreeFont substitution for the legacy font-2
+// drawString (32px Font16 -> 14px Font5x7Fixed at size 2), so text is only
+// verified to render, never pixel-compared against the fork.
+TEST_CASE("touch calibration frames: recorded circle == fork reference, text renders, panel fed",
+          "[gfx][calibration][content]") {
+  SprGuard g;
+  ChromeFlagGuard flagGuard;
+  gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
+  initSDLBuffer();
+  REQUIRE(sdl_tft_buffer != nullptr);
+  REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
+
+  // Legacy corner order (switch cases 0..3): centers + radius 10, white.
+  static const int32_t cx[4] = {0, 0, 320, 320};
+  static const int32_t cy[4] = {240, 0, 0, 240};
+
+  for (int point = 0; point < 4; point++) {
+    // Pass A: fork reference — black + circle only (the legacy prompt text is
+    // intentionally substituted, so it stays out of the reference).
+    spr.fillSprite(TFT_BLACK);
+    spr.drawCircle(cx[point], cy[point], 10, TFT_WHITE);
+    std::vector<uint16_t> ref((size_t)kMenuW * kMenuH);
+    REQUIRE(spr.getPointer() != nullptr);
+    std::memcpy(ref.data(), spr.getPointer(), ref.size() * sizeof(uint16_t));
+
+    // Pass B: the recorded frame (the exact op sequence
+    // recordTouchCalibrationFrame records), strip-presented.
+    std::memset(sdl_tft_buffer, 0xCD, (size_t)kMenuW * kMenuH * sizeof(uint16_t));
+    recordTouchCalibrationFrame(point, 0xFFFF);
+    presentRecordedFrame3D();
+
+    int sentinelPixels = 0;
+    for (size_t i = 0; i < (size_t)kMenuW * kMenuH; i++) {
+      if (sdl_tft_buffer[i] == 0xCD) sentinelPixels++;
+    }
+    INFO("point " << point << " sentinel pixels: " << sentinelPixels);
+    REQUIRE(sentinelPixels == 0);
+
+    // Outside the prompt-text band (y 116..138) recorded == fork exactly:
+    // black BG + the circle. The band never touches a corner circle, so the
+    // font substitution cannot affect this comparison.
+    int diffs = 0;
+    int firstX = -1, firstY = -1;
+    for (int y = 0; y < kMenuH; y++) {
+      if (y >= 116 && y <= 138) continue;
+      for (int x = 0; x < kMenuW; x++) {
+        const uint16_t a = ref[(size_t)y * kMenuW + x];
+        const uint16_t b = sdl_tft_buffer[(size_t)y * kMenuW + x];
+        if (a != b) {
+          diffs++;
+          if (firstX < 0) { firstX = x; firstY = y; }
+        }
+      }
+    }
+    INFO("point " << point << " diffs outside text band: " << diffs
+                  << ", first at (" << firstX << "," << firstY << ")");
+    REQUIRE(diffs == 0);
+
+    // The substituted prompt renders: non-black pixels inside the band.
+    int textPixels = 0;
+    for (int y = 116; y <= 138; y++) {
+      for (int x = 0; x < kMenuW; x++) {
+        if (sdl_tft_buffer[(size_t)y * kMenuW + x] != 0x0000) textPixels++;
+      }
+    }
+    INFO("point " << point << " text pixels: " << textPixels);
+    REQUIRE(textPixels > 0);
+  }
+
+  // Completion frame: two text lines, no circle. Black everywhere outside the
+  // two text bands; both lines render inside them.
+  std::memset(sdl_tft_buffer, 0xCD, (size_t)kMenuW * kMenuH * sizeof(uint16_t));
+  recordTouchCalibrationDoneFrame(0xFFFF);
+  presentRecordedFrame3D();
+
+  int sentinelPixels = 0;
+  for (size_t i = 0; i < (size_t)kMenuW * kMenuH; i++) {
+    if (sdl_tft_buffer[i] == 0xCD) sentinelPixels++;
+  }
+  INFO("done-frame sentinel pixels: " << sentinelPixels);
+  REQUIRE(sentinelPixels == 0);
+
+  int outsideDiffs = 0;
+  for (int y = 0; y < kMenuH; y++) {
+    if ((y >= 116 && y <= 138) || (y >= 156 && y <= 178)) continue;
+    for (int x = 0; x < kMenuW; x++) {
+      if (sdl_tft_buffer[(size_t)y * kMenuW + x] != 0x0000) outsideDiffs++;
+    }
+  }
+  INFO("done-frame diffs outside text bands: " << outsideDiffs);
+  REQUIRE(outsideDiffs == 0);
+
+  int line1Pixels = 0, line2Pixels = 0;
+  for (int y = 116; y <= 138; y++) {
+    for (int x = 0; x < kMenuW; x++) {
+      if (sdl_tft_buffer[(size_t)y * kMenuW + x] != 0x0000) line1Pixels++;
+    }
+  }
+  for (int y = 156; y <= 178; y++) {
+    for (int x = 0; x < kMenuW; x++) {
+      if (sdl_tft_buffer[(size_t)y * kMenuW + x] != 0x0000) line2Pixels++;
+    }
+  }
+  INFO("done-frame line1 pixels: " << line1Pixels << ", line2 pixels: " << line2Pixels);
+  REQUIRE(line1Pixels > 0);
+  REQUIRE(line2Pixels > 0);
+
   gfx2d::gfx2dAppRecorderRelease();
 }
