@@ -32,6 +32,7 @@ add_executable(pepit_tests
     test_groundtruth.cpp
     test_engine3d_clipstress.cpp
     test_lua_recorder.cpp
+    test_lua_game_frame.cpp
     ${CMAKE_SOURCE_DIR}/third_party/Catch2/catch_amalgamated.cpp
 )
 

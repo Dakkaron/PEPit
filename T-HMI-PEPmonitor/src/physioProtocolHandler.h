@@ -15,6 +15,12 @@ float manometerDialMbar(const BlowData& blowData);
 
 void drawManometerModeDisplay();
 
+// Physio task displays — exposed so the host suite can drive them (they read
+// the session state below directly) without a game loop.
+void drawInhalationDisplay();
+void drawPEPDisplay();
+void drawTrampolineDisplay();
+
 // Physio session state — exposed so the host suite can drive the display
 // functions (they read it directly) without a game loop.
 extern ProfileData profileData;

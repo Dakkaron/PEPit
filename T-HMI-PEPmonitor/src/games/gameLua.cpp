@@ -19,10 +19,11 @@ bool luaStrictMode = false;
 bool luaCacheGameCode = false;
 static GameConfig gameConfig;
 
-/* Phase 4: recorder mode. Games record their 2D frame into the gfx2d app
- * recorder instead of drawing directly; engine3d replays UNDER inside its
- * strip loop and blitWorld3DFrame3D re-presents the OVER bands. Off by
- * default — the legacy direct-draw path stays bit-identical. */
+/* Recorder mode: games record their 2D frame into the gfx2d app recorder
+ * instead of drawing directly; engine3d replays UNDER inside its strip loop
+ * and blitWorld3DFrame3D re-presents the OVER bands. The physio displays
+ * enable it per Lua-game frame; off for every other context, which keeps the
+ * legacy direct-draw path bit-identical. */
 static bool gLuaGfxRecOn = false;
 
 /* Frame-order layer mapping (spec 4.6): the Lua API has no layer argument,
@@ -66,7 +67,10 @@ void luaGfxRecorderEnable(bool on) {
       return;
     }
   } else {
-    gfx2d::gfx2dAppRecorderRelease();
+    // Keep the pool attached: frames toggle recording on and off, and freeing
+    // + reallocating 112 KB per frame is pure churn. The frame start resets
+    // the list anyway.
+    gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
   }
   setWorld3DStrip3D(on);
 }

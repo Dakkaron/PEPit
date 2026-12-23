@@ -10,6 +10,7 @@
 #include <esp_timer.h>
 #include "hardware/serialHandler.h"
 #include "games/games.h"
+#include "games/gameLua.h"
 #include "constants.h"
 #include "updateHandler.h"
 #include "systemStateHandler.h"
@@ -291,7 +292,7 @@ void drawManometerModeDisplay() {
   gfxChromeRecord3D = savedChromeFlag;
 }
 
-static void drawInhalationDisplay() {
+static void drawInhalationDisplayLegacy() {
   quiesceWorld3DBlit3D(); // pending 3D-frame pipeline work would race with these direct writes
   spr.fillSprite(TFT_BLACK);
   String errorMessage;
@@ -322,6 +323,60 @@ static void drawInhalationDisplay() {
   spr.pushSpriteFast(0, 0);
 }
 
+// Whole-frame recorder path: the Lua game records its own 2D ops (RenderWorld
+// defers the 3D strip loop), the HUD + chrome record OVER, and
+// blitWorld3DFrame3D composites + presents every strip. The frame clear is
+// the per-strip BG fill, so no spr fill happens here. Transitional: C++ game
+// templates keep drawInhalationDisplayLegacy until their renderers migrate.
+static void drawInhalationDisplayRecorded() {
+  if (!gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024)) {
+    drawInhalationDisplayLegacy(); // pool OOM: legacy frame beats a HUD-less strip frame
+    return;
+  }
+  luaGfxRecorderEnable(true);
+  bool savedChromeFlag = gfxChromeRecord3D;
+  gfxChromeRecord3D = true;
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  gfx2d::gfxRecorderReset(rec);
+  String errorMessage;
+  drawInhalationGame(&spr, &blowData, &errorMessage);
+  drawProgressBar(&spr, blowData.currentlyBlowing ? (100 * (blowData.ms - blowData.blowStartMs) / blowData.targetDurationMs) : 0, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y+25, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
+  checkFailWithMessage(errorMessage);
+
+  drawProgressBar(&spr, blowData.pressure, 10, PRESSURE_BAR_X, PRESSURE_BAR_Y, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
+  spr.setTextSize(2);
+  spr.setCursor(PRESSURE_BAR_X + 40, PRESSURE_BAR_Y - 14);
+  printShaded(&spr, String(blowData.blowCount));
+
+  spr.setCursor(PRESSURE_BAR_X + 80, PRESSURE_BAR_Y - 14);
+  if (blowData.totalTaskNumber>1 && blowData.totalCycleNumber>1) {
+    printShaded(&spr, String(blowData.taskNumber) + "/" + String(blowData.cycleNumber));
+  } else if (blowData.totalTaskNumber>1) {
+    printShaded(&spr, String(blowData.taskNumber));
+  } else if (blowData.totalCycleNumber>1) {
+    printShaded(&spr, String(blowData.cycleNumber));
+  }
+
+  if (blowData.blowCount >= blowData.totalBlowCount) {
+    gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 240, 210, 80, 30, TFT_BLUE);
+    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "Fertig", 255, 220, spr.textcolor, spr.textsize, spr.textdatum);
+  }
+
+  doSystemTasks();
+  blitWorld3DFrame3D(&spr);
+  gfx2d::gfxRecorderReset(rec);
+  gfxChromeRecord3D = savedChromeFlag;
+  luaGfxRecorderEnable(false);
+}
+
+void drawInhalationDisplay() {
+  if (isLuaGame()) {
+    drawInhalationDisplayRecorded();
+    return;
+  }
+  drawInhalationDisplayLegacy();
+}
+
 static void drawInhaleExhaleIcons(BlowData* blowData) {
   if (!inhaleIcon.created()) {
     loadBmp(&inhaleIcon, INHALE_ICON_PATH);
@@ -336,7 +391,33 @@ static void drawInhaleExhaleIcons(BlowData* blowData) {
   }
 }
 
-static void drawPEPDisplay() {
+// gfx2d sprite mirror of drawInhaleExhaleIcons: raw-loaded (the fork's 2-arg
+// loadBmp == options 0 / mask TFT_BLACK), the 0xf81f transparency key applied
+// at blit time (== the fork's pushToSprite transp variant). The claim is
+// skipped — the coverage mask is inert in strip mode.
+static void drawInhaleExhaleIconsRecorded(BlowData* blowData) {
+  static int32_t inhaleSlot = -1;
+  static int32_t exhaleSlot = -1;
+  static bool iconsLoaded = false;
+  if (!iconsLoaded) {
+    iconsLoaded = true;
+    inhaleSlot = gfx2d::gfxSpriteFindFree();
+    if (inhaleSlot >= 0) {
+      gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(inhaleSlot), INHALE_ICON_PATH, 0, 0x0000);
+    }
+    exhaleSlot = gfx2d::gfxSpriteFindFree();
+    if (exhaleSlot >= 0) {
+      gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(exhaleSlot), EXHALE_ICON_PATH, 0, 0x0000);
+    }
+  }
+  const int32_t slot = blowData->negativePressure ? inhaleSlot : exhaleSlot;
+  if (slot < 0) return;
+  gfx2d::gfxRecBlit(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_OVER, slot,
+                    PRESSURE_BAR_X + PRESSURE_BAR_WIDTH - 32, PRESSURE_BAR_Y - 32,
+                    0xf81f, 1.0f, 0, 0, -1, -1, TRANSP_MASK);
+}
+
+static void drawPEPDisplayLegacy() {
   beginWorld3DFill3D(&spr);
   String errorMessage;
   switch (blowData.taskType) {
@@ -380,7 +461,75 @@ static void drawPEPDisplay() {
   blitWorld3DFrame3D(&spr);
 }
 
-static void drawTrampolineDisplay() {
+// Whole-frame recorder path — see drawInhalationDisplayRecorded for the
+// contract. The HUD text ops snapshot the live fork text state (size/color/
+// datum): the display code's own setTextSize/setCursor/setTextColor calls run
+// in both paths, and printShaded's recorded variant mutates no state, so the
+// snapshots equal what the legacy drawString/print would have used.
+static void drawPEPDisplayRecorded() {
+  if (!gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024)) {
+    drawPEPDisplayLegacy(); // pool OOM: legacy frame beats a HUD-less strip frame
+    return;
+  }
+  luaGfxRecorderEnable(true);
+  bool savedChromeFlag = gfxChromeRecord3D;
+  gfxChromeRecord3D = true;
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  gfx2d::gfxRecorderReset(rec);
+  beginWorld3DFill3D(&spr);
+  String errorMessage;
+  switch (blowData.taskType) {
+    case PROFILE_TASK_TYPE_LONGBLOWS:
+      drawLongBlowGame(&spr, &blowData, &errorMessage);break;
+    case PROFILE_TASK_TYPE_EQUALBLOWS:
+      drawEqualBlowGame(&spr, &blowData, &errorMessage);break;
+    case PROFILE_TASK_TYPE_SHORTBLOWS:
+      drawShortBlowGame(&spr, &blowData, &errorMessage);break;
+    case PROFILE_TASK_TYPE_INHALATIONPEP:
+      drawInhalationBlowGame(&spr, &blowData, &errorMessage);break;
+  }
+  barrierWorld3DFill3D();
+  drawProgressBar(&spr, blowData.currentlyBlowing ? (100 * (blowData.ms - blowData.blowStartMs) / blowData.targetDurationMs) : 0, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y+25, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
+  checkFailWithMessage(errorMessage);
+
+  drawProgressBar(&spr, blowData.pressure, 10, PRESSURE_BAR_X, PRESSURE_BAR_Y, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
+  spr.setTextSize(2);
+  spr.setCursor(PRESSURE_BAR_X + 40, PRESSURE_BAR_Y - 14);
+  printShaded(&spr, String(blowData.blowCount));
+
+  spr.setCursor(PRESSURE_BAR_X + 80, PRESSURE_BAR_Y - 14);
+  if (blowData.totalTaskNumber>1 && blowData.totalCycleNumber>1) {
+    printShaded(&spr, String(blowData.taskNumber) + "/" + String(blowData.cycleNumber));
+  } else if (blowData.totalTaskNumber>1) {
+    printShaded(&spr, String(blowData.taskNumber));
+  } else if (blowData.totalCycleNumber>1) {
+    printShaded(&spr, String(blowData.cycleNumber));
+  }
+
+  if (blowData.taskType == PROFILE_TASK_TYPE_INHALATIONPEP) {
+    drawInhaleExhaleIconsRecorded(&blowData);
+    if (blowData.blowCount >= blowData.totalBlowCount) {
+      gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 240, 210, 80, 30, TFT_BLUE);
+      gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "Fertig", 255, 220, spr.textcolor, spr.textsize, spr.textdatum);
+    }
+  }
+
+  doSystemTasks();
+  blitWorld3DFrame3D(&spr);
+  gfx2d::gfxRecorderReset(rec);
+  gfxChromeRecord3D = savedChromeFlag;
+  luaGfxRecorderEnable(false);
+}
+
+void drawPEPDisplay() {
+  if (isLuaGame()) {
+    drawPEPDisplayRecorded();
+    return;
+  }
+  drawPEPDisplayLegacy();
+}
+
+static void drawTrampolineDisplayLegacy() {
   beginWorld3DFill3D(&spr);
   String errorMessage;
   drawTrampolineGame(&spr, &jumpData, &errorMessage);
@@ -404,6 +553,55 @@ static void drawTrampolineDisplay() {
   }
   doSystemTasks();
   blitWorld3DFrame3D(&spr);
+}
+
+// Whole-frame recorder path — see drawInhalationDisplayRecorded. The mm:ss
+// timer's sequential print() pieces collapse to one string at the raw cursor
+// (L_BASELINE placement, proven pixel-identical by the manometer migration).
+static void drawTrampolineDisplayRecorded() {
+  if (!gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024)) {
+    drawTrampolineDisplayLegacy(); // pool OOM: legacy frame beats a HUD-less strip frame
+    return;
+  }
+  luaGfxRecorderEnable(true);
+  bool savedChromeFlag = gfxChromeRecord3D;
+  gfxChromeRecord3D = true;
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  gfx2d::gfxRecorderReset(rec);
+  beginWorld3DFill3D(&spr);
+  String errorMessage;
+  drawTrampolineGame(&spr, &jumpData, &errorMessage);
+  checkFailWithMessage(errorMessage);
+  barrierWorld3DFill3D();
+  if (jumpData.msLeft > 0) {
+    drawProgressBar(&spr, (100L*(jumpData.totalTime-jumpData.msLeft))/jumpData.totalTime, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
+    spr.setTextSize(2);
+    String countLabel = String(jumpData.jumpCount) + "/" + String(jumpData.highscore);
+    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, countLabel.c_str(), PRESSURE_BAR_X + 20, PRESSURE_BAR_Y - 14, spr.textcolor, spr.textsize, spr.textdatum);
+    spr.setCursor(100, 5);
+    spr.setTextSize(3);
+    int32_t secondsLeft = _max(0, jumpData.msLeft/1000);
+    String timer = String(secondsLeft / 60);
+    timer += ":";
+    if ((secondsLeft % 60) < 10) {
+      timer += "0";
+    }
+    timer += String(secondsLeft % 60);
+    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, timer.c_str(), 100, 5, spr.textcolor, 3, L_BASELINE);
+  }
+  doSystemTasks();
+  blitWorld3DFrame3D(&spr);
+  gfx2d::gfxRecorderReset(rec);
+  gfxChromeRecord3D = savedChromeFlag;
+  luaGfxRecorderEnable(false);
+}
+
+void drawTrampolineDisplay() {
+  if (isLuaGame()) {
+    drawTrampolineDisplayRecorded();
+    return;
+  }
+  drawTrampolineDisplayLegacy();
 }
 
 static void handleLogExecutions() {

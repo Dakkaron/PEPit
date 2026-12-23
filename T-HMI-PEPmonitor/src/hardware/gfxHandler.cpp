@@ -744,14 +744,7 @@ void drawSpriteScaled(DISPLAY_T* display, TFT_eSprite* sprite, Vector2D* positio
 }
 
 static void drawProgressBarCommon(DISPLAY_T* display, uint16_t percent, uint16_t greenOffset, int16_t x, int16_t y, int16_t w, int16_t h) {
-  // percent may exceed 100 (overshooting target pressure, blowing past the time
-  // limit) and the fill is meant to overdraw past the frame box, so the claim
-  // must cover the fill's actual width or the gap fill would erase the overshoot.
   uint16_t fillWidth = (w * percent) / 100;
-  int16_t drawnW = fillWidth > w ? (int16_t)fillWidth : w;
-  claimFramebufferRect3D(display, x - 1, y - 1, drawnW + 2, h + 2);
-  display->drawRect(x, y, w, h, TFT_WHITE);
-
   uint16_t color;
   uint16_t percentOffset = abs(100-percent);
   if (percentOffset < greenOffset) {
@@ -763,6 +756,23 @@ static void drawProgressBarCommon(DISPLAY_T* display, uint16_t percent, uint16_t
   } else {
     color = TFT_RED;
   }
+  if (gfxChromeRecord3D) {
+    // Recorder-only frame: the bar records OVER (it paints over the game/3D
+    // frame). The claim is skipped — the coverage mask is inert in strip mode.
+    // fillWidth < 2 records a negative-width fill; the gfx2d kernel drops it,
+    // like the fork's empty loop.
+    gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+    gfx2d::gfxRecDrawRect(rec, gfx2d::GFX2D_LAYER_OVER, x, y, w, h, TFT_WHITE);
+    gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, x + 1, y + 1,
+                          (int32_t)fillWidth - 2, h - 2, color);
+    return;
+  }
+  // percent may exceed 100 (overshooting target pressure, blowing past the time
+  // limit) and the fill is meant to overdraw past the frame box, so the claim
+  // must cover the fill's actual width or the gap fill would erase the overshoot.
+  int16_t drawnW = fillWidth > w ? (int16_t)fillWidth : w;
+  claimFramebufferRect3D(display, x - 1, y - 1, drawnW + 2, h + 2);
+  display->drawRect(x, y, w, h, TFT_WHITE);
   display->fillRect(x+1, y+1, fillWidth-2, h-2, color);
 }
 
@@ -801,6 +811,16 @@ void printShaded(DISPLAY_T* display, String text, uint8_t shadeStrength, uint16_
 void printShaded(DISPLAY_T* display, String text, uint8_t shadeStrength, uint16_t textColor, uint16_t shadeColor) {
   int16_t x = display->getCursorX();
   int16_t y = display->getCursorY();
+  if (gfxChromeRecord3D) {
+    // print() draws at the raw cursor ignoring datum; L_BASELINE nets
+    // gfxDrawStringShaded's free-font baseline shift to zero — the same
+    // placement (proven by the [shaded] parity test). Size comes from the
+    // live textsize, which callers set explicitly.
+    gfx2d::gfxRecTextShaded(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_OVER,
+                            text.c_str(), x, y, (int8_t)shadeStrength, textColor,
+                            shadeColor, display->textsize, L_BASELINE);
+    return;
+  }
   claimTextRect3D(display, text.c_str(), x, y);
   display->setTextColor(shadeColor);
   for (int16_t xOffset = -(int8_t)shadeStrength; xOffset<=shadeStrength; xOffset+=2) {

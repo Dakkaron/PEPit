@@ -31,6 +31,10 @@ String getRandomWinScreenPathForCurrentGame(String* errorMessage) {
   return getRandomWinScreenPath(currentGamePath, errorMessage);
 }
 
+bool isLuaGame() {
+  return gameConfig.templateName == "lua";
+}
+
 void drawShortBlowGame(DISPLAY_T* display, BlowData* blowData, String* errorMessage) {
   if (gameConfig.templateName == "monster") {
     drawShortBlowGame_monsterCatcher(display, blowData, errorMessage);

@@ -6,6 +6,9 @@
 #include "hardware/sdHandler.h"
 
 void initGames(String gamePath, String* errorMessage);
+// The Lua-game template records its 2D frame into the gfx2d app recorder;
+// the physio displays branch on this to take the recorder-only path.
+bool isLuaGame();
 void drawShortBlowGame(DISPLAY_T* display, BlowData* blowData, String* errorMessage);
 void drawEqualBlowGame(DISPLAY_T* display, BlowData* blowData, String* errorMessage);
 void drawLongBlowGame(DISPLAY_T* display, BlowData* blowData, String* errorMessage);
