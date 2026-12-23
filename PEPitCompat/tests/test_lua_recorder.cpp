@@ -1,10 +1,12 @@
 /*
  * PEPitCompat — Phase 4a-iii parity gate: the real Lua 2D wrappers.
  *
- * Pass A (recorder off) draws through the fork; pass B (recorder on) records
- * into the gfx2d app recorder, then blitWorld3DFrame3D runs the real deferred
- * strip loop (UNDER + 3D + OVER per band, spec 4.1) into the host panel
- * buffer. Byte-identical or fail. RenderWorld() mid-script flips the
+ * The wrappers record unconditionally (step 4: recorder always-on). Pass A
+ * builds the reference frame with direct fork draws mirroring the script
+ * op-for-op (the wrappers no longer expose a direct path); pass B records
+ * into the gfx2d app recorder, then blitWorld3DFrame3D runs the real
+ * deferred strip loop (UNDER + 3D + OVER per band, spec 4.1) into the host
+ * panel buffer. Byte-identical or fail. RenderWorld() mid-script flips the
  * frame-order layer mapping (2D before it = UNDER, after = OVER); the empty
  * world keeps both passes symmetric (3D strips are black).
  */
@@ -103,18 +105,41 @@ TEST_CASE("lua recorder: direct draw vs band-clipped record/replay parity",
   // strips presented to the host SDL buffer — symmetric, frame untouched.
   setWorld3DStrip3D(true);
 
-  // Pass A: legacy direct draw.
-  luaGfxRecorderEnable(false);
-  luaFramebuffer = luaDisplay = &A.spr;
-  String err = lua_dostring(kScript, "lua-recorder-passA");
-  REQUIRE(err.isEmpty());
+  // Pass A: direct fork draws. The wrappers record unconditionally now, so
+  // this mirrors kScript op-for-op through the fork display calls.
+  A.spr.fillScreen(0x0000);
+  A.spr.fillRect(10, 20, 100, 60, 0xF800);
+  A.spr.drawRect(120, 10, 80, 50, 0x07E0);
+  A.spr.drawCircle(250, 40, 25, 0x001F);
+  A.spr.fillCircle(60, 150, 20, 0xFFE0);
+  A.spr.drawLine(10, 200, 150, 120, 0x001F);
+  A.spr.drawFastHLine(160, 200, 100, 0xF81F);
+  A.spr.drawFastVLine(280, 100, 80, 0x07FF);
+  A.spr.setTextColor(0x001F);
+  A.spr.setTextSize(2);
+  A.spr.setTextDatum(0);
+  {
+    const int32_t lineH = A.spr.fontHeight();
+    A.spr.drawString("hello", 20, 205);
+    A.spr.drawString("world", 20, 205 + lineH);
+  }
+  A.spr.setTextColor(0xFFFF);
+  A.spr.setTextSize(1);
+  A.spr.setTextDatum(4);
+  A.spr.drawString("MC", 160, 120);
+  // RenderWorld(): the empty world's 3D pass is black in the strip loop.
+  A.spr.setTextColor(0xF800);
+  A.spr.setTextDatum(0);
+  A.spr.drawString("HUD", 5, 5);
+  A.spr.fillRect(200, 5, 40, 12, 0x0000);
+  A.spr.drawRect(200, 5, 40, 12, 0xFFFF);
 
   // Pass B: record, then replay UNDER per band, OVER per band (the engine3d
   // strip-loop + OVER re-present order).
-  luaGfxRecorderEnable(true);
+  REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
   gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
   luaFramebuffer = luaDisplay = &B.spr;
-  err = lua_dostring(kScript, "lua-recorder-passB");
+  String err = lua_dostring(kScript, "lua-recorder-passB");
   REQUIRE(err.isEmpty());
 
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
@@ -130,7 +155,6 @@ TEST_CASE("lua recorder: direct draw vs band-clipped record/replay parity",
           std::vector<uint16_t>(sdl_tft_buffer, sdl_tft_buffer + (size_t)kW * kH),
           "direct vs deferred strip composite");
 
-  luaGfxRecorderEnable(false);
   setWorld3DStrip3D(false);
 }
 
@@ -141,7 +165,7 @@ TEST_CASE("lua recorder: Print/Println record a TEXT op at the cursor",
 
   FrameBuffers B;
   REQUIRE(B.fb != nullptr);
-  luaGfxRecorderEnable(true);
+  REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
   gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
   luaFramebuffer = luaDisplay = &B.spr;
 
@@ -154,8 +178,6 @@ TEST_CASE("lua recorder: Print/Println record a TEXT op at the cursor",
   // wraps to the next line.
   REQUIRE(B.spr.getCursorX() == 0);
   REQUIRE(B.spr.getCursorY() == 40 + B.spr.fontHeight());
-
-  luaGfxRecorderEnable(false);
 }
 TEST_CASE("lua recorder: sprite blit parity (plain/scaled/xform + offscreen target)",
           "[lua][recorder][sprite]") {
@@ -192,25 +214,27 @@ TEST_CASE("lua recorder: sprite blit parity (plain/scaled/xform + offscreen targ
       "DrawSprite(t, 40, 180)\n"
       "if s < 0 or t < 0 then error(\"sprite load failed\") end\n";
 
-  // Pass A: fork loads + draws directly.
-  luaGfxRecorderEnable(false);
-  luaFramebuffer = luaDisplay = &A.spr;
-  REQUIRE(lua_dostring(script, "lua-sprites-passA").isEmpty());
-
-  // Pass B: record, then the 2D-only frame present (no RenderWorld) strip-presents
-  // into the host panel buffer at blit time.
-  luaGfxRecorderEnable(true);
+  // The wrappers record unconditionally: one script run records the screen
+  // ops (the offscreen sprite draws stay immediate), then the stream is
+  // replayed full-frame as the reference and strip-presented into the host
+  // panel buffer at blit time (2D-only frame, no RenderWorld).
+  REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
   gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
-  luaFramebuffer = luaDisplay = &B.spr;
-  REQUIRE(lua_dostring(script, "lua-sprites-passB").isEmpty());
-  REQUIRE(gfx2d::gfx2dAppRecorder().cmdCount > 0);
+  luaFramebuffer = luaDisplay = &A.spr;
+  REQUIRE(lua_dostring(script, "lua-sprites").isEmpty());
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  REQUIRE(rec.cmdCount > 0);
+  gfx2d::Target refTarget = gfx2d::makeTarget(A.fb, (int16_t)kW, (int16_t)kH);
+  gfx2d::gfxReplay(rec, refTarget, gfx2d::GFX2D_PASS_UNDER | gfx2d::GFX2D_PASS_OVER, 0);
+
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
   std::memset(sdl_tft_buffer, 0, (size_t)kW * kH * 2);
   blitWorld3DFrame3D(&B.spr);
 
-  // Sanity: both the direct frame and the presented panel must actually contain
-  // sprite pixels (a silent handle failure would otherwise "pass" as trivial parity).
+  // Sanity: both the reference replay and the presented panel must actually
+  // contain sprite pixels (a silent handle failure would otherwise "pass" as
+  // trivial parity).
   auto nonBlack = [](const uint16_t* fb) {
     int n = 0;
     for (size_t i = 0; i < (size_t)kW * kH; i++) n += (fb[i] != 0) ? 1 : 0;
@@ -221,9 +245,8 @@ TEST_CASE("lua recorder: sprite blit parity (plain/scaled/xform + offscreen targ
 
   compare(std::vector<uint16_t>(A.fb, A.fb + (size_t)kW * kH),
           std::vector<uint16_t>(sdl_tft_buffer, sdl_tft_buffer + (size_t)kW * kH),
-          "sprite blits: direct vs record/strip-present");
+          "sprite blits: full-frame replay vs strip-present");
 
-  luaGfxRecorderEnable(false);
   setWorld3DStrip3D(false);
 }
 
@@ -258,26 +281,24 @@ TEST_CASE("lua recorder: native Mode7/Race op parity (full-frame + band-clipped)
       "DrawRaceOutdoor(160, 215, 40.0, 13, 158.0, 42.0)\n"
       "DrawMode7(s, 0.0, 0.0, 5.0, 0.3, 1.5, 100.0, 120.0, 239.0)\n";
 
-  // Pass A: legacy direct (drawMode7 spawns its core-0 task on host too;
-  // the handshake gives full row coverage, settle before reading).
-  luaGfxRecorderEnable(false);
-  luaFramebuffer = luaDisplay = &A.spr;
-  REQUIRE(lua_dostring(script, "native-passA").isEmpty());
-  usleep(100 * 1000);
-
-  // Pass B: record, then the 2D-only frame present strip-presents into the panel.
-  luaGfxRecorderEnable(true);
+  // The wrappers record unconditionally: one script run records the ops, then
+  // the stream is replayed full-frame as the reference, strip-presented into
+  // the panel at blit time, and replayed band-clipped per 16px band.
+  REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
   gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
-  luaFramebuffer = luaDisplay = &B.spr;
-  REQUIRE(lua_dostring(script, "native-passB").isEmpty());
+  luaFramebuffer = luaDisplay = &A.spr;
+  REQUIRE(lua_dostring(script, "native").isEmpty());
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   REQUIRE(rec.cmdCount >= 3);
+
+  gfx2d::Target refTarget = gfx2d::makeTarget(A.fb, (int16_t)kW, (int16_t)kH);
+  gfx2d::gfxReplay(rec, refTarget, gfx2d::GFX2D_PASS_UNDER | gfx2d::GFX2D_PASS_OVER, 0);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
   std::memset(sdl_tft_buffer, 0, (size_t)kW * kH * 2);
   blitWorld3DFrame3D(&B.spr);
 
-  // Pass C: band-clipped replay (yBase kernel path), reconstructed per band.
+  // Band-clipped replay (yBase kernel path), reconstructed per band.
   std::vector<uint16_t> strip((size_t)kW * 16);
   gfx2d::Target t = gfx2d::makeTarget(strip.data(), (int16_t)kW, 16);
   for (int y0 = 0; y0 < kH; y0 += 16) {
@@ -296,11 +317,10 @@ TEST_CASE("lua recorder: native Mode7/Race op parity (full-frame + band-clipped)
 
   compare(std::vector<uint16_t>(A.fb, A.fb + (size_t)kW * kH),
           std::vector<uint16_t>(sdl_tft_buffer, sdl_tft_buffer + (size_t)kW * kH),
-          "native ops: direct vs strip present");
+          "native ops: full-frame replay vs strip present");
   compare(std::vector<uint16_t>(A.fb, A.fb + (size_t)kW * kH),
           std::vector<uint16_t>(C.fb, C.fb + (size_t)kW * kH),
-          "native ops: direct vs band-clipped replay");
+          "native ops: full-frame replay vs band-clipped replay");
 
-  luaGfxRecorderEnable(false);
   setWorld3DStrip3D(false);
 }

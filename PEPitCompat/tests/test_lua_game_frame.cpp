@@ -3,13 +3,14 @@
  * game path, strip-streaming step 3).
  *
  * The physio displays now branch on the game template: a Lua game renders a
- * recorder-only whole frame (the game's 2D records itself, RenderWorld defers
- * the 3D strip loop, the HUD + chrome record OVER, blitWorld3DFrame3D
- * composites and presents per strip); a C++ template keeps the legacy
- * direct-draw path. These tests drive the real display functions with a Lua
- * game and compare the strip-presented panel buffer against the legacy frame
- * replicated on the sprite (immediate script draws + fork HUD + fork chrome —
- * exactly what the legacy present pushes).
+ * recorder-only whole frame (the game's 2D records itself — the wrappers are
+ * always-on since step 4 — RenderWorld defers the 3D strip loop, the HUD +
+ * chrome record OVER, blitWorld3DFrame3D composites and presents per strip);
+ * a C++ template keeps the legacy direct-draw path. These tests drive the
+ * real display functions with a Lua game and compare the strip-presented
+ * panel buffer against the legacy frame replicated on the sprite (the Lua
+ * game's recorded ops replayed full-frame + fork HUD + fork chrome — exactly
+ * what the legacy present pushes).
  *
  * The script sets its own text state every frame (the recorder-only chrome
  * mutates no fork state, so inheritance across frames could diverge) and
@@ -109,12 +110,9 @@ struct ChromeFlagGuard {
   ~ChromeFlagGuard() { gfxChromeRecord3D = false; }
 };
 
-// A REQUIRE failure mid-frame must not leak the recorder flag/strip mode into
-// later tests (luaGfxRecorderEnable early-returns when the flag already
-// matches, so a leaked true would skip the next test's attach path).
+// A REQUIRE failure mid-frame must not leak strip mode into later tests.
 struct LuaRecGuard {
   ~LuaRecGuard() {
-    luaGfxRecorderEnable(false);
     setWorld3DStrip3D(false);
   }
 };
@@ -315,14 +313,20 @@ TEST_CASE("drawPEPDisplay recorded frame (Lua game) == legacy direct frame",
 
   bool compared = false;
   for (int attempt = 0; attempt < 64 && !compared; attempt++) {
-    // Pass A: the legacy frame replicated on the sprite — immediate script
-    // draws + fork HUD + fork chrome; its pixels are what the legacy present
-    // pushes to the panel.
+    // Pass A: the legacy frame replicated on the sprite — the Lua game
+    // records (the wrappers are always-on), so its ops replay full-frame
+    // into the sprite, then the fork HUD + chrome draw over it; its pixels
+    // are what the legacy present pushes to the panel.
     spr.fillSprite(TFT_BLACK);
-    luaGfxRecorderEnable(false);
+    gfxChromeRecord3D = false;
     String gameErr;
     drawInhalationBlowGame(&spr, &blowData, &gameErr);
     REQUIRE(gameErr.isEmpty());
+    gfx2d::Gfx2DRecorder& recA = gfx2d::gfx2dAppRecorder();
+    REQUIRE(recA.pool != nullptr);
+    REQUIRE(recA.cmdCount > 0);
+    gfx2d::Target refTarget = gfx2d::makeTarget((uint16_t*)spr.getPointer(), (int16_t)kW, (int16_t)kH);
+    gfx2d::gfxReplay(recA, refTarget, gfx2d::GFX2D_PASS_UNDER | gfx2d::GFX2D_PASS_OVER, 0);
     drawProgressBar(&spr, blowData.currentlyBlowing ? (100 * (blowData.ms - blowData.blowStartMs) / blowData.targetDurationMs) : 0, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y + 25, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
     drawProgressBar(&spr, blowData.pressure, 10, PRESSURE_BAR_X, PRESSURE_BAR_Y, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
     spr.setTextSize(2);
@@ -403,11 +407,20 @@ TEST_CASE("drawTrampolineDisplay recorded frame (Lua game) == legacy direct fram
 
   bool compared = false;
   for (int attempt = 0; attempt < 64 && !compared; attempt++) {
+    // Pass A: the legacy frame replicated on the sprite — the Lua game
+    // records (the wrappers are always-on), so its ops replay full-frame
+    // into the sprite, then the fork HUD + chrome draw over it; its pixels
+    // are what the legacy present pushes to the panel.
     spr.fillSprite(TFT_BLACK);
-    luaGfxRecorderEnable(false);
+    gfxChromeRecord3D = false;
     String gameErr;
     drawTrampolineGame(&spr, &jumpData, &gameErr);
     REQUIRE(gameErr.isEmpty());
+    gfx2d::Gfx2DRecorder& recA = gfx2d::gfx2dAppRecorder();
+    REQUIRE(recA.pool != nullptr);
+    REQUIRE(recA.cmdCount > 0);
+    gfx2d::Target refTarget = gfx2d::makeTarget((uint16_t*)spr.getPointer(), (int16_t)kW, (int16_t)kH);
+    gfx2d::gfxReplay(recA, refTarget, gfx2d::GFX2D_PASS_UNDER | gfx2d::GFX2D_PASS_OVER, 0);
     drawProgressBar(&spr, (100L * (jumpData.totalTime - jumpData.msLeft)) / jumpData.totalTime, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
     spr.setTextSize(2);
     spr.drawString(String(jumpData.jumpCount) + "/" + String(jumpData.highscore), PRESSURE_BAR_X + 20, PRESSURE_BAR_Y - 14);
@@ -476,14 +489,20 @@ TEST_CASE("displayProgressionMenu recorded frame (Lua game) == legacy direct fra
 
   bool compared = false;
   for (int attempt = 0; attempt < 64 && !compared; attempt++) {
-    // Pass A: the legacy frame — the script draws immediate on spr (recorder
-    // off) + fork chrome; its pixels are what the legacy present pushes.
+    // Pass A: the legacy frame — the menu frame records (the wrappers are
+    // always-on), so the recorded content replays full-frame into the
+    // sprite; doSystemTasks then fork-draws the chrome (stats bar) over it
+    // (chrome flag off); its pixels are what the legacy present pushes.
     spr.fillSprite(TFT_BLACK);
-    luaGfxRecorderEnable(false);
     gfxChromeRecord3D = false;
     String menuErr;
     REQUIRE(displayProgressionMenu(&spr, &menuErr));
     REQUIRE(menuErr.isEmpty());
+    gfx2d::Gfx2DRecorder& recA = gfx2d::gfx2dAppRecorder();
+    REQUIRE(recA.pool != nullptr);
+    REQUIRE(recA.cmdCount > 0);
+    gfx2d::Target refTarget = gfx2d::makeTarget((uint16_t*)spr.getPointer(), (int16_t)kW, (int16_t)kH);
+    gfx2d::gfxReplay(recA, refTarget, gfx2d::GFX2D_PASS_UNDER | gfx2d::GFX2D_PASS_OVER, 0);
     const uint32_t m0 = millis();
     doSystemTasks();
     std::vector<uint16_t> ref((size_t)kW * kH);
@@ -498,7 +517,6 @@ TEST_CASE("displayProgressionMenu recorded frame (Lua game) == legacy direct fra
     // the sentinel would survive.
     std::memset(sdl_tft_buffer, 0xCD, (size_t)kW * kH * sizeof(uint16_t));
     REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
-    luaGfxRecorderEnable(true);
     gfxChromeRecord3D = true;
     String menuErr2;
     REQUIRE(displayProgressionMenu(&spr, &menuErr2));
@@ -506,7 +524,6 @@ TEST_CASE("displayProgressionMenu recorded frame (Lua game) == legacy direct fra
     doSystemTasks();
     presentRecordedFrame3D();
     const uint32_t m1 = millis();
-    luaGfxRecorderEnable(false);
     gfxChromeRecord3D = false;
 
     // The chrome reads millis() directly; a blink/page boundary between the
@@ -550,14 +567,20 @@ TEST_CASE("displayWinScreen recorded frame (Lua game) == legacy direct frame",
 
   bool compared = false;
   for (int attempt = 0; attempt < 64 && !compared; attempt++) {
-    // Pass A: the legacy frame — the script draws immediate on spr (recorder
-    // off) + fork chrome; its pixels are what the legacy present pushes.
+    // Pass A: the legacy frame — the win-screen frame records (the wrappers
+    // are always-on), so the recorded content replays full-frame into the
+    // sprite; doSystemTasks then fork-draws the chrome (stats bar) over it
+    // (chrome flag off); its pixels are what the legacy present pushes.
     spr.fillSprite(TFT_BLACK);
-    luaGfxRecorderEnable(false);
     gfxChromeRecord3D = false;
     String winErr;
     REQUIRE(displayWinScreen(&spr, &winErr));
     REQUIRE(winErr.isEmpty());
+    gfx2d::Gfx2DRecorder& recA = gfx2d::gfx2dAppRecorder();
+    REQUIRE(recA.pool != nullptr);
+    REQUIRE(recA.cmdCount > 0);
+    gfx2d::Target refTarget = gfx2d::makeTarget((uint16_t*)spr.getPointer(), (int16_t)kW, (int16_t)kH);
+    gfx2d::gfxReplay(recA, refTarget, gfx2d::GFX2D_PASS_UNDER | gfx2d::GFX2D_PASS_OVER, 0);
     const uint32_t m0 = millis();
     doSystemTasks();
     std::vector<uint16_t> ref((size_t)kW * kH);
@@ -571,7 +594,6 @@ TEST_CASE("displayWinScreen recorded frame (Lua game) == legacy direct frame",
     // makes presentRecordedFrame3D return without writing).
     std::memset(sdl_tft_buffer, 0xCD, (size_t)kW * kH * sizeof(uint16_t));
     REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
-    luaGfxRecorderEnable(true);
     gfxChromeRecord3D = true;
     String winErr2;
     REQUIRE(displayWinScreen(&spr, &winErr2));
@@ -579,7 +601,6 @@ TEST_CASE("displayWinScreen recorded frame (Lua game) == legacy direct frame",
     doSystemTasks();
     presentRecordedFrame3D();
     const uint32_t m1 = millis();
-    luaGfxRecorderEnable(false);
     gfxChromeRecord3D = false;
 
     // The chrome reads millis() directly; a blink/page boundary between the

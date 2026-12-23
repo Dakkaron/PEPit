@@ -21,10 +21,9 @@ static GameConfig gameConfig;
 
 /* Recorder mode: games record their 2D frame into the gfx2d app recorder
  * instead of drawing directly; engine3d replays UNDER inside its strip loop
- * and blitWorld3DFrame3D re-presents the OVER bands. The physio displays
- * enable it per Lua-game frame; off for every other context, which keeps the
- * legacy direct-draw path bit-identical. */
-static bool gLuaGfxRecOn = false;
+ * and blitWorld3DFrame3D re-presents the OVER bands. Recording is
+ * unconditional for Lua game frames; offscreen sprite targets still draw
+ * immediately (they are not part of the frame stream). */
 
 /* Frame-order layer mapping (spec 4.6): the Lua API has no layer argument,
  * so 2D recorded before RenderWorld() is UNDER (below the 3D world), after
@@ -49,37 +48,16 @@ static gfx2d::Target luaCurrentTarget() {
                            (int16_t)luaDisplay->width(), (int16_t)luaDisplay->height());
 }
 
-// Recording applies only to the screen target; offscreen sprite draws are
-// immediate, never recorded.
-static bool luaGfxRecording() {
-  return gLuaGfxRecOn && !gLuaOffscreen;
-}
-
-void luaGfxRecorderEnable(bool on) {
-  if (on == gLuaGfxRecOn) return;
-  gLuaGfxRecOn = on;
-  if (on) {
-    // Spec 4.6: 4096-command budget; pools >2 KB land in PSRAM on device
-    // (CONFIG_SPIRAM_USE_MALLOC, ALWAYSINTERNAL=2048).
-    if (!gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024)) {
-      Serial.println("gameLua: recorder pool allocation failed; recorder stays off");
-      gLuaGfxRecOn = false;
-      return;
-    }
-  } else {
-    // Keep the pool attached: frames toggle recording on and off, and freeing
-    // + reallocating 112 KB per frame is pure churn. The frame start resets
-    // the list anyway.
-    gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
-  }
-  setWorld3DStrip3D(on);
-}
-
 static void luaFrameStart() {
   gLuaWorld3DRendered = false;
   gLuaOffscreen = false;
   gLuaOffscreenSprite = -1;
-  if (gLuaGfxRecOn) gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
+  // Spec 4.6: 4096-command budget; pools >2 KB land in PSRAM on device
+  // (CONFIG_SPIRAM_USE_MALLOC, ALWAYSINTERNAL=2048). The pool stays attached
+  // across frames — freeing + reallocating 112 KB per frame is pure churn;
+  // the reset below clears the list each frame.
+  gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+  gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
 }
 
 RoadColors roadColors;
@@ -533,8 +511,8 @@ static int lua_wrapper_drawSprite(lua_State* luaState) {
   }
   int32_t maskingColor = spriteMetadata[handle].maskingColor;
   flags |= TRANSP_MASK;
-  if (luaGfxRecording()) {
-    // Mirror the legacy dispatch below one-for-one into recorder ops; the
+  if (!gLuaOffscreen) {
+    // Mirror the immediate dispatch below one-for-one into recorder ops; the
     // gfx2d blit kernels are golden-proven ports of these drawSprite paths.
     gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
     uint8_t layer = luaGfxLayer();
@@ -578,8 +556,9 @@ static int lua_wrapper_drawSprite(lua_State* luaState) {
     }
     return 0;
   }
-  // Immediate path: gfx2d blit kernels (golden-proven ports of the fork
-  // drawSprite/Scaled/Transformed), mirroring the record branch above.
+  // Immediate path (offscreen sprite target only): gfx2d blit kernels
+  // (golden-proven ports of the fork drawSprite/Scaled/Transformed),
+  // mirroring the record branch above.
   gfx2d::Target t = luaCurrentTarget();
   const gfx2d::Sprite& spr = gfx2d::gfxSpriteAt(handle);
   if (frame<0) {
@@ -678,8 +657,6 @@ static int lua_wrapper_drawMode7(lua_State* luaState) {
   if (!gLuaOffscreen) {
     claimFramebufferRect3D(luaDisplay, 0, (int16_t)floorf(minY) - 1, luaDisplay->width(),
                            (int16_t)ceilf(maxY - minY) + 3);
-  }
-  if (luaGfxRecording()) {
     // Replay re-runs the row math sequentially (no core-0 task split).
     gfx2d::gfxRecMode7(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), textureHandle,
                        cameraPos.x, cameraPos.y, cameraHeight, yawAngle, zoom,
@@ -734,12 +711,8 @@ static int lua_wrapper_drawString(lua_State* luaState) {
       gfx2d::gfxDrawString(gLuaOffscreenTarget, token, x, y, style);
     } else {
       claimTextRect3D(luaDisplay, token, x, y);
-      if (luaGfxRecording()) {
-        gfx2d::gfxRecText(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), token, x, y,
-                          luaDisplay->textcolor, luaDisplay->textsize, luaDisplay->textdatum);
-      } else {
-        luaDisplay->drawString(token, x, y);
-      }
+      gfx2d::gfxRecText(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), token, x, y,
+                        luaDisplay->textcolor, luaDisplay->textsize, luaDisplay->textdatum);
     }
     y += fontHeight;
     token = strtok(NULL, "\n");
@@ -763,11 +736,7 @@ static int lua_wrapper_drawRect(lua_State* luaState) {
   claimFramebufferRect3D(luaDisplay, x - 1, y + h - 2, w + 2, 3);
   claimFramebufferRect3D(luaDisplay, x - 1, y - 1, 3, h + 2);
   claimFramebufferRect3D(luaDisplay, x + w - 2, y - 1, 3, h + 2);
-  if (luaGfxRecording()) {
-    gfx2d::gfxRecDrawRect(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), x, y, w, h, color);
-    return 0;
-  }
-  luaDisplay->drawRect(x, y, w, h, color);
+  gfx2d::gfxRecDrawRect(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), x, y, w, h, color);
   return 0;
 }
 
@@ -783,11 +752,7 @@ static int lua_wrapper_fillRect(lua_State* luaState) {
     return 0;
   }
   claimFramebufferRect3D(luaDisplay, x, y, w, h);
-  if (luaGfxRecording()) {
-    gfx2d::gfxRecFillRect(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), x, y, w, h, color);
-    return 0;
-  }
-  luaDisplay->fillRect(x, y, w, h, color);
+  gfx2d::gfxRecFillRect(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), x, y, w, h, color);
   return 0;
 }
 
@@ -802,11 +767,7 @@ static int lua_wrapper_drawCircle(lua_State* luaState) {
     return 0;
   }
   claimFramebufferRect3D(luaDisplay, x - r - 1, y - r - 1, 2 * r + 3, 2 * r + 3);
-  if (luaGfxRecording()) {
-    gfx2d::gfxRecCircle(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), x, y, r, color);
-    return 0;
-  }
-  luaDisplay->drawCircle(x, y, r, color);
+  gfx2d::gfxRecCircle(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), x, y, r, color);
   return 0;
 }
 
@@ -821,11 +782,7 @@ static int lua_wrapper_fillCircle(lua_State* luaState) {
     return 0;
   }
   claimFramebufferRect3D(luaDisplay, x - r - 1, y - r - 1, 2 * r + 3, 2 * r + 3);
-  if (luaGfxRecording()) {
-    gfx2d::gfxRecFCircle(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), x, y, r, color);
-    return 0;
-  }
-  luaDisplay->fillCircle(x, y, r, color);
+  gfx2d::gfxRecFCircle(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), x, y, r, color);
   return 0;
 }
 
@@ -843,11 +800,7 @@ static int lua_wrapper_drawLine(lua_State* luaState) {
     return 0;
   }
   claimFramebufferRect3D(luaDisplay, rx0 - 1, ry0 - 1, rx1 - rx0 + 2, ry1 - ry0 + 2);
-  if (luaGfxRecording()) {
-    gfx2d::gfxRecLine(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), x0, y0, x1, y1, color);
-    return 0;
-  }
-  luaDisplay->drawLine(x0, y0, x1, y1, color);
+  gfx2d::gfxRecLine(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), x0, y0, x1, y1, color);
   return 0;
 }
 
@@ -862,11 +815,7 @@ static int lua_wrapper_drawFastHLine(lua_State* luaState) {
     return 0;
   }
   claimFramebufferRect3D(luaDisplay, x - 1, y - 1, w + 2, 3);
-  if (luaGfxRecording()) {
-    gfx2d::gfxRecHLine(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), x, y, w, color);
-    return 0;
-  }
-  luaDisplay->drawFastHLine(x, y, w, color);
+  gfx2d::gfxRecHLine(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), x, y, w, color);
   return 0;
 }
 
@@ -881,11 +830,7 @@ static int lua_wrapper_drawFastVLine(lua_State* luaState) {
     return 0;
   }
   claimFramebufferRect3D(luaDisplay, x - 1, y - 1, 3, h + 2);
-  if (luaGfxRecording()) {
-    gfx2d::gfxRecVLine(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), x, y, h, color);
-    return 0;
-  }
-  luaDisplay->drawFastVLine(x, y, h, color);
+  gfx2d::gfxRecVLine(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), x, y, h, color);
   return 0;
 }
 
@@ -896,11 +841,7 @@ static int lua_wrapper_fillSprite(lua_State* luaState) {
     gfx2d::fillScreen(gLuaOffscreenTarget, color);
     return 0;
   }
-  if (luaGfxRecording()) {
-    gfx2d::gfxRecBG(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), color);
-    return 0;
-  }
-  if (!fillFramebufferMasked3D(luaDisplay, color)) luaDisplay->fillScreen(color);
+  gfx2d::gfxRecBG(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), color);
   return 0;
 }
 
@@ -947,19 +888,15 @@ static int lua_wrapper_print(lua_State* luaState) {
   s.replace("€", "¶"); // Substitute € for ¶, because the € sign is very far down the
                        // unicode table, so ¶ is used as a stand-in for € to save space.
   claimPrintRect(luaDisplay, s);
-  if (luaGfxRecording()) {
-    // Approximation: the fork's write() draws at the raw cursor ignoring
-    // datum; replay goes through drawString-TL (baseline one ascent lower).
-    // No shipped game calls Print/Println (only SerialPrint*), so this ships.
-    gfx2d::gfxRecText(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), s.c_str(),
-                      luaDisplay->getCursorX(), luaDisplay->getCursorY(),
-                      luaDisplay->textcolor, luaDisplay->textsize, 0);
-    int32_t tw = luaDisplay->textWidth(s.c_str());
-    if (tw <= 0) tw = (int32_t)s.length() * (luaDisplay->textsize * 6 + 1);
-    luaDisplay->setCursor((int16_t)(luaDisplay->getCursorX() + tw), luaDisplay->getCursorY());
-    return 0;
-  }
-  luaDisplay->print(s);
+  // Approximation: the fork's write() draws at the raw cursor ignoring
+  // datum; replay goes through drawString-TL (baseline one ascent lower).
+  // No shipped game calls Print/Println (only SerialPrint*), so this ships.
+  gfx2d::gfxRecText(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), s.c_str(),
+                    luaDisplay->getCursorX(), luaDisplay->getCursorY(),
+                    luaDisplay->textcolor, luaDisplay->textsize, 0);
+  int32_t tw = luaDisplay->textWidth(s.c_str());
+  if (tw <= 0) tw = (int32_t)s.length() * (luaDisplay->textsize * 6 + 1);
+  luaDisplay->setCursor((int16_t)(luaDisplay->getCursorX() + tw), luaDisplay->getCursorY());
   return 0;
 }
 
@@ -969,15 +906,11 @@ static int lua_wrapper_println(lua_State* luaState) {
   s.replace("€", "¶"); // Substitute € for ¶, because the € sign is very far down the
                        // unicode table, so ¶ is used as a stand-in for € to save space.
   claimPrintRect(luaDisplay, s);
-  if (luaGfxRecording()) {
-    // Same approximation as Print; cursor moves to the next line.
-    gfx2d::gfxRecText(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), s.c_str(),
-                      luaDisplay->getCursorX(), luaDisplay->getCursorY(),
-                      luaDisplay->textcolor, luaDisplay->textsize, 0);
-    luaDisplay->setCursor(0, (int16_t)(luaDisplay->getCursorY() + luaDisplay->fontHeight()));
-    return 0;
-  }
-  luaDisplay->println(s);
+  // Same approximation as Print; cursor moves to the next line.
+  gfx2d::gfxRecText(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), s.c_str(),
+                    luaDisplay->getCursorX(), luaDisplay->getCursorY(),
+                    luaDisplay->textcolor, luaDisplay->textsize, 0);
+  luaDisplay->setCursor(0, (int16_t)(luaDisplay->getCursorY() + luaDisplay->fontHeight()));
   return 0;
 }
 
@@ -1160,7 +1093,7 @@ static int lua_wrapper_drawRaceOutdoor(lua_State* luaState) {
   int32_t roadYOffset = (int32_t)luaL_checknumber(luaState, 4);
   float lastX = luaL_checknumber(luaState, 5);
   float lastW = luaL_checknumber(luaState, 6);
-  if (luaGfxRecording()) {
+  if (!gLuaOffscreen) {
     gfx2d::Gfx2DRoadColors gc; luaRoadColorsCopy(gc);
     gfx2d::Gfx2DRoadDrawFlags gf; luaRoadFlagsCopy(gf);
     gfx2d::Gfx2DRoadDimensions gd; luaRoadDimsCopy(gd);
@@ -1183,7 +1116,7 @@ static int lua_wrapper_drawRaceTunnel(lua_State* luaState) {
   int32_t roadYOffset = (int32_t)luaL_checknumber(luaState, 4);
   float lastX = luaL_checknumber(luaState, 5);
   float lastW = luaL_checknumber(luaState, 6);
-  if (luaGfxRecording()) {
+  if (!gLuaOffscreen) {
     gfx2d::Gfx2DRoadColors gc; luaRoadColorsCopy(gc);
     gfx2d::Gfx2DRoadDrawFlags gf; luaRoadFlagsCopy(gf);
     gfx2d::Gfx2DRoadDimensions gd; luaRoadDimsCopy(gd);
@@ -1640,16 +1573,12 @@ static int lua_wrapper_hideBillboard(lua_State* luaState) {
 
 static int lua_wrapper_renderWorld(lua_State* luaState) {
   gLuaWorld3DRendered = true;
-  if (gLuaGfxRecOn) {
-    // Recorder mode: update now, defer the strip loop to frame end
-    // (blitWorld3DFrame3D) so OVER ops recorded after this call also
-    // composite into the strips (spec 4.1).
-    setWorld3DStrip3D(true);  // re-arm after any resetWorld3D
-    updateWorld3D(luaDisplay);
-    deferWorld3DFrame3D();
-    return 0;
-  }
-  renderWorld3D(luaDisplay);
+  // Recorder mode: update now, defer the strip loop to frame end
+  // (blitWorld3DFrame3D) so OVER ops recorded after this call also
+  // composite into the strips (spec 4.1).
+  setWorld3DStrip3D(true);  // re-arm after any resetWorld3D
+  updateWorld3D(luaDisplay);
+  deferWorld3DFrame3D();
   return 0;
 }
 

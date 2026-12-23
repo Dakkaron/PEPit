@@ -87,17 +87,12 @@ uint32_t runProfileSelection() {
       const bool recordedFrame = gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
       const bool savedChromeFlag = gfxChromeRecord3D;
       if (recordedFrame) {
-        luaGfxRecorderEnable(true);
         gfxChromeRecord3D = true;
       }
       struct ProgMenuGuard {
-        bool recorded;
         bool savedChrome;
-        ~ProgMenuGuard() {
-          gfxChromeRecord3D = savedChrome;
-          if (recorded) luaGfxRecorderEnable(false);
-        }
-      } progMenuGuard{recordedFrame, savedChromeFlag};
+        ~ProgMenuGuard() { gfxChromeRecord3D = savedChrome; }
+      } progMenuGuard{savedChromeFlag};
       if (!recordedFrame) spr.fillSprite(TFT_BLACK);
       while (displayProgressionMenu(&spr, &errorMessage)) {
         checkFailWithMessage(errorMessage);
@@ -369,7 +364,7 @@ static void drawInhalationDisplayRecorded() {
     drawInhalationDisplayLegacy(); // pool OOM: legacy frame beats a HUD-less strip frame
     return;
   }
-  luaGfxRecorderEnable(true);
+  setWorld3DStrip3D(true);
   bool savedChromeFlag = gfxChromeRecord3D;
   gfxChromeRecord3D = true;
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
@@ -402,7 +397,7 @@ static void drawInhalationDisplayRecorded() {
   blitWorld3DFrame3D(&spr);
   gfx2d::gfxRecorderReset(rec);
   gfxChromeRecord3D = savedChromeFlag;
-  luaGfxRecorderEnable(false);
+  setWorld3DStrip3D(false);
 }
 
 void drawInhalationDisplay() {
@@ -503,7 +498,7 @@ static void drawPEPDisplayRecorded() {
     drawPEPDisplayLegacy(); // pool OOM: legacy frame beats a HUD-less strip frame
     return;
   }
-  luaGfxRecorderEnable(true);
+  setWorld3DStrip3D(true);
   bool savedChromeFlag = gfxChromeRecord3D;
   gfxChromeRecord3D = true;
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
@@ -550,7 +545,7 @@ static void drawPEPDisplayRecorded() {
   blitWorld3DFrame3D(&spr);
   gfx2d::gfxRecorderReset(rec);
   gfxChromeRecord3D = savedChromeFlag;
-  luaGfxRecorderEnable(false);
+  setWorld3DStrip3D(false);
 }
 
 void drawPEPDisplay() {
@@ -591,7 +586,7 @@ static void drawTrampolineDisplayRecorded() {
     drawTrampolineDisplayLegacy(); // pool OOM: legacy frame beats a HUD-less strip frame
     return;
   }
-  luaGfxRecorderEnable(true);
+  setWorld3DStrip3D(true);
   bool savedChromeFlag = gfxChromeRecord3D;
   gfxChromeRecord3D = true;
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
@@ -621,7 +616,7 @@ static void drawTrampolineDisplayRecorded() {
   blitWorld3DFrame3D(&spr);
   gfx2d::gfxRecorderReset(rec);
   gfxChromeRecord3D = savedChromeFlag;
-  luaGfxRecorderEnable(false);
+  setWorld3DStrip3D(false);
 }
 
 void drawTrampolineDisplay() {
@@ -706,17 +701,12 @@ static void drawFinished() {
       const bool recordedFrame = gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
       const bool savedChromeFlag = gfxChromeRecord3D;
       if (recordedFrame) {
-        luaGfxRecorderEnable(true);
         gfxChromeRecord3D = true;
       }
       struct WinScreenLoopGuard {
-        bool recorded;
         bool savedChrome;
-        ~WinScreenLoopGuard() {
-          gfxChromeRecord3D = savedChrome;
-          if (recorded) luaGfxRecorderEnable(false);
-        }
-      } winScreenLoopGuard{recordedFrame, savedChromeFlag};
+        ~WinScreenLoopGuard() { gfxChromeRecord3D = savedChrome; }
+      } winScreenLoopGuard{savedChromeFlag};
       while (displayWinScreen(&spr, &errorMessage) && millis() < winscreenTimeout) {
         checkFailWithMessage(errorMessage);
         doSystemTasks();

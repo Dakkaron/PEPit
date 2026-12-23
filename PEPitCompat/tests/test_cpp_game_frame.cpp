@@ -132,11 +132,10 @@ struct ChromeFlagGuard {
   ~ChromeFlagGuard() { gfxChromeRecord3D = false; }
 };
 
-// A REQUIRE failure mid-frame must not leak the recorder flag/strip mode into
-// later tests (same guard as test_lua_game_frame).
+// A REQUIRE failure mid-frame must not leak strip mode into later tests
+// (same guard as test_lua_game_frame).
 struct LuaRecGuard {
   ~LuaRecGuard() {
-    luaGfxRecorderEnable(false);
     setWorld3DStrip3D(false);
   }
 };
@@ -317,7 +316,6 @@ TEST_CASE("drawPEPDisplay recorded frame (race game, long blows) == legacy direc
   // until it saturates, so both passes see the identical road.
   {
     spr.fillSprite(TFT_BLACK);
-    luaGfxRecorderEnable(false);
     String gameErr;
     for (int i = 0; i < 40; i++) {
       drawLongBlowGame(&spr, &blowData, &gameErr);
@@ -328,7 +326,6 @@ TEST_CASE("drawPEPDisplay recorded frame (race game, long blows) == legacy direc
   bool compared = false;
   for (int attempt = 0; attempt < 64 && !compared; attempt++) {
     spr.fillSprite(TFT_BLACK);
-    luaGfxRecorderEnable(false);
     String gameErr;
     drawLongBlowGame(&spr, &blowData, &gameErr);
     REQUIRE(gameErr.isEmpty());
@@ -384,7 +381,6 @@ TEST_CASE("drawPEPDisplay recorded frame (race game, short blows) == legacy dire
   bool compared = false;
   for (int attempt = 0; attempt < 64 && !compared; attempt++) {
     spr.fillSprite(TFT_BLACK);
-    luaGfxRecorderEnable(false);
     String gameErr;
     drawShortBlowGame(&spr, &blowData, &gameErr);
     REQUIRE(gameErr.isEmpty());
@@ -432,7 +428,6 @@ TEST_CASE("drawTrampolineDisplay recorded frame (race game) == legacy direct fra
   bool compared = false;
   for (int attempt = 0; attempt < 64 && !compared; attempt++) {
     spr.fillSprite(TFT_BLACK);
-    luaGfxRecorderEnable(false);
     String gameErr;
     drawTrampolineGame(&spr, &jumpData, &gameErr);
     REQUIRE(gameErr.isEmpty());
