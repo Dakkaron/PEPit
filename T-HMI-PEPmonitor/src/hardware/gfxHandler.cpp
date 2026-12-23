@@ -1875,8 +1875,15 @@ void checkKeyboard(DISPLAY_T* display, String* output, uint32_t maxCharacters, u
   }
 }
 
+// Message/error frames own their whole panel frame (fill + text + chrome +
+// present), so they record unconditionally — the fork body stays as the
+// recorder-OOM fallback, never a message-less frame. print() draws at the raw
+// cursor ignoring datum; L_BASELINE nets gfxDrawString's free-font baseline
+// shift (the [shaded]-proven pattern), and println's '\n' advances textsize *
+// Font5x7Fixed.yAdvance (8) — the second line sits one advance below.
 void checkFailWithMessage(String message) {
-  if (!message.isEmpty()) {
+  if (message.isEmpty()) return;
+  if (!gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024)) {
     tft.fillScreen(TFT_BLACK);
     while (true) {
       spr.fillSprite(TFT_BLACK);
@@ -1889,10 +1896,25 @@ void checkFailWithMessage(String message) {
       handleSerial();
     };
   }
+  tft.fillScreen(TFT_BLACK);
+  const bool savedChromeFlag = gfxChromeRecord3D;
+  gfxChromeRecord3D = true;
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  while (true) {
+    gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
+    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "FEHLER:", 1, 32,
+                      spr.textcolor, 1, L_BASELINE);
+    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, message.c_str(), 1, 40,
+                      spr.textcolor, 1, L_BASELINE);
+    doSystemTasks();
+    presentRecordedFrame3D();
+    handleSerial();
+  }
 }
 
 void checkSoftFailWithMessage(String message, uint8_t textSize) {
-  if (!message.isEmpty()) {
+  if (message.isEmpty()) return;
+  if (!gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024)) {
     tft.fillScreen(TFT_BLACK);
     spr.fillSprite(TFT_BLACK);
     spr.setCursor(1, 30);
@@ -1901,16 +1923,43 @@ void checkSoftFailWithMessage(String message, uint8_t textSize) {
     spr.println(message);
     spr.pushSpriteFast(0, 0);
     delay(5000);
+    return;
   }
+  tft.fillScreen(TFT_BLACK);
+  const bool savedChromeFlag = gfxChromeRecord3D;
+  gfxChromeRecord3D = true;
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
+  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "FEHLER:", 1, 30,
+                    spr.textcolor, textSize, L_BASELINE);
+  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, message.c_str(), 1,
+                    30 + (int32_t)textSize * 8, spr.textcolor, textSize, L_BASELINE);
+  presentRecordedFrame3D();
+  gfx2d::gfxRecorderReset(rec);
+  gfxChromeRecord3D = savedChromeFlag;
+  delay(5000);
 }
 
 void displayFullscreenMessage(String message, uint8_t textSize) {
-  spr.fillSprite(TFT_BLACK);
+  if (!gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024)) {
+    spr.fillSprite(TFT_BLACK);
+    doSystemTasks();
+    spr.setCursor(1, 30);
+    spr.setTextSize(textSize);
+    spr.println(message);
+    spr.pushSpriteFast(0, 0);
+    return;
+  }
+  const bool savedChromeFlag = gfxChromeRecord3D;
+  gfxChromeRecord3D = true;
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
   doSystemTasks();
-  spr.setCursor(1, 30);
-  spr.setTextSize(textSize);
-  spr.println(message);
-  spr.pushSpriteFast(0, 0);
+  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, message.c_str(), 1, 30,
+                    spr.textcolor, textSize, L_BASELINE);
+  presentRecordedFrame3D();
+  gfx2d::gfxRecorderReset(rec);
+  gfxChromeRecord3D = savedChromeFlag;
 }
 
 static bool touchPressed = false;

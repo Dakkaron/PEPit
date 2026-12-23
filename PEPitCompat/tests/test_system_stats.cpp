@@ -31,6 +31,7 @@
 #include "gfxHandler.hpp"
 #include "hardware/MyFont.h"
 #include "hardware/powerHandler.h"
+#include "systemStateHandler.h"
 #include "physioProtocolHandler.h"
 #include "systemconfig.h"
 #include "test_helpers.h"
@@ -293,6 +294,83 @@ TEST_CASE("charging display frame: recorded strip present == fork sprite pixels"
         ((m0 >> 12) & 1) != ((m1 >> 12) & 1)) {
       continue;
     }
+
+    int diffs = 0;
+    int firstX = -1, firstY = -1;
+    for (int y = 0; y < kStatsH; y++) {
+      for (int x = 0; x < kStatsW; x++) {
+        if (x >= 60 && x <= 135 && y >= 9 && y <= 20) continue;  // FPS text region
+        const uint16_t a = ref[(size_t)y * kStatsW + x];
+        const uint16_t b = sdl_tft_buffer[(size_t)y * kStatsW + x];
+        if (a != b) {
+          diffs++;
+          if (firstX < 0) {
+            firstX = x;
+            firstY = y;
+          }
+        }
+      }
+    }
+    INFO("attempt " << attempt << ": " << diffs << " diffs, first at (" << firstX
+                    << "," << firstY << ")");
+    REQUIRE(diffs == 0);
+    compared = true;
+  }
+  REQUIRE(compared);
+
+  systemConfig.devServer = savedDevServer;
+  gfx2d::gfx2dAppRecorderRelease();
+}
+
+TEST_CASE("fullscreen message frame: recorded strip present == fork sprite pixels",
+          "[gfx][message]") {
+  auto root = pepit_test::makeSdRoot("fullscreen_message");
+  seedStatsFixtures(root);
+  SprGuard g;
+  ChromeFlagGuard flagGuard;
+  gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
+  initSDLBuffer();
+  REQUIRE(sdl_tft_buffer != nullptr);
+  const bool savedDevServer = systemConfig.devServer;
+  systemConfig.devServer = false;
+  // Pre-attach so the function's own attach is idempotent-true: an OOM
+  // fallback to the fork body would trivially "pass" the pixel compare.
+  REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
+
+  bool compared = false;
+  for (int attempt = 0; attempt < 64 && !compared; attempt++) {
+    // Fork reference: displayFullscreenMessage's fork body (fill + chrome +
+    // println at (1,30) size 2).
+    spr.fillSprite(TFT_BLACK);
+    gfxChromeRecord3D = false;
+    doSystemTasks();
+    spr.setCursor(1, 30);
+    spr.setTextSize(2);
+    spr.println("Spiel wird geladen");
+    const uint32_t m0 = millis();
+    std::vector<uint16_t> ref((size_t)kStatsW * kStatsH);
+    REQUIRE(spr.getPointer() != nullptr);
+    std::memcpy(ref.data(), spr.getPointer(), ref.size() * sizeof(uint16_t));
+
+    // Recorded: the real production function (attaches + owns the flag,
+    // strip-presents into the panel buffer).
+    std::memset(sdl_tft_buffer, 0xCD, (size_t)kStatsW * kStatsH * sizeof(uint16_t));
+    displayFullscreenMessage("Spiel wird geladen", 2);
+    const uint32_t m1 = millis();
+
+    if (((m0 >> 9) & 1) != ((m1 >> 9) & 1) || ((m0 >> 10) & 1) != ((m1 >> 10) & 1) ||
+        ((m0 >> 12) & 1) != ((m1 >> 12) & 1)) {
+      continue;
+    }
+
+    // Sentinel: the strip present overwrote every panel pixel (an empty
+    // recorder would leave the 0xCD fill visible).
+    int sentinelPixels = 0;
+    for (size_t i = 0; i < (size_t)kStatsW * kStatsH; i++) {
+      if (sdl_tft_buffer[i] == 0xCD) sentinelPixels++;
+    }
+    INFO("attempt " << attempt << ": sentinel pixels: " << sentinelPixels);
+    REQUIRE(sentinelPixels == 0);
 
     int diffs = 0;
     int firstX = -1, firstY = -1;
