@@ -55,6 +55,10 @@ struct Sprite {
 Sprite& gfxSpriteAt(int16_t handle);
 bool gfxSpriteCreated(int16_t handle);
 int16_t gfxSpriteFindFree();
+// Finds n consecutive free slots and reserves them (empty owned records):
+// findFree skips them, so a later run load can't split a reserved range and
+// no other allocator can hand the same slots out. gfxSpriteFree releases.
+int16_t gfxSpriteFindFreeRun(int16_t n);
 void gfxSpriteFree(Sprite& s);
 
 // BMP options (mirror gfxHandler.hpp FLIPPED_H/V, DITHER_TRANSPARENCY).

@@ -297,6 +297,26 @@ int16_t gfxSpriteFindFree() {
   return -1;
 }
 
+int16_t gfxSpriteFindFreeRun(int16_t n) {
+  if (n <= 0) return -1;
+  for (int16_t start = 0; start + n <= GFX2D_SPRITE_LIMIT; start++) {
+    bool ok = true;
+    for (int16_t i = 0; i < n; i++) {
+      if (g_sprites[start + i].pixels != nullptr) {
+        ok = false;
+        break;
+      }
+    }
+    if (!ok) continue;
+    for (int16_t i = 0; i < n; i++) {
+      g_sprites[start + i].pixels = (uint16_t*)calloc(1, 2);
+      g_sprites[start + i].owned = true;
+    }
+    return start;
+  }
+  return -1;
+}
+
 void gfxSpriteFree(Sprite& s) {
   if (s.owned && s.pixels) {
     free(s.pixels);
