@@ -102,7 +102,12 @@ uint32_t runProfileSelection() {
         executionLog = new char[1];
         executionLog[0] = '\0';
       }
-      while (displayExecutionList(&forkText, executionLog, &errorMessage)) {
+      while (true) {
+        // Per-frame recorder clear: displayExecutionList records without a BG,
+        // so without this the previous context's ops leak into the first frame
+        // and ops accumulate across iterations until the budget starts dropping.
+        gfx2d::gfxRecBG(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
+        if (!displayExecutionList(&forkText, executionLog, &errorMessage)) break;
         uint32_t ms = millis();
         checkFailWithMessage(errorMessage);
         lastMs = ms;
