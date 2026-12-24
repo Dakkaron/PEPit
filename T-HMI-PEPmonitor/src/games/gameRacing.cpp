@@ -18,25 +18,12 @@ static uint8_t nitro;
 static String racerGamePath;
 static String racerGameIniPath;
 
-static TFT_eSprite playerCarSprite[] =    {TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft),
-                                           TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft)};
-static TFT_eSprite pitstopCarSprite[] =   {TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft)};
-static TFT_eSprite pitstopWheelSprite =    TFT_eSprite(&tft);
-static TFT_eSprite enemyCarSprite[][4] = {{TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft)},
-                                          {TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft)},
-                                          {TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft)},
-                                          {TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft)}};
-static TFT_eSprite nitroLSprite =          TFT_eSprite(&tft);
-static TFT_eSprite nitroSSprite =          TFT_eSprite(&tft);
-static TFT_eSprite nitroEffectSprite[] =  {TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft)};
-
-// gfx2d sprite mirrors of the fork sprite assets: the recorded path blits from
-// these slots; the TFT_eSprite arrays above only feed the width()/height()
-// queries. Slots are allocated once per game load and kept for the
-// process lifetime; the load sites reload them in place (gfxSpriteLoad*
-// frees the old pixels first). The gfx2d pool has no per-game ownership,
-// so a finished game's slots stay claimed until it loads again — a
-// transitional footprint.
+// gfx2d sprite slots for the race assets — the only sprite storage (the fork
+// TFT_eSprite mirrors are gone). Slots are allocated once per game load and
+// kept for the process lifetime; the load sites reload them in place
+// (gfxSpriteLoad* frees the old pixels first). The gfx2d pool has no
+// per-game ownership, so a finished game's slots stay claimed until it loads
+// again — a transitional footprint.
 static int32_t playerCarGfxSlot[10] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
 static int32_t pitstopCarGfxSlot[4] = {-1, -1, -1, -1};
 static int32_t pitstopWheelGfxSlot = -1;
@@ -56,10 +43,17 @@ static void allocRaceGfxSlots() {
   for (int16_t i = 0; i < 5; i++) nitroEffectGfxSlot[i] = run >= 0 ? run + i : -1;
 }
 
+// Sprite dimensions: the fork read width()/height() off its TFT_eSprite; the
+// slot carries the same w/h (the two loaders are golden-proven identical).
+// gfxSpriteAt resolves out-of-range handles to an empty record, so a failed
+// claim reads 0 — the fork's uncreated-sprite value.
+static int32_t raceSpriteW(int32_t slot) { return gfx2d::gfxSpriteAt(slot).w; }
+static int32_t raceSpriteH(int32_t slot) { return gfx2d::gfxSpriteAt(slot).h; }
+
 // key < 0 => the fork's opaque pushToSprite; else its keyed (transparent)
 // variant. A negative slot drops the sprite (pool exhausted or load failed);
 // gfxBlitSprite no-ops on null pixels anyway.
-static void raceBlit(ForkTextState* display, TFT_eSprite& sp, int32_t slot,
+static void raceBlit(ForkTextState* display, int32_t slot,
                      int32_t x, int32_t y, int32_t key) {
   if (slot < 0) return;
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
@@ -127,50 +121,24 @@ void initGames_racing(String gamePath, GameConfig* gameConfig, String* errorMess
                                 (racerGamePath + "gfx/nitroEffect.bmp").c_str(), 0, 0x0000);
   }
   for (int8_t i=0; i<4; i++) {
-    loadBmp(&pitstopCarSprite[i], racerGamePath + "gfx/car"+i+"_top.bmp", FLIPPED_H);
     raceLoadGfx(pitstopCarGfxSlot[i], racerGamePath + "gfx/car"+i+"_top.bmp", FLIPPED_H);
-    loadBmp(&pitstopWheelSprite, racerGamePath + "gfx/wheel.bmp");
     raceLoadGfx(pitstopWheelGfxSlot, racerGamePath + "gfx/wheel.bmp", 0);
-    loadBmp(&enemyCarSprite[i][0], racerGamePath + "gfx/car"+i+"_0_0.bmp");
     raceLoadGfx(enemyCarGfxSlot[i][0], racerGamePath + "gfx/car"+i+"_0_0.bmp", 0);
-    loadBmp(&enemyCarSprite[i][1], racerGamePath + "gfx/car"+i+"_0.75.bmp");
     raceLoadGfx(enemyCarGfxSlot[i][1], racerGamePath + "gfx/car"+i+"_0.75.bmp", 0);
-    loadBmp(&enemyCarSprite[i][2], racerGamePath + "gfx/car"+i+"_0.5.bmp");
     raceLoadGfx(enemyCarGfxSlot[i][2], racerGamePath + "gfx/car"+i+"_0.5.bmp", 0);
-    loadBmp(&enemyCarSprite[i][3], racerGamePath + "gfx/car"+i+"_0.25.bmp");
     raceLoadGfx(enemyCarGfxSlot[i][3], racerGamePath + "gfx/car"+i+"_0.25.bmp", 0);
   }
-  TFT_eSprite* nitroSpriteRefs[] = { // Reload player anim at the beginning of the round
-    &nitroEffectSprite[0],
-    &nitroEffectSprite[1],
-    &nitroEffectSprite[2],
-    &nitroEffectSprite[3],
-    &nitroEffectSprite[4],
-  };
-  loadBmpAnim(nitroSpriteRefs, racerGamePath + "gfx/nitroEffect.bmp", 5);
-  loadBmp(&nitroLSprite, racerGamePath + "gfx/nitroL.bmp");
   raceLoadGfx(nitroLGfxSlot, racerGamePath + "gfx/nitroL.bmp", 0);
-  loadBmp(&nitroSSprite, racerGamePath + "gfx/nitroS.bmp");
   raceLoadGfx(nitroSGfxSlot, racerGamePath + "gfx/nitroS.bmp", 0);
-  loadBmp(&playerCarSprite[0], racerGamePath + "gfx/car0_0_0.bmp");
   raceLoadGfx(playerCarGfxSlot[0], racerGamePath + "gfx/car0_0_0.bmp", 0);
-  loadBmp(&playerCarSprite[1], racerGamePath + "gfx/car0_0_1.bmp");
   raceLoadGfx(playerCarGfxSlot[1], racerGamePath + "gfx/car0_0_1.bmp", 0);
-  loadBmp(&playerCarSprite[2], racerGamePath + "gfx/car0_1_0.bmp");
   raceLoadGfx(playerCarGfxSlot[2], racerGamePath + "gfx/car0_1_0.bmp", 0);
-  loadBmp(&playerCarSprite[3], racerGamePath + "gfx/car0_1_1.bmp");
   raceLoadGfx(playerCarGfxSlot[3], racerGamePath + "gfx/car0_1_1.bmp", 0);
-  loadBmp(&playerCarSprite[4], racerGamePath + "gfx/car0_1_0.bmp", FLIPPED_H);
   raceLoadGfx(playerCarGfxSlot[4], racerGamePath + "gfx/car0_1_0.bmp", FLIPPED_H);
-  loadBmp(&playerCarSprite[5], racerGamePath + "gfx/car0_1_1.bmp", FLIPPED_H);
   raceLoadGfx(playerCarGfxSlot[5], racerGamePath + "gfx/car0_1_1.bmp", FLIPPED_H);
-  loadBmp(&playerCarSprite[6], racerGamePath + "gfx/car0_2_0.bmp");
   raceLoadGfx(playerCarGfxSlot[6], racerGamePath + "gfx/car0_2_0.bmp", 0);
-  loadBmp(&playerCarSprite[7], racerGamePath + "gfx/car0_2_1.bmp");
   raceLoadGfx(playerCarGfxSlot[7], racerGamePath + "gfx/car0_2_1.bmp", 0);
-  loadBmp(&playerCarSprite[8], racerGamePath + "gfx/car0_2_0.bmp", FLIPPED_H);
   raceLoadGfx(playerCarGfxSlot[8], racerGamePath + "gfx/car0_2_0.bmp", FLIPPED_H);
-  loadBmp(&playerCarSprite[9], racerGamePath + "gfx/car0_2_1.bmp", FLIPPED_H);
   raceLoadGfx(playerCarGfxSlot[9], racerGamePath + "gfx/car0_2_1.bmp", FLIPPED_H);
 }
 
@@ -206,11 +174,11 @@ static void drawEnemyCar(ForkTextState* display, int32_t x, int32_t y, int32_t w
     } else {
       enemySpriteLevel = 3;
     }
-    TFT_eSprite* sprite = &enemyCarSprite[enemySpriteId][enemySpriteLevel];
+    int32_t slot = enemyCarGfxSlot[enemySpriteId][enemySpriteLevel];
     if (currentTurnType == TURN_RIGHT || currentTurnType == TURN_HARD_RIGHT) {
-      raceBlit(display, *sprite, enemyCarGfxSlot[enemySpriteId][enemySpriteLevel], x + w - w/7 - sprite->width()/2, y - sprite->height(), 0);
+      raceBlit(display, slot, x + w - w/7 - raceSpriteW(slot)/2, y - raceSpriteH(slot), 0);
     } else {
-      raceBlit(display, *sprite, enemyCarGfxSlot[enemySpriteId][enemySpriteLevel], x + w/7 - sprite->width()/2, y - sprite->height(), 0);
+      raceBlit(display, slot, x + w/7 - raceSpriteW(slot)/2, y - raceSpriteH(slot), 0);
     }
   }
 }
@@ -394,13 +362,13 @@ static void drawRace(ForkTextState* display, BlowData* blowData, int32_t animTim
     nitroEffectXOffset = -10;
   }
   uint32_t playerCarSpriteId = playerTurnType*2 + ((blowData->ms/200) % 2);
-  raceBlit(display, playerCarSprite[playerCarSpriteId], playerCarGfxSlot[playerCarSpriteId], 160-playerCarSprite[playerCarSpriteId].width()/2, 187-playerCarSprite[playerCarSpriteId].height(), 0x0000);
+  raceBlit(display, playerCarGfxSlot[playerCarSpriteId], 160-raceSpriteW(playerCarGfxSlot[playerCarSpriteId])/2, 187-raceSpriteH(playerCarGfxSlot[playerCarSpriteId]), 0x0000);
   if (nitro>0 && animTime <= 2000 && !(blowData->lastBlowStatus & LAST_BLOW_FAILED)) {
     uint8_t animFrame = _max(0,_min(5,(2000-animTime)/400));
-    // animFrame 5 reads one past the 5-entry mirror (the fork reads one past
-    // its sprite array too — pre-existing); drop instead of following garbage.
+    // animFrame 5 reads one past the 5-frame run (the fork indexed one past
+    // its sprite array too); drop instead of following garbage.
     int32_t effectSlot = animFrame < 5 ? nitroEffectGfxSlot[animFrame] : -1;
-    raceBlit(display, nitroEffectSprite[animFrame], effectSlot, 125 + nitroEffectXOffset, 170 + (animFrame <= 2 ? 6 : 0), 0x0000);
+    raceBlit(display, effectSlot, 125 + nitroEffectXOffset, 170 + (animFrame <= 2 ? 6 : 0), 0x0000);
   }
 }
 
@@ -418,35 +386,35 @@ void drawShortBlowGame_racing(ForkTextState* display, BlowData* blowData, String
   }
   if (animTime <= 2000 && !(blowData->lastBlowStatus & LAST_BLOW_FAILED)) {
     if (blowData->blowCount==1) {
-      raceBlit(display, pitstopWheelSprite, pitstopWheelGfxSlot, 15, 40 + animTime/40, 0x0000);
+      raceBlit(display, pitstopWheelGfxSlot, 15, 40 + animTime/40, 0x0000);
     }
     if (blowData->blowCount==2) {
-      raceBlit(display, pitstopWheelSprite, pitstopWheelGfxSlot, 85, 40 + animTime/40, 0x0000);
+      raceBlit(display, pitstopWheelGfxSlot, 85, 40 + animTime/40, 0x0000);
     }
     if (blowData->blowCount==3) {
-      raceBlit(display, pitstopWheelSprite, pitstopWheelGfxSlot, 15, 140 - animTime/40, 0x0000);
+      raceBlit(display, pitstopWheelGfxSlot, 15, 140 - animTime/40, 0x0000);
     }
     if (blowData->blowCount==4) {
-      raceBlit(display, pitstopWheelSprite, pitstopWheelGfxSlot, 85, 140 - animTime/40, 0x0000);
+      raceBlit(display, pitstopWheelGfxSlot, 85, 140 - animTime/40, 0x0000);
     }
     if (blowData->blowCount==5) {
-      raceBlit(display, pitstopCarSprite[0], pitstopCarGfxSlot[0], animTime*animTime/5000, 70, 0x0000);
+      raceBlit(display, pitstopCarGfxSlot[0], animTime*animTime/5000, 70, 0x0000);
     }
   }
   if (blowData->blowCount<1) {
-    raceBlit(display, pitstopWheelSprite, pitstopWheelGfxSlot, 15, 40, 0x0000);
+    raceBlit(display, pitstopWheelGfxSlot, 15, 40, 0x0000);
   }
   if (blowData->blowCount<2) {
-    raceBlit(display, pitstopWheelSprite, pitstopWheelGfxSlot, 85, 40, 0x0000);
+    raceBlit(display, pitstopWheelGfxSlot, 85, 40, 0x0000);
   }
   if (blowData->blowCount<3) {
-    raceBlit(display, pitstopWheelSprite, pitstopWheelGfxSlot, 15, 140, 0x0000);
+    raceBlit(display, pitstopWheelGfxSlot, 15, 140, 0x0000);
   }
   if (blowData->blowCount<4) {
-    raceBlit(display, pitstopWheelSprite, pitstopWheelGfxSlot, 85, 140, 0x0000);
+    raceBlit(display, pitstopWheelGfxSlot, 85, 140, 0x0000);
   }
   if (blowData->blowCount<5) {
-    raceBlit(display, pitstopCarSprite[0], pitstopCarGfxSlot[0], 0, 70, 0x0000);
+    raceBlit(display, pitstopCarGfxSlot[0], 0, 70, 0x0000);
   }
 }
 
@@ -497,7 +465,7 @@ void drawLongBlowGame_racing(ForkTextState* display, BlowData* blowData, String*
     display->setCursor(247, 12);
     display->setTextSize(3);
     printShaded(display, (nitro<10 ? " " : "") + String(nitro) + "x");
-    raceBlit(display, nitroSSprite, nitroSGfxSlot, 300, 5, 0x0000);
+    raceBlit(display, nitroSGfxSlot, 300, 5, 0x0000);
   }
 
   if (blowData->cycleNumber==blowData->totalCycleNumber-1 && blowData->blowCount==blowData->totalLongBlowRepetitions+blowData->totalEqualBlowRepetitions-1 && !savedBlows) {
@@ -516,12 +484,12 @@ void drawEqualBlowGame_racing(ForkTextState* display, BlowData* blowData, String
 void drawTrampolineGame_racing(ForkTextState* display, JumpData* jumpData, String* errorMessage) {
   static bool saved=false;
   uint8_t earnedNitro = (jumpData->jumpCount / 100);
-  int32_t bottleSpacingX = (nitroLSprite.width()+5);
+  int32_t bottleSpacingX = (raceSpriteW(nitroLGfxSlot)+5);
   for (uint8_t currentBottle=0; currentBottle<earnedNitro; currentBottle++) {
-    raceBlit(display, nitroLSprite, nitroLGfxSlot, 50 + bottleSpacingX*currentBottle, 70, 0x0000);
+    raceBlit(display, nitroLGfxSlot, 50 + bottleSpacingX*currentBottle, 70, 0x0000);
   }
-  raceBlit(display, nitroLSprite, nitroLGfxSlot, 50 + bottleSpacingX*(earnedNitro), 70, 0x0000);
-  raceFillRect(display, 50+bottleSpacingX*(earnedNitro), 70, nitroLSprite.width(), nitroLSprite.height()*(100-(jumpData->jumpCount%100))/100, 0x0000);
+  raceBlit(display, nitroLGfxSlot, 50 + bottleSpacingX*(earnedNitro), 70, 0x0000);
+  raceFillRect(display, 50+bottleSpacingX*(earnedNitro), 70, raceSpriteW(nitroLGfxSlot), raceSpriteH(nitroLGfxSlot)*(100-(jumpData->jumpCount%100))/100, 0x0000);
   if (!saved && jumpData->msLeft<0) {
     saved = true;
     nitro += earnedNitro;

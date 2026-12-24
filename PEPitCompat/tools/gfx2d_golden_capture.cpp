@@ -19,7 +19,7 @@
 #include "Arduino.h"
 #include "TFT_eSPI.h"
 #include "SD_MMC.h"
-#include "gfxHandler.hpp"  // fillTriangle, loadBmp, drawSprite, drawSpriteScaled/Transformed
+#include "fork_sprite_ref.hpp"  // loadBmp, drawSprite, drawSpriteScaled/Transformed (fork reference)
 #include "sdHandler.h"     // invalidateFileCaches
 #include "hardware/MyFont.h"  // Font5x7Fixed (const => internal linkage per TU)
 #include "golden_scenes.hpp"

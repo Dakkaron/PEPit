@@ -19,6 +19,7 @@
 #include "Arduino.h"
 #include "TFT_eSPI.h"
 #include "gfxHandler.hpp"
+#include "fork_sprite_ref.hpp"  // fork loadBmp reference
 #include "test_helpers.h"
 
 using pepit_test::makeSdRoot;
