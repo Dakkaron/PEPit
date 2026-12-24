@@ -83,6 +83,8 @@ set(ORIGINAL_SOURCES
     src/games/gameLua.h
     src/games/gameRacing.cpp
     src/games/gameRacing.h
+    src/games/monsterMigration.cpp
+    src/games/monsterMigration.hpp
 )
 
 # ============================================================

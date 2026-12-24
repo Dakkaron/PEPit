@@ -34,6 +34,7 @@ add_executable(pepit_tests
     test_lua_game_frame.cpp
     test_cpp_game_frame.cpp
     test_menu_page.cpp
+    test_monster_migration.cpp
     ${CMAKE_SOURCE_DIR}/third_party/Catch2/catch_amalgamated.cpp
 )
 
@@ -45,6 +46,7 @@ target_include_directories(pepit_tests PRIVATE
 target_compile_definitions(pepit_tests PRIVATE
     GFX2D_GOLDEN_DIR="${CMAKE_SOURCE_DIR}/tests/golden"
     GFX2D_FIXTURE_DIR="${CMAKE_SOURCE_DIR}/../SDCardContent/games/dragon/gfx"
+    MONSTER_SKELETON_SRC="${CMAKE_SOURCE_DIR}/../SDCardContent/lua/monster"
 )
 
 target_link_libraries(pepit_tests PRIVATE pepit_core)

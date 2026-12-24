@@ -6,6 +6,7 @@
 #include "gfxHandler.hpp"
 #include "pins.h"
 #include "prefsHandler.h"
+#include "games/monsterMigration.hpp"
 
 uint32_t numberOfWinScreens;
 static bool hiddenGamePresent = false;
@@ -181,6 +182,20 @@ void buildGameCache(String* errorMessage) {
       readGameConfigWithListing(gamePath, &entry.config, &ignoreErrors, &listing);
       if (!ignoreErrors.isEmpty()) {
         Serial.println(ignoreErrors);
+      }
+    }
+    if (entry.gameIniExists && entry.config.templateName == MONSTER_TEMPLATE_NAME) {
+      String migrateErrors;
+      if (migrateMonsterGame(gamePath, &migrateErrors)) {
+        listDirectoryPaths(gamePath, listing.gameDir, false);
+        listing.listedSubDir = "";
+        String reloadedErrors;
+        readGameConfigWithListing(gamePath, &entry.config, &reloadedErrors, &listing);
+        if (!reloadedErrors.isEmpty()) {
+          Serial.println(reloadedErrors);
+        }
+      } else {
+        Serial.println(migrateErrors);
       }
     }
     uint32_t gameTaskTypes = 0;
