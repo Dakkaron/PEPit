@@ -516,6 +516,11 @@ def printHelp():
     print("backupprefs                 Backs up prefs to /prefsBackup.bin on SD card.")
     print("restoreprefs                Restores prefs backup from /prefsBackup.bin on SD card.")
     print("printprefs                  Prints the content of the prefs to the terminal.")
+    print("startgame <profile> <game>  Programmatic menu selection: arms the profile and game pages")
+    print("                            to pick the first entry matching these names (case-insensitive,")
+    print("                            or a 0-based slot index), skipping the game description screen.")
+    print("                            Quote the profile if its name has a space (the game is the rest")
+    print("                            of the line); '-' or an omitted half leaves that page interactive.")
     print("delay                       Pauses the execution for a given amount of seconds.")
     print("monitor [seconds] [substring] Shows serial output passively. With seconds, stops after that many seconds; optional substring filters lines.")
     print("reset                       Reboots the PEPit and reconnects after boot")
@@ -583,6 +588,11 @@ def parseInput(inp, localRoot, pwd):
             print(f"Path not found: {newPwd}")
     elif cmd == "printprefs":
         res = issueCommand("dumpnamespaces", b"")
+        if res:
+            print(res.decode("utf-8", "ignore"))
+    elif cmd == "startgame":
+        # Names, not paths: the line must reach the device untouched (a game name can hold spaces)
+        res = issueCommand("startgame", inp[len(cmd):].strip())
         if res:
             print(res.decode("utf-8", "ignore"))
     elif cmd == "clearprefs":

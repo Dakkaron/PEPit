@@ -289,9 +289,14 @@ Three ways to drive it, in increasing automation:
    the default data dir `PEPitCompat/data/` has a `games` symlink into
    `SDCardContent/games/`, so your game is already there.
 2. **Direct game start (autonav)** —
-   `./build/pepit_compat --profile "PEP S" --game "Soccer Penalty"`. The shim
-   auto-navigates profile → game → rotate screens for you; you still play.
-   Use a profile whose tasks exercise the game (e.g. `PEP S` in
+   `./build/pepit_compat --profile "PEP S" --game "Soccer Penalty"`. The
+   firmware resolves profile → game programmatically (the selection page returns
+   the slot its name matches — no simulated taps) and skips the game description
+   screen; you still play. This is firmware-side (`src/autoSelection.h`), so it
+   works on the device too: `startgame "PEP S" "Soccer Penalty"` over serial
+   (filemanager.py passes it through untouched). A name without spaces needs no
+   quotes; when the profile name has one, quote it, since the game name is the
+   rest of the line. Use a profile whose tasks exercise the game (e.g. `PEP S` in
    `PEPitCompat/data/profiles.ini`: 10× pepLong 5 s 110/200 + pepShort,
    3 cycles).
 3. **Headless + MCP** — the [PEPitMCP](../PEPitMCP/README.md) server spawns

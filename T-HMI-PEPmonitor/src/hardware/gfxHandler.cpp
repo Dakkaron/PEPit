@@ -9,6 +9,7 @@
 #include "systemStateHandler.h"
 #include "hardware/wifiHandler.h"
 #include "systemconfig.h"
+#include "autoSelection.h"
 #include "joystickHandler.h"
 #include "hardware/engine3d.hpp"
 #include "hardware/panel.hpp"
@@ -420,6 +421,8 @@ int16_t displayGameSelection(ForkTextState* display, uint16_t nr, uint32_t requi
     lastMs = ms;
     ms = millis();
     handleSerial();
+    int32_t autoSelection = checkAutoSelection(AUTO_STAGE_GAME, selectionNames, nr);
+    if (autoSelection != -1) return autoSelection;
     int32_t previousJoystickSelection = joystickSelection;
     boolean joystickSelected = updateJoystickSelection(&joystickSelection, nr-1);
     if (joystickSelection != previousJoystickSelection && joystickSelection >= 0
@@ -683,6 +686,9 @@ bool displayGameDescription(ForkTextState* display, String gamePath) {
   int32_t dragRemainder = 0;
   int32_t lastTouchY = -1;
   bool touchPressed = false;
+  // The touch that selected the game may still be down on a button: only
+  // start reacting to touches after one whole frame without any touch.
+  bool touchArmed = false;
   int32_t focusedButton = isJoystickPresent() ? 1 : -1;
   boolean joystickClickUnlocked = false;
   boolean joystickMoved = false;
@@ -696,6 +702,10 @@ bool displayGameDescription(ForkTextState* display, String gamePath) {
 
   while (true) {
     handleSerial();
+
+    if (!isTouchInZone(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT)) {
+      touchArmed = true;
+    }
 
     if (isJoystickPresent()) {
       float x;
@@ -722,7 +732,7 @@ bool displayGameDescription(ForkTextState* display, String gamePath) {
       }
     }
 
-    if (touch.pressed()) {
+    if (touchArmed && touch.pressed()) {
       int32_t tx = touch.X();
       int32_t ty = touch.Y();
       if (isTouchInZone(DESCRIPTION_CANCEL_X, DESCRIPTION_BUTTON_Y, DESCRIPTION_CANCEL_WIDTH, DESCRIPTION_BUTTON_HEIGHT)) {
@@ -818,6 +828,8 @@ int16_t displayProfileSelection(ForkTextState* display, uint16_t nr, String* err
     lastMs = ms;
     ms = millis();
     handleSerial();
+    int32_t autoSelection = checkAutoSelection(AUTO_STAGE_PROFILE, selectionNames, nr);
+    if (autoSelection != -1) return autoSelection;
     if (systemupdateAvailableStatus == FIRMWARE_UPDATE_CHECK_RUNNING) {
       String throbber = "";
       uint32_t throbNr = (millis()/300L)%4;

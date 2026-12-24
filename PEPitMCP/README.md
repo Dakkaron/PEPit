@@ -10,6 +10,7 @@ game console — and run it fully headless.
 |---|---|
 | `pepit_session_start` | Start a headless emulated session (`SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy ./build/pepit_compat`) |
 | `pepit_session_status` | Report whether the session is running and the current system state |
+| `pepit_select` | Arm the firmware's programmatic profile/game selection (case-insensitive names or 0-based slot index, no simulated touch) |
 | `pepit_screenshot` | Capture the current framebuffer and return it as MCP image content the agent can see |
 | `pepit_touch_start` | Touch down at display coordinates (`x`: 0–320, `y`: 0–240) |
 | `pepit_touch_move` | Move / drag the touch while pressed |
@@ -30,7 +31,8 @@ pepit_compat (C++ SDL2 emulator)  ←  reads /tmp/pepit_control once per frame
 MCP server reads frame → encodes PNG (Pillow) → returns image content
 ```
 
-- Control channel: control file `/tmp/pepit_control` (commands: `TOUCH_DOWN|TOUCH_MOVE|TOUCH_UP`, `JOYSTICK <adcX> <adcY> <btn>`, `PRESSURE <rawUnits>`, `SHOT`, `QUIT`).
+- Control channel: control file `/tmp/pepit_control` (commands: `TOUCH_DOWN|TOUCH_MOVE|TOUCH_UP`, `JOYSTICK <adcX> <adcY> <btn>`, `PRESSURE <rawUnits>`, `SELECT <profile> <game>`, `SHOT`, `QUIT`).
+  - `SELECT` arms the firmware's programmatic selection (the same capability as the `--profile`/`--game` flags and the serial `startgame` command): the next selection page returns the slot its entry name matches — no simulated taps, and an auto-selected game skips its description screen. First token = profile, rest of the line = game; quote the profile (`SELECT "PEP S" "Monster Catcher"`) when it contains a space. `-` or an omitted half leaves that stage interactive.
   - Concurrency protocol: the emulator claims the file with an atomic `rename()`, reads all lines, then removes it; the server appends new commands via a temp file + atomic `rename()`. Commands can therefore never be torn or silently lost.
   - `PRESSURE` takes the *raw* post-tare sensor value (the emulator divides by `65 × taskTargetStrength` to get percent, so a 100 % blow of a 30 target = 195000). `pepit_set_pressure` converts the agent-friendly percent scale to raw units automatically.
   - `pepit_touch_start` / `pepit_touch_stop` wait until the file is consumed (delivery acknowledged) before returning.

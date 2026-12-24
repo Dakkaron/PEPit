@@ -15,6 +15,7 @@
 #include "constants.h"
 #include "updateHandler.h"
 #include "systemStateHandler.h"
+#include "autoSelection.h"
 #include "hardware/joystickHandler.h"
 
 #define INHALE_ICON_PATH "/gfx/inhale.bmp"
@@ -44,7 +45,7 @@ void runGameSelection(uint32_t requiredTaskTypes, bool showGameDescription) {
       int16_t gameId = displayGameSelection(&forkText, numberOfGames, requiredTaskTypes, &errorMessage);
       gamePath = getGamePath(gameId, requiredTaskTypes, &errorMessage);
       checkFailWithMessage(errorMessage);
-      if (gameId == HIDDEN_GAME_ID || !showGameDescription || displayGameDescription(&forkText, gamePath)) {
+      if (gameId == HIDDEN_GAME_ID || !showGameDescription || consumeAutoSelectionMatch(AUTO_STAGE_GAME) || displayGameDescription(&forkText, gamePath)) {
         break;
       }
     }

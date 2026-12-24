@@ -5,6 +5,7 @@ Tools:
   - pepit_session_start   : start the headless peppit_compat child process
   - pepit_session_status  : current session state (running / system state)
   - pepit_screenshot      : capture framebuffer -> image content for the agent
+  - pepit_select          : arm programmatic profile/game selection (no taps)
   - pepit_touch_start     : touch down at (x, y) display coordinates (0-320 / 0-240)
   - pepit_touch_move      : touch move / drag while down
   - pepit_touch_stop      : touch up
@@ -186,8 +187,10 @@ server = MCPServer(name="pepit_compat", version="0.1.0")
 
 @server.tool(name="pepit_session_start", description="Start a headless emulated PEPit session (pepit_compat via SDL dummy driver). "
               "Optional profile/game drop straight into a game: pass the profile name (profiles.ini `name`) or 0-based "
-              "slot index, and the game name (gameconfig.ini `name`) or 0-based slot index. Without them the session "
-              "stops at the profile-selection menu for manual navigation.")
+              "slot index, and the game name (gameconfig.ini `name`) or 0-based slot index. These are resolved by the "
+              "firmware itself (case-insensitive names), and a game resolved this way skips its description screen. "
+              "Without them the session stops at the profile-selection menu for manual navigation; "
+              "pepit_select arms the same capability after launch.")
 def pepit_session_start(data_dir: str = "/tmp/opencode/pepit_data",
                         profile: str | None = None,
                         game: str | None = None) -> str:
@@ -225,6 +228,17 @@ def pepit_session_status() -> str:
     return json.dumps({"running": running, "systemState": state})
 
 
+@server.tool(name="pepit_select", description="Arm the firmware's programmatic menu selection (the same capability as --profile/--game and the serial command 'startgame'): the selection page returns the slot whose entry name matches, with no simulated touch, and a game resolved this way skips its description screen. Names are matched case-insensitively against the page entries, or as a 0-based slot index; '-' leaves that stage interactive. Quoting is handled here, so a name containing a space works. Takes effect on the next selection page shown (a page already displayed re-checks on each loop iteration).")
+def pepit_select(profile: str, game: str = "-") -> str:
+    if not _child_running():
+        return "Session not running"
+    # The control-file line splits at the first space, so a profile name holding
+    # one has to be quoted for the parser to keep it whole.
+    profile_arg = f'"{profile}"' if " " in profile else profile
+    ok = _write_control_acked(f"SELECT {profile_arg} {game}")
+    return f"Selection armed: profile={profile!r} game={game!r}" + ("" if ok else " (WARNING: not confirmed received)")
+
+
 @server.tool(name="pepit_screenshot", description="Capture a screenshot of the emulated PEPit screen and return it as image content for the agent.")
 def pepit_screenshot() -> Any:
     img = _capture_image()
@@ -251,11 +265,21 @@ def pepit_touch_stop() -> str:
     return "Touch up" + ("" if ok else " (WARNING: not confirmed received)")
 
 
-@server.tool(name="pepit_joystick_control", description="Control the emulated joystick: axis values in ADC space (center 32768, extremes 0/65535) and button (0=pressed, 1=released).")
+# The physical joystick is mounted 90 degrees rotated, so the firmware maps raw adc_y to
+# GetJoystickX() and raw adc_x (inverted) to GetJoystickY(). The tool stays in raw ADC space
+# (that is the wire protocol); it reports the derived game-facing values so a caller can see
+# which channel a deflection actually reaches instead of guessing.
+def _game_facing_axes(adc_x: int, adc_y: int) -> tuple[float, float]:
+    return (adc_y - 32768) / 32768, -(adc_x - 32768) / 32768
+
+
+@server.tool(name="pepit_joystick_control", description="Control the emulated joystick. x and y are raw ADC channels (center 32768, extremes 0/65535) - NOT the axes lua games see: the physical joystick is mounted 90 degrees rotated, so GetJoystickX() reads channel y and GetJoystickY() reads channel x inverted (firmware applies a 0.05 deadzone to both). To steer a game laterally, deflect channel y. button: true = pressed. The result reports the game-facing values as well.")
 def pepit_joystick_control(x: int, y: int, button_pressed: bool) -> str:
     btn = 0 if button_pressed else 1
     _write_control(f"JOYSTICK {x} {y} {btn}")
-    return f"Joystick set to adc=({x}, {y}) button_pressed={button_pressed}"
+    jx, jy = _game_facing_axes(x, y)
+    return (f"Joystick adc=({x}, {y}) button_pressed={button_pressed} -> "
+            f"game-facing GetJoystickXY=({jx:.3f}, {jy:.3f})")
 
 
 @server.tool(name="pepit_set_pressure", description="Set the emulated air-pressure sensor value. 0 = idle, ~32.5 = ~50% of target, ~65 = ~100% of target. A blow counts once its duration exceeds the task's target duration while above the minimum pressure.")

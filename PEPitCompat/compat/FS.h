@@ -42,7 +42,7 @@ public:
     // Read operations
     uint8_t read();                                    // Read single byte
     size_t read(uint8_t* buffer, size_t len);          // Read bytes into buffer
-    void readBytes(char* buffer, size_t len);          // Read bytes as chars (for INI parsing)
+    size_t readBytes(char* buffer, size_t len);        // Read bytes as chars, returns count read (for INI parsing)
     size_t readBytesUntil(char term, char* buffer, size_t len);  // Read until terminator (for prefs parsing)
     
     // Write operations

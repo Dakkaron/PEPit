@@ -373,8 +373,14 @@ extern "C" bool panelPresentRectI80(int32_t x, int32_t y, int32_t w, int32_t h,
   panelInTransaction = panelLockTransaction;
   end_tft_write();
   if (!ok) {
-    i80Broken = true;
-    Serial.println("panel i80: transfer stalled");
+    Serial.println("panel i80: transfer stalled, re-init panel and retry i80");
+    // A stalled transfer leaves the panel mid-RAMWR with a truncated, possibly
+    // odd-length data stream; the following command stream can then be read one
+    // byte out of frame (a colour byte 0x01 is SWRESET). Re-running the reset +
+    // init sequence re-establishes the panel instead of leaving it blank. The
+    // fork falls back to legacy pushes afterwards; this driver has no fallback
+    // path, so i80Broken stays clear and the next present retries i80.
+    panelInit();
   }
   return ok;
 }

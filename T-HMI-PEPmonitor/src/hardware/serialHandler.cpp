@@ -3,6 +3,8 @@
 #include "prefsHandler.h"
 #include "powerHandler.h"
 #include "sdHandler.h"
+#include "autoSelection.h"
+#include "hardware/panel.hpp"
 
 static uint8_t* blockBuffer = nullptr;
 
@@ -341,6 +343,13 @@ void handleRm(Transport& t) {
   invalidateFileCaches();
 }
 
+// startgame <profile> <game> arms the menu stages for programmatic selection. The
+// profile may be quoted when it contains a space; the rest of the line is the game.
+// "-" or a missing half leaves that stage interactive (see armFromSelectionLine).
+void handleStartGame(Transport& t) {
+  armFromSelectionLine(t.readLine().c_str());
+}
+
 void handleCommands(Transport& t, CommandReader& commandReader) {
   if (t.available() > 0) {
     char charRead = (char) t.read();
@@ -380,8 +389,17 @@ void handleCommands(Transport& t, CommandReader& commandReader) {
     } else if (strcasecmp(commandReader.buffer, "restoreprefs ") == 0) {
       t.println("Called restoring prefs");
       restorePrefsBackup();
+    } else if (strcasecmp(commandReader.buffer, "startgame ") == 0) {
+      handleStartGame(t);
     } else if (strcasecmp(commandReader.buffer, "reset ") == 0) {
       deepSleepReset();
+    } else if (strcasecmp(commandReader.buffer, "panelinit ") == 0) {
+      // Field diagnostic for a blank/white frozen panel: re-runs the panel
+      // software reset + init sequence without rebooting the firmware. If the
+      // picture comes back, the panel had lost its init state; if it stays
+      // blank, the fault is electrical.
+      t.println("Re-initialising TFT panel");
+      panelInit();
     }
 
     if (charRead == 32 || charRead == 0 || charRead == 10) { // Check for space, \n or \0

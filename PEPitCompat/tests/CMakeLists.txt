@@ -20,6 +20,7 @@ add_executable(pepit_tests
     test_manometer_display.cpp
     test_execution_log.cpp
     test_game_selection.cpp
+    test_auto_selection.cpp
     test_time_handling.cpp
     test_matrix.cpp
     test_engine3d.cpp

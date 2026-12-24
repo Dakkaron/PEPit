@@ -39,21 +39,29 @@ jobs:
           SDL_VIDEODRIVER: dummy
           SDL_AUDIODRIVER: dummy
         run: |
-          # Watchdog: if the suite stalls (ctest TIMEOUT kills without any
-          # output), dump every test-process thread's wait stack so the stall
-          # location lands in the log instead of a bare timeout.
+          # Watchdog: fires on exactly the condition ctest would act on — a test
+          # process older than the per-test timeout below (ctest kills those
+          # without child output), so the stall location lands in the log.
+          CTEST_TIMEOUT=120
           (
-            for i in $(seq 1 55); do sleep 2; done
-            for p in $(pgrep -f 'build/tests/pepit_tests'); do
-              echo "=== watchdog: native backtraces of pid $p ==="
-              timeout 30 sudo gdb --batch --quiet -ex "set pagination off" -ex "thread apply all bt" -ex "detach" -ex "quit" -p "$p" 2>&1
-              for t in /proc/$p/task/*; do
-                echo "--- thread $t wchan: $(cat /proc/$t/wchan 2>/dev/null)"
+            while sleep 10; do
+              for p in $(pgrep -f 'build/tests/pepit_tests'); do
+                et=$(ps -o etime= -p "$p" 2>/dev/null | tr -d ' ')
+                [ -z "$et" ] && continue
+                secs=$(echo "$et" | awk -F'[-:]' '{ if (NF==4) print ($1*86400+$2*3600+$3*60+$4); else if (NF==3) print ($1*3600+$2*60+$3); else if (NF==2) print ($1*60+$2); else print $1 }')
+                if [ "$secs" -ge "$CTEST_TIMEOUT" ]; then
+                  echo "=== watchdog: pid $p alive ${secs}s >= ctest per-test timeout ${CTEST_TIMEOUT}s ==="
+                  timeout 30 sudo gdb --batch --quiet -ex "set pagination off" -ex "thread apply all bt" -ex "detach" -ex "quit" -p "$p" 2>&1
+                  for t in /proc/$p/task/*; do
+                    echo "--- thread $t wchan: $(cat /proc/$t/wchan 2>/dev/null)"
+                  done
+                  exit 0
+                fi
               done
             done
           ) > /tmp/pepit_watchdog.log 2>&1 &
           WD=$!
-          ctest --test-dir build --output-on-failure \
+          ctest --test-dir build --timeout $CTEST_TIMEOUT --output-on-failure \
             --output-junit build/test-report.xml | tee /tmp/pepit_ctest.log
           RC=$?
           kill $WD 2>/dev/null
