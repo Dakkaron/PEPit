@@ -9,11 +9,6 @@
 extern TFT_eSPI tft;
 extern TFT_eSprite spr;
 
-// Transitional chrome->recorder migration flag: when a migrated context sets
-// it, chrome helpers (drawSystemStats and friends) record gfx2d ops on the
-// OVER layer instead of drawing on spr. Goes away with the legacy fork path.
-extern bool gfxChromeRecord3D;
-
 #define FLIPPED_H 0x01
 #define FLIPPED_V 0x02
 #define DITHER_TRANSPARENCY 0x04

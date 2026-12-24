@@ -82,12 +82,6 @@ uint32_t runProfileSelection() {
       // per frame through luaFrameStart), chrome records OVER, and the frame
       // strip-presents.
       gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
-      const bool savedChromeFlag = gfxChromeRecord3D;
-      gfxChromeRecord3D = true;
-      struct ProgMenuGuard {
-        bool savedChrome;
-        ~ProgMenuGuard() { gfxChromeRecord3D = savedChrome; }
-      } progMenuGuard{savedChromeFlag};
       while (displayProgressionMenu(&spr, &errorMessage)) {
         checkFailWithMessage(errorMessage);
         lastMs = ms;
@@ -106,12 +100,6 @@ uint32_t runProfileSelection() {
       // The execution list owns its whole frame (content + chrome + present) —
       // record it while the recorder attaches.
       gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
-      const bool savedChromeFlag = gfxChromeRecord3D;
-      gfxChromeRecord3D = true;
-      struct ExecListFlagGuard {
-        bool saved;
-        ~ExecListFlagGuard() { gfxChromeRecord3D = saved; }
-      } execListFlagGuard{savedChromeFlag};
       spr.fillSprite(TFT_BLACK);
       spr.pushSpriteFast(0,0);
       tft.fillScreen(TFT_BLACK);
@@ -239,11 +227,9 @@ float manometerDialMbar(const BlowData& b) {
 void drawManometerModeDisplay() {
   quiesceWorld3DBlit3D(); // pending 3D-frame pipeline work would race with these direct writes
   // Recorder-only whole frame: attach the recorder (dormant outside Lua games),
-  // record the dial/cue UNDER + chrome OVER, strip-present, then restore state
-  // so unmigrated contexts and the next frame start clean.
+  // record the dial/cue UNDER + chrome OVER, strip-present, then reset so the
+  // next frame starts clean.
   gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
-  bool savedChromeFlag = gfxChromeRecord3D;
-  gfxChromeRecord3D = true;
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   const uint8_t under = gfx2d::GFX2D_LAYER_UNDER;
   gfx2d::gfxRecBG(rec, under, TFT_BLACK);
@@ -303,7 +289,6 @@ void drawManometerModeDisplay() {
   doSystemTasks();
   presentRecordedFrame3D();
   gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
-  gfxChromeRecord3D = savedChromeFlag;
 }
 
 // Whole-frame recorder path: the game records its 2D ops (Lua games via the
@@ -314,8 +299,6 @@ void drawManometerModeDisplay() {
 static void drawInhalationDisplayRecorded() {
   gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
   setWorld3DStrip3D(true);
-  bool savedChromeFlag = gfxChromeRecord3D;
-  gfxChromeRecord3D = true;
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   gfx2d::gfxRecorderReset(rec);
   String errorMessage;
@@ -345,7 +328,6 @@ static void drawInhalationDisplayRecorded() {
   doSystemTasks();
   blitWorld3DFrame3D(&spr);
   gfx2d::gfxRecorderReset(rec);
-  gfxChromeRecord3D = savedChromeFlag;
   setWorld3DStrip3D(false);
 }
 
@@ -387,8 +369,6 @@ static void drawInhaleExhaleIconsRecorded(BlowData* blowData) {
 static void drawPEPDisplayRecorded() {
   gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
   setWorld3DStrip3D(true);
-  bool savedChromeFlag = gfxChromeRecord3D;
-  gfxChromeRecord3D = true;
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   gfx2d::gfxRecorderReset(rec);
   beginWorld3DFill3D(&spr);
@@ -432,7 +412,6 @@ static void drawPEPDisplayRecorded() {
   doSystemTasks();
   blitWorld3DFrame3D(&spr);
   gfx2d::gfxRecorderReset(rec);
-  gfxChromeRecord3D = savedChromeFlag;
   setWorld3DStrip3D(false);
 }
 
@@ -446,8 +425,6 @@ void drawPEPDisplay() {
 static void drawTrampolineDisplayRecorded() {
   gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
   setWorld3DStrip3D(true);
-  bool savedChromeFlag = gfxChromeRecord3D;
-  gfxChromeRecord3D = true;
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   gfx2d::gfxRecorderReset(rec);
   beginWorld3DFill3D(&spr);
@@ -474,7 +451,6 @@ static void drawTrampolineDisplayRecorded() {
   doSystemTasks();
   blitWorld3DFrame3D(&spr);
   gfx2d::gfxRecorderReset(rec);
-  gfxChromeRecord3D = savedChromeFlag;
   setWorld3DStrip3D(false);
 }
 
@@ -557,12 +533,6 @@ static void drawFinished() {
       // Chrome is drawn before the present (the original presented it a frame
       // late; the static frame is unchanged).
       gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
-      const bool savedChromeFlag = gfxChromeRecord3D;
-      gfxChromeRecord3D = true;
-      struct WinScreenLoopGuard {
-        bool savedChrome;
-        ~WinScreenLoopGuard() { gfxChromeRecord3D = savedChrome; }
-      } winScreenLoopGuard{savedChromeFlag};
       while (displayWinScreen(&spr, &errorMessage) && millis() < winscreenTimeout) {
         checkFailWithMessage(errorMessage);
         doSystemTasks();
@@ -597,12 +567,6 @@ static void drawFinished() {
     if (updateIconSlot >= 0) gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(updateIconSlot), "/gfx/systemupdate.bmp", 0, 0x0000);
 
     gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
-    const bool savedChromeFlag = gfxChromeRecord3D;
-    gfxChromeRecord3D = true;
-    struct WinScreenTailGuard {
-      bool savedChrome;
-      ~WinScreenTailGuard() { gfxChromeRecord3D = savedChrome; }
-    } winScreenTailGuard{savedChromeFlag};
 
     const bool updateAvailable = (getSystemUpdateAvailableStatus() == FIRMWARE_UPDATE_AVAILABLE);
     const uint32_t modalShowMs = updateAvailable ? (millis() + SHOW_SYSTEM_UPDATE_ON_WINSCREEN_TIMEOUT) : 0;
@@ -724,12 +688,6 @@ void displayPhysioRotateScreen() {
   }
 
   gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
-  const bool savedChromeFlag = gfxChromeRecord3D;
-  gfxChromeRecord3D = true;
-  struct RotateScreenGuard {
-    bool savedChrome;
-    ~RotateScreenGuard() { gfxChromeRecord3D = savedChrome; }
-  } rotateScreenGuard{savedChromeFlag};
 
   uint32_t displayOkButtonMs = millis() + 5000;
   boolean joystickLocked = getJoystickButton();

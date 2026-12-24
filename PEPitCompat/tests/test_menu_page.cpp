@@ -1,7 +1,8 @@
 /*
- * PEPitCompat — game-selection page parity: the recorded page (gfxRec* ops
- * strip-presented into the panel buffer) must equal the fork page drawn on
- * spr. Exercises the menu infrastructure: keyed menu-sprite mirrors (0xf81f
+ * PEPitCompat — game-selection page parity: the recorded page ops must
+ * strip-present into the panel buffer exactly as they replay full-frame
+ * (Step 5b: the fork page path is gone; the replay is the reference).
+ * Exercises the menu infrastructure: keyed menu-sprite mirrors (0xf81f
  * load-bake + blit key), the word-wrapped name stack (BC_DATUM centering),
  * and the selection highlight fillRects. requiredTaskTypes=0 matches any
  * non-hidden game, so the fixtures are minimal.
@@ -113,10 +114,6 @@ struct SprGuard {
   ~SprGuard() { spr.deleteSprite(); }
 };
 
-struct ChromeFlagGuard {
-  ~ChromeFlagGuard() { gfxChromeRecord3D = false; }
-};
-
 void seedMenuFixtures(const std::filesystem::path& root) {
   // Two visible games; the long names exercise the word-wrap stack (>13
   // chars). Logo background = 0xf81f (magenta) — the menu sprite key, so the
@@ -159,12 +156,11 @@ void seedProfileFixtures(const std::filesystem::path& root) {
 
 }  // namespace
 
-TEST_CASE("game selection page: recorded strip present == fork page pixels",
+TEST_CASE("game selection page: recorded strip present == full-frame replay",
           "[gfx][menu]") {
   auto root = pepit_test::makeSdRoot("menu_page");
   seedMenuFixtures(root);
   SprGuard g;
-  ChromeFlagGuard flagGuard;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
@@ -179,24 +175,22 @@ TEST_CASE("game selection page: recorded strip present == fork page pixels",
   // Page content is static (fixed names/logos, no millis-driven text) — no
   // blink retry window needed; one shot per direction.
   for (uint32_t joystickSelection : {0u, 1u, 5u}) {
-    // Pass A: the fork page on spr.
-    spr.fillSprite(TFT_BLACK);
-    gfxChromeRecord3D = false;
-    drawGameSelectionPage(&spr, 0, 2, true, true, 0, joystickSelection, &err);
-    REQUIRE(err.isEmpty());
-    std::vector<uint16_t> ref((size_t)kMenuW * kMenuH);
-    REQUIRE(spr.getPointer() != nullptr);
-    std::memcpy(ref.data(), spr.getPointer(), ref.size() * sizeof(uint16_t));
-
-    // Pass B: the recorded page strip-presented into the panel buffer.
-    std::memset(sdl_tft_buffer, 0xCD, (size_t)kMenuW * kMenuH * sizeof(uint16_t));
-    gfxChromeRecord3D = true;
+    // Pass A: the page's recorded ops replayed full-frame (single pass, no
+    // band clipping) — the reference for the strip present.
     gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
     gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
     drawGameSelectionPage(&spr, 0, 2, true, true, 0, joystickSelection, &err);
     REQUIRE(err.isEmpty());
+    std::vector<uint16_t> ref((size_t)kMenuW * kMenuH, 0);
+    gfx2d::Target refTarget = gfx2d::makeTarget(ref.data(), (int16_t)kMenuW, (int16_t)kMenuH);
+    gfx2d::gfxReplay(rec, refTarget, gfx2d::GFX2D_PASS_UNDER | gfx2d::GFX2D_PASS_OVER, 0);
+
+    // Pass B: the recorded page strip-presented into the panel buffer.
+    std::memset(sdl_tft_buffer, 0xCD, (size_t)kMenuW * kMenuH * sizeof(uint16_t));
+    gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
+    drawGameSelectionPage(&spr, 0, 2, true, true, 0, joystickSelection, &err);
+    REQUIRE(err.isEmpty());
     presentRecordedFrame3D();
-    gfxChromeRecord3D = false;
 
     int sentinelPixels = 0;
     for (size_t i = 0; i < (size_t)kMenuW * kMenuH; i++) {
@@ -233,12 +227,11 @@ TEST_CASE("game selection page: recorded strip present == fork page pixels",
   gfx2d::gfx2dAppRecorderRelease();
 }
 
-TEST_CASE("profile selection page: recorded strip present == fork page pixels",
+TEST_CASE("profile selection page: recorded strip present == full-frame replay",
           "[gfx][menuprofile]") {
   auto root = pepit_test::makeSdRoot("menu_profile_page");
   seedProfileFixtures(root);
   SprGuard g;
-  ChromeFlagGuard flagGuard;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
@@ -255,22 +248,19 @@ TEST_CASE("profile selection page: recorded strip present == fork page pixels",
   // retry window needed.
   for (uint8_t status : {FIRMWARE_UPDATE_NOT_AVAILABLE, FIRMWARE_UPDATE_AVAILABLE}) {
     for (uint32_t joystickSelection : {0u, 1u}) {
-      spr.fillSprite(TFT_BLACK);
-      gfxChromeRecord3D = false;
-      drawProfileSelectionPage(&spr, 0, 2, true, true, status, joystickSelection, &err);
-      REQUIRE(err.isEmpty());
-      std::vector<uint16_t> ref((size_t)kMenuW * kMenuH);
-      REQUIRE(spr.getPointer() != nullptr);
-      std::memcpy(ref.data(), spr.getPointer(), ref.size() * sizeof(uint16_t));
-
-      std::memset(sdl_tft_buffer, 0xCD, (size_t)kMenuW * kMenuH * sizeof(uint16_t));
-      gfxChromeRecord3D = true;
       gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
       gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
       drawProfileSelectionPage(&spr, 0, 2, true, true, status, joystickSelection, &err);
       REQUIRE(err.isEmpty());
+      std::vector<uint16_t> ref((size_t)kMenuW * kMenuH, 0);
+      gfx2d::Target refTarget = gfx2d::makeTarget(ref.data(), (int16_t)kMenuW, (int16_t)kMenuH);
+      gfx2d::gfxReplay(rec, refTarget, gfx2d::GFX2D_PASS_UNDER | gfx2d::GFX2D_PASS_OVER, 0);
+
+      std::memset(sdl_tft_buffer, 0xCD, (size_t)kMenuW * kMenuH * sizeof(uint16_t));
+      gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
+      drawProfileSelectionPage(&spr, 0, 2, true, true, status, joystickSelection, &err);
+      REQUIRE(err.isEmpty());
       presentRecordedFrame3D();
-      gfxChromeRecord3D = false;
 
       int sentinelPixels = 0;
       for (size_t i = 0; i < (size_t)kMenuW * kMenuH; i++) {
@@ -313,7 +303,6 @@ TEST_CASE("datetime digit selector: recorded strip present == fork pixels",
           "[gfx][datetime]") {
   auto root = pepit_test::makeSdRoot("datetime_selector");
   SprGuard g;
-  ChromeFlagGuard flagGuard;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
@@ -322,21 +311,36 @@ TEST_CASE("datetime digit selector: recorded strip present == fork pixels",
   // Static content (fixed digit, no touch on host) — no retry window needed.
   for (int32_t value : {0, 15, 23}) {
     int32_t digit = value;
+    // Pass A: fork reference — the raw primitives the recorded ops mirror
+    // 1:1 (box + digit text + the up/down triangles that fall inside
+    // min/max). CC_DATUM/size 2/primary text, as displayDigitSelector sets.
     spr.fillSprite(TFT_BLACK);
-    gfxChromeRecord3D = false;
-    displayDigitSelector(&digit, 0, 23, 2, 10, 105);
-    REQUIRE(digit == value);  // no touch => no change
+    spr.setTextDatum(CC_DATUM);
+    spr.setTextSize(2);
+    spr.setTextColor(COLOR_BUTTON_PRIMARY_TEXT);
+    String digitString = String(value);
+    if (digitString.length() < 2) digitString = "0" + digitString;
+    spr.fillRect(10, 105, 50, 50, COLOR_BUTTON_PRIMARY_FRAME);
+    spr.fillRect(12, 107, 46, 46, COLOR_BUTTON_PRIMARY);
+    spr.drawString(digitString, 35, 122);
+    if (value < 23) {
+      spr.fillTriangle(10, 100, 35, 70, 60, 100, COLOR_BUTTON_PRIMARY_FRAME);
+      spr.fillTriangle(14, 98, 35, 73, 56, 98, COLOR_BUTTON_PRIMARY);
+    }
+    if (value > 0) {
+      spr.fillTriangle(10, 160, 35, 185, 60, 160, COLOR_BUTTON_PRIMARY_FRAME);
+      spr.fillTriangle(14, 162, 35, 183, 56, 162, COLOR_BUTTON_PRIMARY);
+    }
     std::vector<uint16_t> ref((size_t)kMenuW * kMenuH);
     REQUIRE(spr.getPointer() != nullptr);
     std::memcpy(ref.data(), spr.getPointer(), ref.size() * sizeof(uint16_t));
 
     std::memset(sdl_tft_buffer, 0xCD, (size_t)kMenuW * kMenuH * sizeof(uint16_t));
-    gfxChromeRecord3D = true;
     gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
     gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
     displayDigitSelector(&digit, 0, 23, 2, 10, 105);
+    REQUIRE(digit == value);  // no touch => no change
     presentRecordedFrame3D();
-    gfxChromeRecord3D = false;
 
     int sentinelPixels = 0;
     for (size_t i = 0; i < (size_t)kMenuW * kMenuH; i++) {
@@ -371,7 +375,7 @@ TEST_CASE("datetime digit selector: recorded strip present == fork pixels",
   gfx2d::gfx2dAppRecorderRelease();
 }
 
-TEST_CASE("game description frame: recorded strip present == fork pixels",
+TEST_CASE("game description frame: recorded strip present == full-frame replay",
           "[gfx][description]") {
   auto root = pepit_test::makeSdRoot("game_description");
   // A game with a scrollable description: # (size 2), - (bullet), * (yellow
@@ -386,7 +390,6 @@ TEST_CASE("game description frame: recorded strip present == fork pixels",
   pepit_test::writeSdFile(root, "games/descGame/description.txt", desc);
 
   SprGuard g;
-  ChromeFlagGuard flagGuard;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
@@ -398,19 +401,18 @@ TEST_CASE("game description frame: recorded strip present == fork pixels",
   // Both focus states (which button is highlighted); static content — no blink
   // window needed.
   for (int32_t focusedButton : {0, 1}) {
-    // Pass A: the fork frame on spr (drawDescriptionFrame clears + draws).
-    gfxChromeRecord3D = false;
+    // Pass A: the frame's recorded ops (the frame helper records its own BG)
+    // replayed full-frame — the reference for the strip present.
+    gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
     drawGameDescriptionFrameForTest(&spr, gamePath, 0, focusedButton);
-    std::vector<uint16_t> ref((size_t)kMenuW * kMenuH);
-    REQUIRE(spr.getPointer() != nullptr);
-    std::memcpy(ref.data(), spr.getPointer(), ref.size() * sizeof(uint16_t));
+    std::vector<uint16_t> ref((size_t)kMenuW * kMenuH, 0);
+    gfx2d::Target refTarget = gfx2d::makeTarget(ref.data(), (int16_t)kMenuW, (int16_t)kMenuH);
+    gfx2d::gfxReplay(rec, refTarget, gfx2d::GFX2D_PASS_UNDER | gfx2d::GFX2D_PASS_OVER, 0);
 
     // Pass B: the recorded frame strip-presented into the panel buffer.
     std::memset(sdl_tft_buffer, 0xCD, (size_t)kMenuW * kMenuH * sizeof(uint16_t));
-    gfxChromeRecord3D = true;
     drawGameDescriptionFrameForTest(&spr, gamePath, 0, focusedButton);
     presentRecordedFrame3D();
-    gfxChromeRecord3D = false;
 
     int sentinelPixels = 0;
     for (size_t i = 0; i < (size_t)kMenuW * kMenuH; i++) {
@@ -447,14 +449,13 @@ TEST_CASE("game description frame: recorded strip present == fork pixels",
   gfx2d::gfx2dAppRecorderRelease();
 }
 
-TEST_CASE("execution list frame: recorded strip present == fork pixels",
+TEST_CASE("execution list frame: recorded strip present == full-frame replay",
           "[gfx][execlist]") {
   auto root = pepit_test::makeSdRoot("exec_list");
   // Arrow sprites (keyed 0xf81f background, like the menu logos).
   pepit_test::writeSdFile(root, "gfx/arrow_up.bmp", makeBmp(24, 24, 255, 0, 255, 200, 200, 40));
   pepit_test::writeSdFile(root, "gfx/arrow_down.bmp", makeBmp(24, 24, 255, 0, 255, 40, 200, 200));
   SprGuard g;
-  ChromeFlagGuard flagGuard;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
@@ -473,21 +474,22 @@ TEST_CASE("execution list frame: recorded strip present == fork pixels",
                "OtherProfile;2026-12-22;09:00;5;0;3000\n";
 
   String err;
-  // Pass A: the fork frame on spr.
-  gfxChromeRecord3D = false;
+  // Pass A: the list's recorded ops replayed full-frame (the list records no
+  // BG of its own — the zero-filled reference stands in for the black).
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  gfx2d::gfxRecorderReset(rec);
   displayExecutionList(&spr, log, &err);
   REQUIRE(err.isEmpty());
-  std::vector<uint16_t> ref((size_t)kMenuW * kMenuH);
-  REQUIRE(spr.getPointer() != nullptr);
-  std::memcpy(ref.data(), spr.getPointer(), ref.size() * sizeof(uint16_t));
+  std::vector<uint16_t> ref((size_t)kMenuW * kMenuH, 0);
+  gfx2d::Target refTarget = gfx2d::makeTarget(ref.data(), (int16_t)kMenuW, (int16_t)kMenuH);
+  gfx2d::gfxReplay(rec, refTarget, gfx2d::GFX2D_PASS_UNDER | gfx2d::GFX2D_PASS_OVER, 0);
 
   // Pass B: the recorded frame strip-presented into the panel buffer.
   std::memset(sdl_tft_buffer, 0xCD, (size_t)kMenuW * kMenuH * sizeof(uint16_t));
-  gfxChromeRecord3D = true;
+  gfx2d::gfxRecorderReset(rec);
   displayExecutionList(&spr, log, &err);
   REQUIRE(err.isEmpty());
   presentRecordedFrame3D();
-  gfxChromeRecord3D = false;
 
   int sentinelPixels = 0;
   for (size_t i = 0; i < (size_t)kMenuW * kMenuH; i++) {
@@ -539,7 +541,6 @@ TEST_CASE("win screen frame content: recorded gfx2d == fork spr reference",
   pepit_test::writeSdFile(root, "gfx/winscreen_test.bmp", makeBmp(320, 240, 0, 200, 0, 200, 0, 0));
   pepit_test::writeSdFile(root, "gfx/systemupdate.bmp", makeBmp(16, 16, 0, 0, 0, 255, 255, 0));
   SprGuard g;
-  ChromeFlagGuard flagGuard;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
@@ -646,7 +647,6 @@ TEST_CASE("rotate screen frame content: recorded gfx2d shows image, text/button 
   // (makeBmp fg rect: x in [80, 240), y in [60, 180)).
   pepit_test::writeSdFile(root, "gfx/rotate_test.bmp", makeBmp(320, 240, 0, 0, 0, 0, 255, 0));
   SprGuard g;
-  ChromeFlagGuard flagGuard;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
@@ -737,7 +737,6 @@ TEST_CASE("rotate screen OK button latches across recorded frames",
   auto root = pepit_test::makeSdRoot("rotate_screen_latch");
   pepit_test::writeSdFile(root, "gfx/rotate_test.bmp", makeBmp(320, 240, 0, 0, 0, 0, 255, 0));
   SprGuard g;
-  ChromeFlagGuard flagGuard;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
@@ -791,7 +790,6 @@ TEST_CASE("rotate screen OK button latches across recorded frames",
 TEST_CASE("touch calibration frames: recorded circle == fork reference, text renders, panel fed",
           "[gfx][calibration][content]") {
   SprGuard g;
-  ChromeFlagGuard flagGuard;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);

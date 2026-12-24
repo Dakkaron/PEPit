@@ -30,13 +30,13 @@ static TFT_eSprite nitroLSprite =          TFT_eSprite(&tft);
 static TFT_eSprite nitroSSprite =          TFT_eSprite(&tft);
 static TFT_eSprite nitroEffectSprite[] =  {TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft), TFT_eSprite(&tft)};
 
-// gfx2d sprite mirrors of the fork sprite assets: the recorded path (frame
-// flag set) blits from these slots, the legacy path from the TFT_eSprite
-// arrays above. Slots are allocated once per game load and kept for the
+// gfx2d sprite mirrors of the fork sprite assets: the recorded path blits from
+// these slots; the TFT_eSprite arrays above only feed the width()/height()
+// queries. Slots are allocated once per game load and kept for the
 // process lifetime; the load sites reload them in place (gfxSpriteLoad*
 // frees the old pixels first). The gfx2d pool has no per-game ownership,
 // so a finished game's slots stay claimed until it loads again — a
-// transitional footprint, cleaned up with the legacy path.
+// transitional footprint.
 static int32_t playerCarGfxSlot[10] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
 static int32_t pitstopCarGfxSlot[4] = {-1, -1, -1, -1};
 static int32_t pitstopWheelGfxSlot = -1;
@@ -57,74 +57,50 @@ static void allocRaceGfxSlots() {
 }
 
 // key < 0 => the fork's opaque pushToSprite; else its keyed (transparent)
-// variant. A negative slot drops the sprite on the recorded path (pool
-// exhausted or load failed); gfxBlitSprite no-ops on null pixels anyway.
+// variant. A negative slot drops the sprite (pool exhausted or load failed);
+// gfxBlitSprite no-ops on null pixels anyway.
 static void raceBlit(DISPLAY_T* display, TFT_eSprite& sp, int32_t slot,
                      int32_t x, int32_t y, int32_t key) {
-  if (gfxChromeRecord3D) {
-    if (slot < 0) return;
-    gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
-    if (key < 0) {
-      gfx2d::gfxRecBlit(rec, gfx2d::GFX2D_LAYER_UNDER, slot, x, y, -1, 1.0f,
-                        0, 0, -1, -1, 0);
-    } else {
-      gfx2d::gfxRecBlit(rec, gfx2d::GFX2D_LAYER_UNDER, slot, x, y, key, 1.0f,
-                        0, 0, -1, -1, GFX2D_TRANSP_MASK);
-    }
+  if (slot < 0) return;
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  if (key < 0) {
+    gfx2d::gfxRecBlit(rec, gfx2d::GFX2D_LAYER_UNDER, slot, x, y, -1, 1.0f,
+                      0, 0, -1, -1, 0);
   } else {
-    if (key < 0) {
-      sp.pushToSprite(display, x, y);
-    } else {
-      sp.pushToSprite(display, x, y, (uint16_t)key);
-    }
+    gfx2d::gfxRecBlit(rec, gfx2d::GFX2D_LAYER_UNDER, slot, x, y, key, 1.0f,
+                      0, 0, -1, -1, GFX2D_TRANSP_MASK);
   }
 }
 
 // Road-geometry draws: float coords truncate exactly like the fork call they
 // replace (the fork takes int32 args, so the conversion happens at the call).
 static void raceHLine(DISPLAY_T* display, int32_t x, int32_t y, float w, uint32_t color) {
-  if (gfxChromeRecord3D) {
-    int32_t wi = (int32_t)w;
-    // Fork drawFastHLine clips off-screen rows to no-ops; skip them so the
-    // 4096-op frame budget survives the race's negative-mY tunnel rows.
-    if (wi <= 0 || y < 0 || y >= 240 || x >= 320 || x + wi <= 0) return;
-    gfx2d::gfxRecHLine(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, x, y,
-                       wi, color);
-  } else {
-    display->drawFastHLine(x, y, w, color);
-  }
+  int32_t wi = (int32_t)w;
+  // Fork drawFastHLine clips off-screen rows to no-ops; skip them so the
+  // 4096-op frame budget survives the race's negative-mY tunnel rows.
+  if (wi <= 0 || y < 0 || y >= 240 || x >= 320 || x + wi <= 0) return;
+  gfx2d::gfxRecHLine(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, x, y,
+                     wi, color);
 }
 
 static void raceVLine(DISPLAY_T* display, int32_t x, int32_t y, float h, uint32_t color) {
-  if (gfxChromeRecord3D) {
-    int32_t hi = (int32_t)h;
-    if (hi <= 0 || x < 0 || x >= 320 || y >= 240 || y + hi <= 0) return;
-    gfx2d::gfxRecVLine(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, x, y,
-                       hi, color);
-  } else {
-    display->drawFastVLine(x, y, h, color);
-  }
+  int32_t hi = (int32_t)h;
+  if (hi <= 0 || x < 0 || x >= 320 || y >= 240 || y + hi <= 0) return;
+  gfx2d::gfxRecVLine(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, x, y,
+                     hi, color);
 }
 
 static void racePixel(DISPLAY_T* display, int32_t x, int32_t y, uint32_t color) {
-  if (gfxChromeRecord3D) {
-    if (x < 0 || x >= 320 || y < 0 || y >= 240) return;
-    // No PIXEL op in the recorder; a 1x1 fill is pixel-identical.
-    gfx2d::gfxRecFillRect(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
-                          x, y, 1, 1, color);
-  } else {
-    display->drawPixel(x, y, color);
-  }
+  if (x < 0 || x >= 320 || y < 0 || y >= 240) return;
+  // No PIXEL op in the recorder; a 1x1 fill is pixel-identical.
+  gfx2d::gfxRecFillRect(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
+                        x, y, 1, 1, color);
 }
 
 static void raceFillRect(DISPLAY_T* display, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color) {
-  if (gfxChromeRecord3D) {
-    if (w <= 0 || h <= 0 || x >= 320 || y >= 240 || x + w <= 0 || y + h <= 0) return;
-    gfx2d::gfxRecFillRect(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
-                          x, y, w, h, color);
-  } else {
-    display->fillRect(x, y, w, h, color);
-  }
+  if (w <= 0 || h <= 0 || x >= 320 || y >= 240 || x + w <= 0 || y + h <= 0) return;
+  gfx2d::gfxRecFillRect(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
+                        x, y, w, h, color);
 }
 
 static void raceLoadGfx(int32_t& slot, const String& path, uint8_t options) {
@@ -279,31 +255,21 @@ void legacy_drawRace_tunnel(DISPLAY_T* display, float x, int32_t y, float w, int
   raceHLine(display, x-w*0.2, y-wallHeight, w*1.4, (roadYOffset/6) % 2 ? 0x5AEB : 0x8410);
 
   if (drawMountain) {
-    if (gfxChromeRecord3D) {
-      // Constant-color bands: FillRects are pixel-identical to the per-row
-      // HLines the fork draws (nothing intervenes) at a fraction of the
-      // recorded-op cost — the loop form would blow the 4096-op frame budget.
-      int32_t top = (int32_t)(y - wallHeight);
-      int32_t leftW = (int32_t)(x - w*0.2);
-      int32_t rightX = (int32_t)(x + w*1.2);
-      int32_t bandTop = top < 0 ? 0 : top;
-      int32_t bandBot = y > 240 ? 240 : y;
-      if (bandBot > bandTop) {
-        raceFillRect(display, 0, bandTop, leftW, bandBot - bandTop, 0x7bef);
-        raceFillRect(display, rightX, bandTop, 320 - rightX, bandBot - bandTop, 0x7bef);
-      }
-      int32_t skyH = top > 240 ? 240 : top;
-      if (skyH > 0) {
-        raceFillRect(display, 0, 0, 320, skyH, 0x7bef);
-      }
-    } else {
-      for (int32_t mY = 0; mY<y-wallHeight; mY++) {
-        raceHLine(display, 0, mY, 320, 0x7bef);
-      }
-      for (int32_t mY = y-wallHeight; mY<y; mY++) {
-        raceHLine(display, 0, mY, x-w*0.2, 0x7bef);
-        raceHLine(display, x+w*1.2, mY, 320, 0x7bef);
-      }
+    // Constant-color bands: FillRects are pixel-identical to the per-row
+    // HLines the fork draws (nothing intervenes) at a fraction of the
+    // recorded-op cost — the loop form would blow the 4096-op frame budget.
+    int32_t top = (int32_t)(y - wallHeight);
+    int32_t leftW = (int32_t)(x - w*0.2);
+    int32_t rightX = (int32_t)(x + w*1.2);
+    int32_t bandTop = top < 0 ? 0 : top;
+    int32_t bandBot = y > 240 ? 240 : y;
+    if (bandBot > bandTop) {
+      raceFillRect(display, 0, bandTop, leftW, bandBot - bandTop, 0x7bef);
+      raceFillRect(display, rightX, bandTop, 320 - rightX, bandBot - bandTop, 0x7bef);
+    }
+    int32_t skyH = top > 240 ? 240 : top;
+    if (skyH > 0) {
+      raceFillRect(display, 0, 0, 320, skyH, 0x7bef);
     }
   }
 
@@ -519,19 +485,17 @@ void drawLongBlowGame_racing(DISPLAY_T* display, BlowData* blowData, String* err
     display->print(" ");
   }
   display->print(currentPosition);
-  if (gfxChromeRecord3D) {
-    // The conditional pad + print() collapse to one string at the raw cursor —
-    // print() ignores datum, so L_BASELINE nets the gfxDrawString baseline
-    // shift to zero (the printShaded pattern); the size mirrors the
-    // setTextSize(4) the fork path runs above.
-    String position;
-    if (currentPosition<10) {
-      position += " ";
-    }
-    position += String((int32_t)currentPosition);
-    gfx2d::gfxRecText(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
-                      position.c_str(), 260, 200, spr.textcolor, 4, L_BASELINE);
+  // The conditional pad + print() collapse to one string at the raw cursor —
+  // print() ignores datum, so L_BASELINE nets the gfxDrawString baseline
+  // shift to zero (the printShaded pattern); the size mirrors the
+  // setTextSize(4) the fork path runs above.
+  String position;
+  if (currentPosition<10) {
+    position += " ";
   }
+  position += String((int32_t)currentPosition);
+  gfx2d::gfxRecText(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
+                    position.c_str(), 260, 200, spr.textcolor, 4, L_BASELINE);
 
   if (nitro > 0) {
     display->setCursor(247, 12);

@@ -45,8 +45,6 @@
 TFT_eSPI tft = TFT_eSPI();
 TFT_eSprite spr = TFT_eSprite(&tft);
 #define SYSTEM_STATS_SPRITE_COUNT 6
-static TFT_eSprite* systemStatsSprites = nullptr;
-bool gfxChromeRecord3D = false;
 
 /* gfx2d present seam: the 2D engine calls this free function to push a rect
  * to the panel, so lib/gfx2d never includes TFT_eSPI. Thin wrapper over the
@@ -756,24 +754,14 @@ static void drawProgressBarCommon(DISPLAY_T* display, uint16_t percent, uint16_t
   } else {
     color = TFT_RED;
   }
-  if (gfxChromeRecord3D) {
-    // Recorder-only frame: the bar records OVER (it paints over the game/3D
-    // frame). The claim is skipped — the coverage mask is inert in strip mode.
-    // fillWidth < 2 records a negative-width fill; the gfx2d kernel drops it,
-    // like the fork's empty loop.
-    gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
-    gfx2d::gfxRecDrawRect(rec, gfx2d::GFX2D_LAYER_OVER, x, y, w, h, TFT_WHITE);
-    gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, x + 1, y + 1,
-                          (int32_t)fillWidth - 2, h - 2, color);
-    return;
-  }
-  // percent may exceed 100 (overshooting target pressure, blowing past the time
-  // limit) and the fill is meant to overdraw past the frame box, so the claim
-  // must cover the fill's actual width or the gap fill would erase the overshoot.
-  int16_t drawnW = fillWidth > w ? (int16_t)fillWidth : w;
-  claimFramebufferRect3D(display, x - 1, y - 1, drawnW + 2, h + 2);
-  display->drawRect(x, y, w, h, TFT_WHITE);
-  display->fillRect(x+1, y+1, fillWidth-2, h-2, color);
+  // The bar records OVER (it paints over the game/3D frame). The claim is
+  // skipped — the coverage mask is inert in strip mode. fillWidth < 2 records
+  // a negative-width fill; the gfx2d kernel drops it, like the fork's empty
+  // loop.
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  gfx2d::gfxRecDrawRect(rec, gfx2d::GFX2D_LAYER_OVER, x, y, w, h, TFT_WHITE);
+  gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, x + 1, y + 1,
+                        (int32_t)fillWidth - 2, h - 2, color);
 }
 
 void drawProgressBar(DISPLAY_T* display, uint16_t percent, uint16_t greenOffset, int16_t x, int16_t y, int16_t w, int16_t h) {
@@ -811,27 +799,13 @@ void printShaded(DISPLAY_T* display, String text, uint8_t shadeStrength, uint16_
 void printShaded(DISPLAY_T* display, String text, uint8_t shadeStrength, uint16_t textColor, uint16_t shadeColor) {
   int16_t x = display->getCursorX();
   int16_t y = display->getCursorY();
-  if (gfxChromeRecord3D) {
-    // print() draws at the raw cursor ignoring datum; L_BASELINE nets
-    // gfxDrawStringShaded's free-font baseline shift to zero — the same
-    // placement (proven by the [shaded] parity test). Size comes from the
-    // live textsize, which callers set explicitly.
-    gfx2d::gfxRecTextShaded(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_OVER,
-                            text.c_str(), x, y, (int8_t)shadeStrength, textColor,
-                            shadeColor, display->textsize, L_BASELINE);
-    return;
-  }
-  claimTextRect3D(display, text.c_str(), x, y);
-  display->setTextColor(shadeColor);
-  for (int16_t xOffset = -(int8_t)shadeStrength; xOffset<=shadeStrength; xOffset+=2) {
-    for (int16_t yOffset = -(int8_t)shadeStrength; yOffset<=shadeStrength; yOffset+=2) {
-      display->setCursor(x+xOffset, y+yOffset);
-      display->print(text);
-    }
-  }
-  display->setTextColor(textColor);
-  display->setCursor(x, y);
-  display->print(text);
+  // print() draws at the raw cursor ignoring datum; L_BASELINE nets
+  // gfxDrawStringShaded's free-font baseline shift to zero — the same
+  // placement (proven by the [shaded] parity test). Size comes from the
+  // live textsize, which callers set explicitly.
+  gfx2d::gfxRecTextShaded(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_OVER,
+                          text.c_str(), x, y, (int8_t)shadeStrength, textColor,
+                          shadeColor, display->textsize, L_BASELINE);
 }
 
 // Slots are keyed by content id, not by page position, so paging between pages
@@ -842,105 +816,43 @@ void printShaded(DISPLAY_T* display, String text, uint8_t shadeStrength, uint16_
 #define MENU_PROFILE_SPRITE_BASE 16
 #define MENU_PROFILE_SPRITE_COUNT 8
 #define MENU_ICON_SPRITE_BASE 24
-static String menuSpritePaths[MENU_SPRITE_COUNT_LIMIT];
-static TFT_eSprite* menuSprites = nullptr;
 // gfx2d mirror of the menu sprite pool: slotId-keyed gfx2d slots, lazy load on
-// path change (same cache key as the fork path). Recorded frames blit from
-// these; fork-presenting contexts keep menuSprites[].
+// path change. Recorded frames blit from these.
 static int32_t menuGfxSlot[MENU_SPRITE_COUNT_LIMIT] = {
     -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
     -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
 static String menuGfxPaths[MENU_SPRITE_COUNT_LIMIT];
 
-static void refreshMenuSprites() {
-  if (menuSprites == nullptr) {
-    menuSprites = (TFT_eSprite*) heap_caps_malloc(sizeof(TFT_eSprite) * MENU_SPRITE_COUNT_LIMIT, MALLOC_CAP_SPIRAM);
-    if (!menuSprites) {
-      Serial.println("Failed to allocate sprites in PSRAM!");
-      checkFailWithMessage("init: Failed to allocate sprites in PSRAM!");
-      return;
-    }
-
-    for (size_t i = 0; i < MENU_SPRITE_COUNT_LIMIT; ++i) {
-      new (&menuSprites[i]) TFT_eSprite(&tft);
-      menuSprites[i].setColorDepth(16);
-    }
-  }
-}
-
 static void refreshAndDrawMenuSprite(DISPLAY_T* display, uint32_t slotId, String path, int32_t x, int32_t y) {
-  if (gfxChromeRecord3D) {
-    // The fork loads with mask 0xf81f (key pixels baked) and blits with the
-    // same key — gfx2d mirrors both (load bake == parseBitmapLine port, key
-    // compare in panel order, B2-proven).
-    if (slotId >= MENU_SPRITE_COUNT_LIMIT) return;
-    if (!menuGfxPaths[slotId].equals(path)) {
-      if (menuGfxSlot[slotId] < 0) {
-        menuGfxSlot[slotId] = gfx2d::gfxSpriteFindFree();
-      }
-      if (menuGfxSlot[slotId] >= 0) {
-        gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(menuGfxSlot[slotId]), path.c_str(), 0, 0xf81f);
-      }
-      menuGfxPaths[slotId] = path;
+  // The fork loads with mask 0xf81f (key pixels baked) and blits with the
+  // same key — gfx2d mirrors both (load bake == parseBitmapLine port, key
+  // compare in panel order, B2-proven).
+  if (slotId >= MENU_SPRITE_COUNT_LIMIT) return;
+  if (!menuGfxPaths[slotId].equals(path)) {
+    if (menuGfxSlot[slotId] < 0) {
+      menuGfxSlot[slotId] = gfx2d::gfxSpriteFindFree();
     }
-    if (menuGfxSlot[slotId] < 0) return;
-    const gfx2d::Sprite& sp = gfx2d::gfxSpriteAt(menuGfxSlot[slotId]);
-    gfx2d::gfxRecBlit(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, menuGfxSlot[slotId],
-                      x - sp.w / 2, y - sp.h / 2, 0xf81f, 1.0f, 0, 0, -1, -1, GFX2D_TRANSP_MASK);
-    return;
+    if (menuGfxSlot[slotId] >= 0) {
+      gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(menuGfxSlot[slotId]), path.c_str(), 0, 0xf81f);
+    }
+    menuGfxPaths[slotId] = path;
   }
-  refreshMenuSprites();
-  if (!menuSpritePaths[slotId].equals(path)) {
-    Serial.print("(Re-)loading menu sprite ");
-    Serial.print(path);
-    Serial.print(" to slot ");
-    Serial.print(slotId);
-    Serial.println(".");
-    if (menuSprites[slotId].created()) {
-      menuSprites[slotId].deleteSprite();
-    }
-    if (!loadBmp(&menuSprites[slotId], path, 0, 0xf81f)) {
-      Serial.println("Failed to load sprite " + path);
-    }
-    menuSpritePaths[slotId] = path;
-  }
-  menuSprites[slotId].pushToSprite(display, x - menuSprites[slotId].width()/2, y  - menuSprites[slotId].height()/2, 0xf81f);
+  if (menuGfxSlot[slotId] < 0) return;
+  const gfx2d::Sprite& sp = gfx2d::gfxSpriteAt(menuGfxSlot[slotId]);
+  gfx2d::gfxRecBlit(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, menuGfxSlot[slotId],
+                    x - sp.w / 2, y - sp.h / 2, 0xf81f, 1.0f, 0, 0, -1, -1, GFX2D_TRANSP_MASK);
 }
 
 static void drawStringWordWrapped(DISPLAY_T* display, String string, uint32_t charsPerLine, int32_t x, int32_t y) {
-  if (gfxChromeRecord3D) {
-    // drawString honors the live datum/size (the page renderer sets BC/size 1
-    // around the call in both paths); the ops snapshot them. The word stack
-    // keeps the fork's 9px-per-line geometry verbatim.
-    gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
-    const uint16_t color = display->textcolor;
-    const uint8_t size = display->textsize;
-    const uint8_t datum = display->textdatum;
-    if (string.length()<=charsPerLine) {
-      gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, string.c_str(), x, y, color, size, datum);
-    } else {
-      int32_t wordCount = 0;
-      int32_t spacePos = 0;
-      while (spacePos >= 0) {
-        spacePos = string.indexOf(" ", spacePos+1);
-        wordCount++;
-      }
-      spacePos = -1;
-      for (int32_t i=1;i<=wordCount;i++) {
-        int32_t nextSpacePos = string.indexOf(" ", spacePos+1);
-        if (nextSpacePos==-1) {
-          nextSpacePos = string.length();
-        }
-        gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER,
-                          string.substring(spacePos+1, nextSpacePos).c_str(),
-                          x, y + (i - wordCount)*9, color, size, datum);
-        spacePos = nextSpacePos;
-      }
-    }
-    return;
-  }
+  // drawString honors the live datum/size (the page renderer sets BC/size 1
+  // around the call in both paths); the ops snapshot them. The word stack
+  // keeps the fork's 9px-per-line geometry verbatim.
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  const uint16_t color = display->textcolor;
+  const uint8_t size = display->textsize;
+  const uint8_t datum = display->textdatum;
   if (string.length()<=charsPerLine) {
-    display->drawString(string, x, y);
+    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, string.c_str(), x, y, color, size, datum);
   } else {
     int32_t wordCount = 0;
     int32_t spacePos = 0;
@@ -954,7 +866,9 @@ static void drawStringWordWrapped(DISPLAY_T* display, String string, uint32_t ch
       if (nextSpacePos==-1) {
         nextSpacePos = string.length();
       }
-      display->drawString(string.substring(spacePos+1, nextSpacePos), x, y + (i - wordCount)*9);
+      gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER,
+                        string.substring(spacePos+1, nextSpacePos).c_str(),
+                        x, y + (i - wordCount)*9, color, size, datum);
       spacePos = nextSpacePos;
     }
   }
@@ -966,8 +880,7 @@ static uint32_t selectionNumberOfSlots = 0;
 static uint32_t selectionMode = SELECTION_MODE_NO_SELECTION;
 
 void drawProfileSelectionPage(DISPLAY_T* display, uint16_t startNr, uint16_t nr, bool drawLeftArrow, bool drawRightArrow, uint8_t systemUpdateAvailableStatus, int32_t joystickSelection, String* errorMessage) {
-  refreshMenuSprites();
-  gfx2d::Gfx2DRecorder* rec = gfxChromeRecord3D ? &gfx2d::gfx2dAppRecorder() : nullptr;
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   int32_t columns = _min(4, nr);
   int32_t rows = nr>4 ? 2 : 1;
   int32_t cWidth = (290 - 10*columns) / columns;
@@ -980,19 +893,10 @@ void drawProfileSelectionPage(DISPLAY_T* display, uint16_t startNr, uint16_t nr,
         const int32_t cellX = 20 + c*(cWidth + 10);
         const int32_t cellY = 30+r*(cHeight+10);
         if (joystickSelection == profileId) {
-          if (rec) {
-            gfx2d::gfxRecFillRect(*rec, gfx2d::GFX2D_LAYER_UNDER, cellX, cellY, cWidth, cHeight, TFT_YELLOW);
-            gfx2d::gfxRecFillRect(*rec, gfx2d::GFX2D_LAYER_UNDER, cellX + 3, cellY + 3, cWidth - 6, cHeight - 6, TFT_BLUE);
-          } else {
-            display->fillRect(cellX, cellY, cWidth, cHeight, TFT_YELLOW);
-            display->fillRect(cellX + 3, cellY + 3, cWidth - 6, cHeight - 6, TFT_BLUE);
-          }
+          gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_UNDER, cellX, cellY, cWidth, cHeight, TFT_YELLOW);
+          gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_UNDER, cellX + 3, cellY + 3, cWidth - 6, cHeight - 6, TFT_BLUE);
         } else {
-          if (rec) {
-            gfx2d::gfxRecFillRect(*rec, gfx2d::GFX2D_LAYER_UNDER, cellX, cellY, cWidth, cHeight, TFT_BLUE);
-          } else {
-            display->fillRect(cellX, cellY, cWidth, cHeight, TFT_BLUE);
-          }
+          gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_UNDER, cellX, cellY, cWidth, cHeight, TFT_BLUE);
         }
         refreshAndDrawMenuSprite(display, MENU_PROFILE_SPRITE_BASE + (profileId % MENU_PROFILE_SPRITE_COUNT), selectionImagePaths[profileId], cellX + cWidth/2, cellY + cHeight/2);
         uint8_t textDatumBackup = display->getTextDatum();
@@ -1008,22 +912,14 @@ void drawProfileSelectionPage(DISPLAY_T* display, uint16_t startNr, uint16_t nr,
   if (systemUpdateAvailableStatus == FIRMWARE_UPDATE_AVAILABLE) {
     display->setTextDatum(BR_DATUM);
     display->setTextSize(1);
-    if (rec) {
-      gfx2d::gfxRecText(*rec, gfx2d::GFX2D_LAYER_UNDER, "System-Update verfügbar",
-                        SCREEN_WIDTH - 35, SCREEN_HEIGHT - 1, display->textcolor, 1, display->textdatum);
-    } else {
-      display->drawString("System-Update verfügbar", SCREEN_WIDTH - 35, SCREEN_HEIGHT - 1, GFXFF);
-    }
+    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "System-Update verfügbar",
+                      SCREEN_WIDTH - 35, SCREEN_HEIGHT - 1, display->textcolor, 1, display->textdatum);
     refreshAndDrawMenuSprite(display, MENU_ICON_SPRITE_BASE + 2, "/gfx/systemupdate.bmp", SCREEN_WIDTH - 16, SCREEN_HEIGHT - 16);
   } else if (systemUpdateAvailableStatus == FIRMWARE_UPDATE_CHECK_RUNNING) {
     display->setTextDatum(BR_DATUM);
     display->setTextSize(1);
-    if (rec) {
-      gfx2d::gfxRecText(*rec, gfx2d::GFX2D_LAYER_UNDER, "Suche System-Update...",
-                        SCREEN_WIDTH - 35, SCREEN_HEIGHT - 1, display->textcolor, 1, display->textdatum);
-    } else {
-      display->drawString("Suche System-Update...", SCREEN_WIDTH - 35, SCREEN_HEIGHT - 1, GFXFF);
-    }
+    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "Suche System-Update...",
+                      SCREEN_WIDTH - 35, SCREEN_HEIGHT - 1, display->textcolor, 1, display->textdatum);
   }
   if (drawLeftArrow) {
     refreshAndDrawMenuSprite(display, MENU_ICON_SPRITE_BASE + 3, "/gfx/arrow_left.bmp", 16, SCREEN_HEIGHT/2 + 16);
@@ -1048,22 +944,13 @@ void drawGameSelectionPage(DISPLAY_T* display, uint16_t startNr, uint16_t nr, bo
         const int32_t cellX = 20 + c*(cWidth + 10);
         const int32_t cellY = 30+r*(cHeight+10);
         if (joystickSelection == gameId) {
-          if (gfxChromeRecord3D) {
-            gfx2d::gfxRecFillRect(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
-                                  cellX, cellY, cWidth, cHeight, TFT_YELLOW);
-            gfx2d::gfxRecFillRect(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
-                                  cellX + 3, cellY + 3, cWidth - 6, cHeight - 6, TFT_BLUE);
-          } else {
-            display->fillRect(cellX, cellY, cWidth, cHeight, TFT_YELLOW);
-            display->fillRect(cellX + 3, cellY + 3, cWidth - 6, cHeight - 6, TFT_BLUE);
-          }
+          gfx2d::gfxRecFillRect(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
+                                cellX, cellY, cWidth, cHeight, TFT_YELLOW);
+          gfx2d::gfxRecFillRect(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
+                                cellX + 3, cellY + 3, cWidth - 6, cHeight - 6, TFT_BLUE);
         } else {
-          if (gfxChromeRecord3D) {
-            gfx2d::gfxRecFillRect(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
-                                  cellX, cellY, cWidth, cHeight, TFT_BLUE);
-          } else {
-            display->fillRect(cellX, cellY, cWidth, cHeight, TFT_BLUE);
-          }
+          gfx2d::gfxRecFillRect(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
+                                cellX, cellY, cWidth, cHeight, TFT_BLUE);
         }
         refreshAndDrawMenuSprite(display, MENU_GAME_SPRITE_BASE + (gameId % MENU_GAME_SPRITE_COUNT), selectionImagePaths[gameId], cellX + cWidth/2, cellY + cHeight/2);
         drawStringWordWrapped(display, selectionNames[gameId], 13, cellX + cWidth/2, cellY + cHeight - 3);
@@ -1163,23 +1050,9 @@ void freeSelectionMetadata() {
 }
 
 // Once the selection is final the menu is never drawn again before the reboot,
-// so the logo sprites and the metadata can be handed back to the heap.
-// The icon slots stay cached: they are reused by the progression menu screens.
-static void freeMenuSpriteSlots(uint32_t base, uint32_t count) {
-  if (menuSprites == nullptr) {
-    return;
-  }
-  for (uint32_t slot = base; slot < base + count; slot++) {
-    if (menuSprites[slot].created()) {
-      menuSprites[slot].deleteSprite();
-    }
-    menuSpritePaths[slot] = "";
-  }
-}
-
+// so the selection metadata can be handed back to the heap. The gfx2d icon
+// slots stay cached: they are reused by the progression menu screens.
 void freeGameSelectionResources() {
-  freeMenuSpriteSlots(MENU_GAME_SPRITE_BASE, MENU_GAME_SPRITE_COUNT);
-  freeMenuSpriteSlots(MENU_PROFILE_SPRITE_BASE, MENU_PROFILE_SPRITE_COUNT);
   freeSelectionMetadata();
 }
 
@@ -1220,12 +1093,6 @@ int16_t displayGameSelection(DISPLAY_T* display, uint16_t nr, uint32_t requiredT
   // The menu owns its whole frame (BG + page + chrome + present) — record it
   // while the recorder attaches.
   gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
-  const bool savedChromeFlag = gfxChromeRecord3D;
-  gfxChromeRecord3D = true;
-  struct MenuFlagGuard {
-    bool saved;
-    ~MenuFlagGuard() { gfxChromeRecord3D = saved; }
-  } menuFlagGuard{savedChromeFlag};
 
   while (true) {
     lastMs = ms;
@@ -1383,27 +1250,18 @@ static void buildDescriptionLines(DISPLAY_T* display, char* buffer, std::vector<
 }
 
 static void drawDescriptionButton(DISPLAY_T* display, String text, int32_t x, int32_t y, int32_t w, int32_t h, bool focused) {
-  gfx2d::Gfx2DRecorder* rec = gfxChromeRecord3D ? &gfx2d::gfx2dAppRecorder() : nullptr;
-  if (rec) {
-    gfx2d::gfxRecFillRect(*rec, gfx2d::GFX2D_LAYER_UNDER, x, y, w, h, focused ? TFT_YELLOW : COLOR_BUTTON_PRIMARY_FRAME);
-    gfx2d::gfxRecFillRect(*rec, gfx2d::GFX2D_LAYER_UNDER, x + 2, y + 2, w - 4, h - 4, COLOR_BUTTON_PRIMARY);
-  } else {
-    display->fillRect(x, y, w, h, focused ? TFT_YELLOW : COLOR_BUTTON_PRIMARY_FRAME);
-    display->fillRect(x + 2, y + 2, w - 4, h - 4, COLOR_BUTTON_PRIMARY);
-  }
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_UNDER, x, y, w, h, focused ? TFT_YELLOW : COLOR_BUTTON_PRIMARY_FRAME);
+  gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_UNDER, x + 2, y + 2, w - 4, h - 4, COLOR_BUTTON_PRIMARY);
   uint8_t datumBak = display->getTextDatum();
   display->setTextColor(COLOR_BUTTON_PRIMARY_TEXT);
   display->setFreeFont(MYFONT5x7);
   display->setTextSize(DESCRIPTION_BUTTON_TEXT_SIZE);
   display->setTextDatum(CC_DATUM);
   // With CC_DATUM, GFXFF glyphs hang below the datum, so lift it by half the glyph height.
-  if (rec) {
-    gfx2d::gfxRecText(*rec, gfx2d::GFX2D_LAYER_UNDER, text.c_str(), x + w/2,
-                      y + h/2 - DESCRIPTION_BUTTON_GLYPH_HALF_HEIGHT, display->textcolor,
-                      display->textsize, display->textdatum);
-  } else {
-    display->drawString(text, x + w/2, y + h/2 - DESCRIPTION_BUTTON_GLYPH_HALF_HEIGHT);
-  }
+  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, text.c_str(), x + w/2,
+                    y + h/2 - DESCRIPTION_BUTTON_GLYPH_HALF_HEIGHT, display->textcolor,
+                    display->textsize, display->textdatum);
   display->setTextDatum(datumBak);
 }
 
@@ -1458,12 +1316,8 @@ static void buildDescriptionScene(DISPLAY_T* display, const String& gamePath, De
 // scrollbar + the two buttons. doSystemTasks/present stay with the caller.
 static void drawDescriptionFrame(DISPLAY_T* display, const DescScene& scene,
                                  int32_t firstLine, int32_t focusedButton) {
-  gfx2d::Gfx2DRecorder* rec = gfxChromeRecord3D ? &gfx2d::gfx2dAppRecorder() : nullptr;
-  if (rec) {
-    gfx2d::gfxRecBG(*rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
-  } else {
-    display->fillSprite(TFT_BLACK);
-  }
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
   display->setTextDatum(TL_DATUM);
 
   int32_t y = DESCRIPTION_TEXT_TOP;
@@ -1471,21 +1325,13 @@ static void drawDescriptionFrame(DISPLAY_T* display, const DescScene& scene,
     display->setTextSize(scene.lines[i].fontsize);
     int32_t x = DESCRIPTION_MARGIN_LEFT;
     if (scene.lines[i].bullet) {
-      if (rec) {
-        gfx2d::gfxRecFCircle(*rec, gfx2d::GFX2D_LAYER_UNDER, x + 2, y + scene.lineHeights[i]/2, 2, TFT_WHITE);
-      } else {
-        display->fillCircle(x + 2, y + scene.lineHeights[i]/2, 2, TFT_WHITE);
-      }
+      gfx2d::gfxRecFCircle(rec, gfx2d::GFX2D_LAYER_UNDER, x + 2, y + scene.lineHeights[i]/2, 2, TFT_WHITE);
     }
     x += scene.lines[i].indent;
     for (const DescSegment& segment : scene.lines[i].segments) {
       display->setTextColor(segment.color);
-      if (rec) {
-        gfx2d::gfxRecText(*rec, gfx2d::GFX2D_LAYER_UNDER, segment.text.c_str(), x, y,
-                          display->textcolor, display->textsize, display->textdatum);
-      } else {
-        display->drawString(segment.text.c_str(), x, y);
-      }
+      gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, segment.text.c_str(), x, y,
+                        display->textcolor, display->textsize, display->textdatum);
       x += descriptionWidth(display, segment.text);
       if (segment.spaceAfter) x += descriptionWidth(display, " ");
     }
@@ -1497,11 +1343,7 @@ static void drawDescriptionFrame(DISPLAY_T* display, const DescScene& scene,
     for (int32_t i = 0; i < firstLine; i++) scrolledHeight += scene.lineHeights[i];
     int32_t thumbHeight = _max(8, scene.visibleHeight*scene.visibleHeight/scene.totalHeight);
     int32_t thumbY = DESCRIPTION_TEXT_TOP + (scene.visibleHeight - thumbHeight)*scrolledHeight/scene.totalHeight;
-    if (rec) {
-      gfx2d::gfxRecFillRect(*rec, gfx2d::GFX2D_LAYER_UNDER, DESCRIPTION_SCROLLBAR_X, thumbY, 5, thumbHeight, TFT_WHITE);
-    } else {
-      display->fillRect(DESCRIPTION_SCROLLBAR_X, thumbY, 5, thumbHeight, TFT_WHITE);
-    }
+    gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_UNDER, DESCRIPTION_SCROLLBAR_X, thumbY, 5, thumbHeight, TFT_WHITE);
   }
 
   display->setTextSize(1);
@@ -1529,12 +1371,6 @@ bool displayGameDescription(DISPLAY_T* display, String gamePath) {
   // The screen owns its whole frame (BG + description + chrome + present) —
   // record it while the recorder attaches.
   gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
-  const bool savedChromeFlag = gfxChromeRecord3D;
-  gfxChromeRecord3D = true;
-  struct MenuFlagGuard {
-    bool saved;
-    ~MenuFlagGuard() { gfxChromeRecord3D = saved; }
-  } menuFlagGuard{savedChromeFlag};
 
   while (true) {
     handleSerial();
@@ -1655,12 +1491,6 @@ int16_t displayProfileSelection(DISPLAY_T* display, uint16_t nr, String* errorMe
   // The menu owns its whole frame (BG + page + chrome + present) — record it
   // while the recorder attaches.
   gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
-  const bool savedChromeFlag = gfxChromeRecord3D;
-  gfxChromeRecord3D = true;
-  struct MenuFlagGuard {
-    bool saved;
-    ~MenuFlagGuard() { gfxChromeRecord3D = saved; }
-  } menuFlagGuard{savedChromeFlag};
 
   while (true) {
     lastMs = ms;
@@ -1726,33 +1556,10 @@ static String leftPad(String s, uint16_t len, String c) {
   return s;
 }
 
-static void initSystemStatsSprites() {
-  if (systemStatsSprites == nullptr) {
-    systemStatsSprites = (TFT_eSprite*) heap_caps_malloc(sizeof(TFT_eSprite)*SYSTEM_STATS_SPRITE_COUNT, MALLOC_CAP_SPIRAM);
-    if (!systemStatsSprites) {
-      Serial.println("Failed to allocate sprites in PSRAM!");
-      checkFailWithMessage("init: Failed to allocate sprites in PSRAM!");
-      return;
-    }
-    for (uint32_t i=0; i<SYSTEM_STATS_SPRITE_COUNT; i++) {
-      new (&systemStatsSprites[i]) TFT_eSprite(&tft);
-      systemStatsSprites[i].setColorDepth(16);
-    }
-
-    loadBmp(&systemStatsSprites[0], "/gfx/battery_low.bmp");
-    loadBmp(&systemStatsSprites[1], "/gfx/battery_half.bmp");
-    loadBmp(&systemStatsSprites[2], "/gfx/battery_full.bmp");
-    loadBmp(&systemStatsSprites[3], "/gfx/battery_charging.bmp");
-    loadBmp(&systemStatsSprites[4], "/gfx/wifi.bmp");
-    loadBmp(&systemStatsSprites[5], "/gfx/nowifi.bmp");
-  }
-}
-
 namespace {
 
-// Shared by the fork and recorded drawSystemStats paths: the page-string cache
-// and battery counters are content state, so both paths must observe the same
-// values — a per-path cache would diverge whenever a page change re-fetches at
+// The page-string cache and battery counters are content state shared across
+// frames — a per-frame reset would diverge whenever a page change re-fetches at
 // a different wall-clock minute.
 struct SystemStatsState {
   bool initialized = false;
@@ -1767,14 +1574,12 @@ SystemStatsState g_statsState;
 
 }  // namespace
 
-// Recorder mirror of drawSystemStats: same content logic and shared state, but
-// every draw becomes a gfxRec op on the OVER layer (chrome paints over the
-// game/3D frame). The claimFramebufferRect3D calls are skipped: the coverage
-// mask is inert in strip mode and the recorded OVER ops re-present over the 3D
-// bands instead. Icon sprites load raw (the fork's 2-arg loadBmp == options 0
-// / mask TFT_BLACK); the transparency key applies at blit time, matching the
-// fork's pushToSprite transp variant.
-static void drawSystemStatsRecorded() {
+// Draws battery icon, battery voltage, FPS: every draw is a gfxRec op on the
+// OVER layer (chrome paints over the game/3D frame); the recorded OVER ops
+// re-present over the 3D bands, so no coverage-mask claim is needed. Icon
+// sprites load raw (options 0 / mask TFT_BLACK); the transparency key applies
+// at blit time.
+void drawSystemStats() {
   static int16_t iconSlots[SYSTEM_STATS_SPRITE_COUNT];
   static bool iconsLoaded = false;
   if (!iconsLoaded) {
@@ -1882,100 +1687,6 @@ static void drawSystemStatsRecorded() {
       }
     } else {
       recordText(g_statsState.shownTimeString.c_str(), 64, 1); // Clock
-    }
-  }
-  g_statsState.lastMs = ms;
-}
-
-// Draws battery icon, battery voltage, FPS
-void drawSystemStats() {
-  if (gfxChromeRecord3D) {
-    drawSystemStatsRecorded();
-    return;
-  }
-  initSystemStatsSprites();
-  claimFramebufferRect3D(&spr, 0, 0, 120, 26); // battery/wifi icons and the stat texts
-  if (!g_statsState.initialized) {
-    g_statsState.lastMs = millis();
-    g_statsState.initialized = true;
-  }
-  uint32_t ms = millis();
-  uint32_t batteryVoltage = readBatteryVoltageAveraged();
-  if (batteryVoltage < 3600) {
-    systemStatsSprites[0].pushToSprite(&spr, 0, 0, 0x0000);
-  } else if (batteryVoltage < 3800) {
-    systemStatsSprites[1].pushToSprite(&spr, 0, 0, 0x0000);
-  } else if (batteryVoltage < 4250) {
-    systemStatsSprites[2].pushToSprite(&spr, 0, 0, 0x0000);
-  } else {
-    systemStatsSprites[3].pushToSprite(&spr, 0, 0, 0x0000);
-  }
-  if (batteryVoltage<BATTERY_LOW_WARNING_VOLTAGE ) {
-    g_statsState.lowBatteryWarningCount++;
-  } else {
-    g_statsState.lowBatteryWarningCount = 0;
-  }
-  if (g_statsState.lowBatteryWarningCount>100 && batteryVoltage<BATTERY_LOW_WARNING_VOLTAGE && (ms/1000)&0x01) {
-    claimFramebufferRect3D(&spr, 143, 109, 50, 50);
-    systemStatsSprites[0].pushToSprite(&spr, 144, 110, 0x0000);
-  }
-  if (batteryVoltage<BATTERY_LOW_SHUTDOWN_VOLTAGE) {
-    g_statsState.lowBatteryCount++;
-  } else {
-    g_statsState.lowBatteryCount = 0;
-  }
-  if (g_statsState.lowBatteryCount>100) {
-    power_off();
-  }
-  if (getWifiStatus() == WIFI_CONNECTION_OK) {
-    systemStatsSprites[4].pushToSprite(&spr, 34, 0, 0xf81f);
-  } else if (getWifiStatus() == WIFI_CONNECTION_NOWIFI) {
-    systemStatsSprites[5].pushToSprite(&spr, 34, 0, 0xf81f);
-  } else if ((millis() >> 10) & 0x01) { // WIFI_CONNECTION_SEARCHING, blink once per second
-    systemStatsSprites[4].pushToSprite(&spr, 34, 0, 0xf81f);
-  }
-  spr.setTextDatum(TL_DATUM);
-  spr.setTextSize(1);
-  // Pages are battery, time and (with the dev server on) the IP address. Strings are
-  // fetched only on a page change: getFormattedTime churns Strings and rewrites the
-  // prefs-backed datetime, so fetching per frame would tax the game frame.
-  uint32_t page = systemConfig.devServer ? ((millis()>>12)%3) : ((millis()>>12)&0x01);
-  if (page != g_statsState.shownPage) {
-    g_statsState.shownPage = page;
-    if (page == 1) {
-      String timeString;
-      String dateString;
-      String errorMessage;
-      getFormattedTime(&dateString, &timeString, &errorMessage);
-      g_statsState.shownTimeString = timeString;
-    } else if (page == 2) {
-      g_statsState.shownIpString = getWifiIpAddress();
-    }
-  }
-  if (page == 2) {
-    int32_t secondDot = g_statsState.shownIpString.indexOf(".", g_statsState.shownIpString.indexOf(".")+1);
-    if (secondDot < 1) {
-      if (!((millis()>>9)&0x01)) { // blink 2x per second while the address is unknown
-        spr.drawString("IP", 64, 1);
-        spr.drawString("N/A", 64, 11);
-      }
-    } else {
-      spr.drawString(g_statsState.shownIpString.substring(0, secondDot), 64, 1);
-      spr.drawString(g_statsState.shownIpString.substring(secondDot+1), 64, 11);
-    }
-    g_statsState.lastMs = ms;
-    return;
-  }
-  spr.drawString(String(1000L/_max(1,ms-g_statsState.lastMs)), 64, 11); //FPS counter
-  if (page == 0) {
-    spr.drawString(String(batteryVoltage/1000) + "." + leftPad(String((batteryVoltage/10)%100), 2, "0") + "V", 64, 1); // Battery voltage
-  } else {
-    if (g_statsState.shownTimeString.equals("N/A")) {
-      if (!((millis()>>9)&0x01)) { // blink 2x per second
-        spr.drawString("00:00", 64, 1); // Clock
-      }
-    } else {
-      spr.drawString(g_statsState.shownTimeString, 64, 1); // Clock
     }
   }
   g_statsState.lastMs = ms;
@@ -2089,8 +1800,6 @@ void checkFailWithMessage(String message) {
   if (message.isEmpty()) return;
   gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
   tft.fillScreen(TFT_BLACK);
-  const bool savedChromeFlag = gfxChromeRecord3D;
-  gfxChromeRecord3D = true;
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   while (true) {
     gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
@@ -2108,8 +1817,6 @@ void checkSoftFailWithMessage(String message, uint8_t textSize) {
   if (message.isEmpty()) return;
   gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
   tft.fillScreen(TFT_BLACK);
-  const bool savedChromeFlag = gfxChromeRecord3D;
-  gfxChromeRecord3D = true;
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
   gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "FEHLER:", 1, 30,
@@ -2118,14 +1825,11 @@ void checkSoftFailWithMessage(String message, uint8_t textSize) {
                     30 + (int32_t)textSize * 8, spr.textcolor, textSize, L_BASELINE);
   presentRecordedFrame3D();
   gfx2d::gfxRecorderReset(rec);
-  gfxChromeRecord3D = savedChromeFlag;
   delay(5000);
 }
 
 void displayFullscreenMessage(String message, uint8_t textSize) {
   gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
-  const bool savedChromeFlag = gfxChromeRecord3D;
-  gfxChromeRecord3D = true;
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
   doSystemTasks();
@@ -2133,7 +1837,6 @@ void displayFullscreenMessage(String message, uint8_t textSize) {
                     spr.textcolor, textSize, L_BASELINE);
   presentRecordedFrame3D();
   gfx2d::gfxRecorderReset(rec);
-  gfxChromeRecord3D = savedChromeFlag;
 }
 
 static bool touchPressed = false;
@@ -2144,38 +1847,22 @@ void displayDigitSelector(int32_t* digit, int32_t min, int32_t max, uint32_t dig
   spr.setTextDatum(CC_DATUM);
   spr.setTextSize(2);
   spr.setTextColor(COLOR_BUTTON_PRIMARY_TEXT);
-  gfx2d::Gfx2DRecorder* rec = gfxChromeRecord3D ? &gfx2d::gfx2dAppRecorder() : nullptr;
-  if (rec) {
-    gfx2d::gfxRecFillRect(*rec, gfx2d::GFX2D_LAYER_UNDER, x, y, 50, 50, COLOR_BUTTON_PRIMARY_FRAME);
-    gfx2d::gfxRecFillRect(*rec, gfx2d::GFX2D_LAYER_UNDER, x+2, y+2, 46, 46, COLOR_BUTTON_PRIMARY);
-    gfx2d::gfxRecText(*rec, gfx2d::GFX2D_LAYER_UNDER, digitString.c_str(), x+25, y+17,
-                      spr.textcolor, spr.textsize, spr.textdatum);
-  } else {
-    spr.fillRect(x, y, 50, 50, COLOR_BUTTON_PRIMARY_FRAME);
-    spr.fillRect(x+2, y+2, 46, 46, COLOR_BUTTON_PRIMARY);
-    spr.drawString(digitString, x+25, y+17);
-  }
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_UNDER, x, y, 50, 50, COLOR_BUTTON_PRIMARY_FRAME);
+  gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_UNDER, x+2, y+2, 46, 46, COLOR_BUTTON_PRIMARY);
+  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, digitString.c_str(), x+25, y+17,
+                    spr.textcolor, spr.textsize, spr.textdatum);
   if (*digit < max) {
-    if (rec) {
-      gfx2d::gfxRecTriangle(*rec, gfx2d::GFX2D_LAYER_UNDER, x, y-5, x+25, y-35, x+50, y-5, COLOR_BUTTON_PRIMARY_FRAME);
-      gfx2d::gfxRecTriangle(*rec, gfx2d::GFX2D_LAYER_UNDER, x+4, y-7, x+25, y-32, x+46, y-7, COLOR_BUTTON_PRIMARY);
-    } else {
-      spr.fillTriangle(x, y-5, x+25, y-35, x+50, y-5, COLOR_BUTTON_PRIMARY_FRAME);
-      spr.fillTriangle(x+4, y-7, x+25, y-32, x+46, y-7, COLOR_BUTTON_PRIMARY);
-    }
+    gfx2d::gfxRecTriangle(rec, gfx2d::GFX2D_LAYER_UNDER, x, y-5, x+25, y-35, x+50, y-5, COLOR_BUTTON_PRIMARY_FRAME);
+    gfx2d::gfxRecTriangle(rec, gfx2d::GFX2D_LAYER_UNDER, x+4, y-7, x+25, y-32, x+46, y-7, COLOR_BUTTON_PRIMARY);
     if (!touchPressed && isTouchInZone(x, y-35, 50, 25)) {
       (*digit)++;
       touchPressed = true;
     }
   }
   if (*digit > min) {
-    if (rec) {
-      gfx2d::gfxRecTriangle(*rec, gfx2d::GFX2D_LAYER_UNDER, x, y+55, x+25, y+80, x+50, y+55, COLOR_BUTTON_PRIMARY_FRAME);
-      gfx2d::gfxRecTriangle(*rec, gfx2d::GFX2D_LAYER_UNDER, x+4, y+57, x+25, y+78, x+46, y+57, COLOR_BUTTON_PRIMARY);
-    } else {
-      spr.fillTriangle(x, y+55, x+25, y+80, x+50, y+55, COLOR_BUTTON_PRIMARY_FRAME);
-      spr.fillTriangle(x+4, y+57, x+25, y+78, x+46, y+57, COLOR_BUTTON_PRIMARY);
-    }
+    gfx2d::gfxRecTriangle(rec, gfx2d::GFX2D_LAYER_UNDER, x, y+55, x+25, y+80, x+50, y+55, COLOR_BUTTON_PRIMARY_FRAME);
+    gfx2d::gfxRecTriangle(rec, gfx2d::GFX2D_LAYER_UNDER, x+4, y+57, x+25, y+78, x+46, y+57, COLOR_BUTTON_PRIMARY);
     if (!touchPressed && isTouchInZone(x, y+55, 50, 25)) {
       (*digit)--;
       touchPressed = true;
@@ -2218,12 +1905,6 @@ void displayDateTimeSelection() {
   // The selector owns its whole frame (BG + selectors + labels + button +
   // chrome + present) — record it while the recorder attaches.
   gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
-  const bool savedChromeFlag = gfxChromeRecord3D;
-  gfxChromeRecord3D = true;
-  struct MenuFlagGuard {
-    bool saved;
-    ~MenuFlagGuard() { gfxChromeRecord3D = saved; }
-  } menuFlagGuard{savedChromeFlag};
   while (true) {
     gfx2d::gfxRecBG(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
     doSystemTasks();

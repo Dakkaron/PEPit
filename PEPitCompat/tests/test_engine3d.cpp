@@ -777,8 +777,13 @@ TEST_CASE("engine3d: progress bar overdraw beyond 100% survives the gap fill", "
     beginWorld3DFill3D(&disp);
     REQUIRE(world3DMaskMode3D(&disp));
 
-    // percent > 100 (overshoot): the fill must paint past the bar's frame box
-    drawProgressBar(&disp, 150, 10, 1, 190, 180, 10);
+    // percent > 100 (overshoot): the fill must paint past the bar's frame box.
+    // drawProgressBar records (always-on), so the fork bar's direct draw +
+    // claim is replicated here verbatim: percent 150 => fillWidth 270 > w 180,
+    // percentOffset 50 => red; the claim covers the fill's actual width.
+    claimFramebufferRect3D(&disp, 0, 189, 272, 12);
+    disp.drawRect(1, 190, 180, 10, TFT_WHITE);
+    disp.fillRect(2, 191, 268, 8, TFT_RED);
 
     blitWorld3DFrame3D(&disp);  // core 0 gap-fills the drawn buffer, then pushes it
     quiesceWorld3DBlit3D();

@@ -1,20 +1,19 @@
 /*
  * PEPitCompat — whole-frame parity for the C++ game template (race)
- * through the physio displays (strip-streaming step 3).
+ * through the physio displays (strip-streaming step 3, Step 5b always-on).
  *
- * The C++ renderers draw dual-mode on gfxChromeRecord3D: the recorded path
- * emits gfx2d ops (sprite blits from the gfx2d slot mirrors, primitives,
- * text with live fork-state snapshots), the legacy path draws on spr as
- * before. With every template recording, the displays no longer branch on
- * the game template — these tests drive the real display functions with a
- * race game and compare the strip-presented panel buffer against
- * the legacy frame replicated on the sprite.
+ * The C++ renderers record gfx2d ops (sprite blits from the gfx2d slot
+ * mirrors, primitives, text with live fork-state snapshots); with every
+ * template recording, the displays no longer branch on the game template —
+ * these tests drive the real display functions with a race game and compare
+ * the strip-presented panel buffer against the same recorded ops replayed
+ * full-frame (single pass, no band clipping).
  *
  * A sentinel fill proves the panel came from the recorder's strip present
- * (an empty recorder would fall back to pushing spr, which still holds the
- * sentinel). Racing's road renderer carries per-call state (roadXOffset
- * steps toward the turn saturation), so the long-blow test warms the state
- * up with uncaptured calls until both passes see the same road.
+ * (an empty recorder would present nothing). Racing's road renderer carries
+ * per-call state (roadXOffset steps toward the turn saturation), so the
+ * long-blow test warms the state up with uncaptured calls until both passes
+ * see the same road.
  */
 
 #include "catch_amalgamated.hpp"
@@ -126,10 +125,6 @@ struct SprGuard {
     spr.setTextDatum(TL_DATUM);
   }
   ~SprGuard() { spr.deleteSprite(); }
-};
-
-struct ChromeFlagGuard {
-  ~ChromeFlagGuard() { gfxChromeRecord3D = false; }
 };
 
 // A REQUIRE failure mid-frame must not leak strip mode into later tests
@@ -265,8 +260,9 @@ void beginRecordedPass() {
   std::memset(sdl_tft_buffer, 0xCD, (size_t)kW * kH * sizeof(uint16_t));
 }
 
-// Shared PEP-display HUD replication (drawPEPDisplayRecorded's HUD section).
-void legacyPepHud(BlowData* bd) {
+// Shared PEP-display HUD op sequence (drawPEPDisplayRecorded's HUD section):
+// the helpers record their ops into the app recorder.
+void recordPepHud(BlowData* bd) {
   drawProgressBar(&spr, bd->currentlyBlowing ? (100 * (bd->ms - bd->blowStartMs) / bd->targetDurationMs) : 0, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y + 25, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
   drawProgressBar(&spr, bd->pressure, 10, PRESSURE_BAR_X, PRESSURE_BAR_Y, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
   spr.setTextSize(2);
@@ -276,16 +272,24 @@ void legacyPepHud(BlowData* bd) {
   printShaded(&spr, String(bd->taskNumber) + "/" + String(bd->cycleNumber));
 }
 
+// The recorded frame replayed full-frame into ref — the reference for the
+// strip present (single pass, no band clipping).
+void replayFrameRef(std::vector<uint16_t>& ref) {
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  gfx2d::Target t = gfx2d::makeTarget(ref.data(), (int16_t)kW, (int16_t)kH);
+  gfx2d::gfxReplay(rec, t, gfx2d::GFX2D_PASS_UNDER | gfx2d::GFX2D_PASS_OVER, 0);
+}
+
 }  // namespace
 
-TEST_CASE("drawPEPDisplay recorded frame (race game, long blows) == legacy direct frame",
+TEST_CASE("drawPEPDisplay recorded frame (race game, long blows) == full-frame replay",
           "[cpp-game][race][pep][parity]") {
   auto root = pepit_test::makeSdRoot("cpp_game_race");
   seedRaceFixtures(root);
   SprGuard g;
-  ChromeFlagGuard flagGuard;
   LuaRecGuard recGuard;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
+  REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
   String err;
   initGames("/games/raceGame/", &err);
   REQUIRE(err.isEmpty());
@@ -325,20 +329,21 @@ TEST_CASE("drawPEPDisplay recorded frame (race game, long blows) == legacy direc
 
   bool compared = false;
   for (int attempt = 0; attempt < 64 && !compared; attempt++) {
-    spr.fillSprite(TFT_BLACK);
+    gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
     String gameErr;
     drawLongBlowGame(&spr, &blowData, &gameErr);
     REQUIRE(gameErr.isEmpty());
-    legacyPepHud(&blowData);
+    recordPepHud(&blowData);
     const uint32_t m0 = millis();
     doSystemTasks();
-    const std::vector<uint16_t> ref = grabSpr();
+    std::vector<uint16_t> ref((size_t)kW * kH, 0);
+    replayFrameRef(ref);
 
     beginRecordedPass();
     drawPEPDisplay();
     const uint32_t m1 = millis();
     compared = recordedPass(drawPEPDisplay, m0, m1, ref,
-                            "legacy frame vs recorded strip-present (race long)");
+                            "full-frame replay vs recorded strip-present (race long)");
   }
   REQUIRE(compared);
 
@@ -346,14 +351,14 @@ TEST_CASE("drawPEPDisplay recorded frame (race game, long blows) == legacy direc
   systemConfig.devServer = savedDevServer;
 }
 
-TEST_CASE("drawPEPDisplay recorded frame (race game, short blows) == legacy direct frame",
+TEST_CASE("drawPEPDisplay recorded frame (race game, short blows) == full-frame replay",
           "[cpp-game][race][pep-short][parity]") {
   auto root = pepit_test::makeSdRoot("cpp_game_race_short");
   seedRaceFixtures(root);
   SprGuard g;
-  ChromeFlagGuard flagGuard;
   LuaRecGuard recGuard;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
+  REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
   String err;
   initGames("/games/raceGame/", &err);
   REQUIRE(err.isEmpty());
@@ -380,20 +385,21 @@ TEST_CASE("drawPEPDisplay recorded frame (race game, short blows) == legacy dire
 
   bool compared = false;
   for (int attempt = 0; attempt < 64 && !compared; attempt++) {
-    spr.fillSprite(TFT_BLACK);
+    gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
     String gameErr;
     drawShortBlowGame(&spr, &blowData, &gameErr);
     REQUIRE(gameErr.isEmpty());
-    legacyPepHud(&blowData);
+    recordPepHud(&blowData);
     const uint32_t m0 = millis();
     doSystemTasks();
-    const std::vector<uint16_t> ref = grabSpr();
+    std::vector<uint16_t> ref((size_t)kW * kH, 0);
+    replayFrameRef(ref);
 
     beginRecordedPass();
     drawPEPDisplay();
     const uint32_t m1 = millis();
     compared = recordedPass(drawPEPDisplay, m0, m1, ref,
-                            "legacy frame vs recorded strip-present (race pitstop)");
+                            "full-frame replay vs recorded strip-present (race pitstop)");
   }
   REQUIRE(compared);
 
@@ -401,14 +407,14 @@ TEST_CASE("drawPEPDisplay recorded frame (race game, short blows) == legacy dire
   systemConfig.devServer = savedDevServer;
 }
 
-TEST_CASE("drawTrampolineDisplay recorded frame (race game) == legacy direct frame",
+TEST_CASE("drawTrampolineDisplay recorded frame (race game) == full-frame replay",
           "[cpp-game][race][trampoline][parity]") {
   auto root = pepit_test::makeSdRoot("cpp_game_race_tramp");
   seedRaceFixtures(root);
   SprGuard g;
-  ChromeFlagGuard flagGuard;
   LuaRecGuard recGuard;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
+  REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
   String err;
   initGames("/games/raceGame/", &err);
   REQUIRE(err.isEmpty());
@@ -428,10 +434,20 @@ TEST_CASE("drawTrampolineDisplay recorded frame (race game) == legacy direct fra
   bool compared = false;
   for (int attempt = 0; attempt < 64 && !compared; attempt++) {
     spr.fillSprite(TFT_BLACK);
+    gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
     String gameErr;
     drawTrampolineGame(&spr, &jumpData, &gameErr);
     REQUIRE(gameErr.isEmpty());
     drawProgressBar(&spr, (100L * (jumpData.totalTime - jumpData.msLeft)) / jumpData.totalTime, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
+    const uint32_t m0 = millis();
+    doSystemTasks();
+    // Replay the recorded game + bar + chrome full-frame into the sprite,
+    // then the count label + timer as the fork's raw primitives: the display
+    // records them as single L_BASELINE text ops, and the sequential print
+    // pieces must match those ops pixel-for-pixel.
+    gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+    gfx2d::Target refTarget = gfx2d::makeTarget((uint16_t*)spr.getPointer(), (int16_t)kW, (int16_t)kH);
+    gfx2d::gfxReplay(rec, refTarget, gfx2d::GFX2D_PASS_UNDER | gfx2d::GFX2D_PASS_OVER, 0);
     spr.setTextSize(2);
     spr.drawString(String(jumpData.jumpCount) + "/" + String(jumpData.highscore), PRESSURE_BAR_X + 20, PRESSURE_BAR_Y - 14);
     spr.setCursor(100, 5);
@@ -443,15 +459,13 @@ TEST_CASE("drawTrampolineDisplay recorded frame (race game) == legacy direct fra
       spr.print("0");
     }
     spr.print(secondsLeft % 60);
-    const uint32_t m0 = millis();
-    doSystemTasks();
     const std::vector<uint16_t> ref = grabSpr();
 
     beginRecordedPass();
     drawTrampolineDisplay();
     const uint32_t m1 = millis();
     compared = recordedPass(drawTrampolineDisplay, m0, m1, ref,
-                            "legacy frame vs recorded strip-present (race nitro)");
+                            "full-frame replay vs recorded strip-present (race nitro)");
   }
   REQUIRE(compared);
 

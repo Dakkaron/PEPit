@@ -1,18 +1,15 @@
 /*
- * PEPitCompat — drawSystemStats host-runnability + fork baseline + record-path
- * parity (strip-streaming Phase 4d keystone)
+ * PEPitCompat — drawSystemStats host-runnability + recorded-frame parity
+ * (strip-streaming Phase 4d keystone, Step 5b always-on)
  *
  * drawSystemStats is the shared chrome bar (battery/wifi icons + voltage/clock/FPS
- * text) that doSystemTasks() calls in nearly every loop — the keystone gating the
- * C++ chrome -> recorder migration. Two tests:
- *  1. Baseline: it runs on host (icon-BMP fixtures; the host ADC shim reports
- *     4100 mV => "full" icon, no power_off) and blits its page-independent
- *     chrome.
- *  2. Parity: the fork path (gfxChromeRecord3D off) vs the recorded path (on) —
- *     the recorded ops replayed through gfx2d must match the fork's pixels. The
- *     FPS counter (lastMs static) drifts between calls, so its text region is
- *     masked; the millis-derived blink/page bits are retry-windowed (the two
- *     back-to-back calls must observe the same state).
+ * text) that doSystemTasks() calls in nearly every loop. With the fork path
+ * gone (Step 5b), the recorded path is the only path; the parity tests gate
+ * the recorded pipeline itself: the recorded ops replayed full-frame must
+ * match what the strip present writes to the panel buffer (band fill, layer
+ * compositing, keyed blits). The FPS counter (lastMs static) drifts between
+ * calls, so its text region is masked; the millis-derived blink/page bits are
+ * retry-windowed (the two back-to-back calls must observe the same state).
  */
 
 #include "catch_amalgamated.hpp"
@@ -29,6 +26,7 @@
 #include "SD_MMC.h"
 #include "gfx2d.hpp"
 #include "gfxHandler.hpp"
+#include "engine3d.hpp"
 #include "hardware/MyFont.h"
 #include "hardware/powerHandler.h"
 #include "systemStateHandler.h"
@@ -103,11 +101,6 @@ struct SprGuard {
   ~SprGuard() { spr.deleteSprite(); }
 };
 
-// gfxChromeRecord3D must not leak true into later tests on a REQUIRE failure.
-struct ChromeFlagGuard {
-  ~ChromeFlagGuard() { gfxChromeRecord3D = false; }
-};
-
 void seedStatsFixtures(const std::filesystem::path& root) {
   const std::string icon = makeIconBmp(16, 16);
   for (const char* p : {"gfx/battery_low.bmp", "gfx/battery_half.bmp",
@@ -124,32 +117,41 @@ TEST_CASE("drawSystemStats runs on host and blits the page-independent battery i
   auto root = pepit_test::makeSdRoot("system_stats");
   seedStatsFixtures(root);
   SprGuard g;
+  gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
+  REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
 
   // Host ADC shim => readBatteryVoltageAveraged ~4100 mV => icon index 2 ("full",
   // < 4250), above warning/shutdown so no power_off. Small-or-large millis only
   // changes the page/blink/FPS (not asserted); the icon at (0,0) is always drawn.
+  gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
   drawSystemStats();  // must not crash on host
 
-  uint16_t* fb = (uint16_t*)spr.getPointer();
-  REQUIRE(fb != nullptr);
+  std::vector<uint16_t> cap((size_t)kStatsW * kStatsH, 0);
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  REQUIRE(rec.cmdCount > 0);
+  gfx2d::Target t = gfx2d::makeTarget(cap.data(), (int16_t)kStatsW, (int16_t)kStatsH);
+  gfx2d::gfxReplay(rec, t, gfx2d::GFX2D_PASS_UNDER | gfx2d::GFX2D_PASS_OVER, 0);
 
   int nonBlack = 0;
   for (int y = 0; y < 16; y++)
     for (int x = 0; x < 16; x++)
-      if (fb[y * 320 + x] != 0) nonBlack++;
+      if (cap[(size_t)y * kStatsW + x] != 0) nonBlack++;
   // Red center block (8x8) survives the 0x0000 key-drop; black background is
   // dropped. Conservative floor guards against edge/mask surprises.
   REQUIRE(nonBlack > 30);
+
+  gfx2d::gfx2dAppRecorderRelease();
 }
 
-TEST_CASE("drawSystemStats record path replays pixel-identical to the fork path",
+TEST_CASE("drawSystemStats recorded frame: full-frame replay == strip present",
           "[gfx][systemstats]") {
   auto root = pepit_test::makeSdRoot("system_stats_parity");
   seedStatsFixtures(root);
   SprGuard g;
-  ChromeFlagGuard flagGuard;
-  // gfx2d text uses the firmware font objects; same one the fork sprite carries.
+  // gfx2d text uses the firmware font objects; same one the fork sprite carried.
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
+  initSDLBuffer();
+  REQUIRE(sdl_tft_buffer != nullptr);
   const bool savedDevServer = systemConfig.devServer;
   systemConfig.devServer = false;  // pages are battery/clock; the IP page would
                                    // collide with the masked FPS region
@@ -157,19 +159,24 @@ TEST_CASE("drawSystemStats record path replays pixel-identical to the fork path"
 
   bool compared = false;
   for (int attempt = 0; attempt < 64 && !compared; attempt++) {
-    spr.fillSprite(TFT_BLACK);
-    const uint32_t m0 = millis();
-    gfxChromeRecord3D = false;
-    drawSystemStats();
-    std::vector<uint16_t> forkPx((size_t)kStatsW * kStatsH);
-    REQUIRE(spr.getPointer() != nullptr);
-    std::memcpy(forkPx.data(), spr.getPointer(),
-                (size_t)kStatsW * kStatsH * 2);
-
+    // Pass A: the recorded chrome ops replayed full-frame (single pass, no
+    // band clipping) — the reference for the strip present.
     gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
-    gfxChromeRecord3D = true;
+    const uint32_t m0 = millis();
     drawSystemStats();
-    gfxChromeRecord3D = false;
+    std::vector<uint16_t> ref((size_t)kStatsW * kStatsH, 0);
+    gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+    REQUIRE(rec.cmdCount > 0);
+    REQUIRE(rec.dropped == 0);
+    gfx2d::Target tA = gfx2d::makeTarget(ref.data(), (int16_t)kStatsW, (int16_t)kStatsH);
+    gfx2d::gfxReplay(rec, tA, gfx2d::GFX2D_PASS_UNDER | gfx2d::GFX2D_PASS_OVER, 0);
+
+    // Pass B: the same frame strip-presented (band fill + replay per 16-px
+    // band) into the panel buffer.
+    std::memset(sdl_tft_buffer, 0xCD, (size_t)kStatsW * kStatsH * sizeof(uint16_t));
+    gfx2d::gfxRecorderReset(rec);
+    drawSystemStats();
+    presentRecordedFrame3D();
     const uint32_t m1 = millis();
 
     // The blink/page branches read millis() directly; if a 512/1024/4096 ms
@@ -180,20 +187,21 @@ TEST_CASE("drawSystemStats record path replays pixel-identical to the fork path"
       continue;
     }
 
-    gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
-    REQUIRE(rec.cmdCount > 0);
-    REQUIRE(rec.dropped == 0);
-
-    std::vector<uint16_t> cap((size_t)kStatsW * kStatsH, 0);
-    gfx2d::Target t = gfx2d::makeTarget(cap.data(), (int16_t)kStatsW, (int16_t)kStatsH);
-    gfx2d::gfxReplay(rec, t, 3);
+    // Sentinel: the strip present overwrote every panel pixel (the band fills
+    // cover the frame even where no op lands).
+    int sentinelPixels = 0;
+    for (size_t i = 0; i < (size_t)kStatsW * kStatsH; i++) {
+      if (sdl_tft_buffer[i] == 0xCD) sentinelPixels++;
+    }
+    INFO("attempt " << attempt << ": sentinel pixels: " << sentinelPixels);
+    REQUIRE(sentinelPixels == 0);
 
     int diffs = 0;
     int firstX = -1, firstY = -1;
     for (int y = 0; y < kStatsH; y++) {
       for (int x = 0; x < kStatsW; x++) {
         if (x >= 60 && x <= 135 && y >= 9 && y <= 20) continue;  // FPS text region
-        if (forkPx[(size_t)y * kStatsW + x] != cap[(size_t)y * kStatsW + x]) {
+        if (ref[(size_t)y * kStatsW + x] != sdl_tft_buffer[(size_t)y * kStatsW + x]) {
           diffs++;
           if (firstX < 0) {
             firstX = x;
@@ -219,12 +227,22 @@ TEST_CASE("gfxRecTextShaded at L_BASELINE replays pixel-identical to fork printS
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   REQUIRE(gfx2d::gfx2dAppRecorderAttach(16 * 1024, 4 * 1024));
 
-  // Fork reference: cursor + printShaded defaults (strength 1, white on black).
+  // Fork reference: the fork printShaded body verbatim (defaults: strength 1,
+  // white on black) — print() draws at the raw cursor, ignoring datum.
   spr.fillSprite(TFT_BLACK);
   spr.setTextSize(1);
   spr.setTextColor(TFT_WHITE);
   spr.setCursor(40, 60);
-  printShaded(&spr, String("128/456"));
+  spr.setTextColor(TFT_BLACK);
+  for (int16_t xOffset = -1; xOffset <= 1; xOffset += 2) {
+    for (int16_t yOffset = -1; yOffset <= 1; yOffset += 2) {
+      spr.setCursor(40 + xOffset, 60 + yOffset);
+      spr.print("128/456");
+    }
+  }
+  spr.setTextColor(TFT_WHITE);
+  spr.setCursor(40, 60);
+  spr.print("128/456");
   std::vector<uint16_t> ref((size_t)kStatsW * kStatsH);
   REQUIRE(spr.getPointer() != nullptr);
   std::memcpy(ref.data(), spr.getPointer(), ref.size() * sizeof(uint16_t));
@@ -258,12 +276,11 @@ TEST_CASE("gfxRecTextShaded at L_BASELINE replays pixel-identical to fork printS
   gfx2d::gfx2dAppRecorderRelease();
 }
 
-TEST_CASE("charging display frame: recorded strip present == fork sprite pixels",
+TEST_CASE("charging display frame: recorded strip present == full-frame replay",
           "[gfx][charging]") {
   auto root = pepit_test::makeSdRoot("charging_display");
   seedStatsFixtures(root);
   SprGuard g;
-  ChromeFlagGuard flagGuard;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
@@ -273,27 +290,32 @@ TEST_CASE("charging display frame: recorded strip present == fork sprite pixels"
 
   bool compared = false;
   for (int attempt = 0; attempt < 64 && !compared; attempt++) {
-    // Fork reference: the charging loop's fillSprite(BLACK) + drawSystemStats.
-    spr.fillSprite(TFT_BLACK);
-    gfxChromeRecord3D = false;
-    drawSystemStats();
+    // Reference: the charging loop's frame (BG + chrome) replayed full-frame.
+    gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+    gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
     const uint32_t m0 = millis();
-    std::vector<uint16_t> ref((size_t)kStatsW * kStatsH);
-    REQUIRE(spr.getPointer() != nullptr);
-    std::memcpy(ref.data(), spr.getPointer(), ref.size() * sizeof(uint16_t));
+    doSystemTasks();
+    std::vector<uint16_t> ref((size_t)kStatsW * kStatsH, 0);
+    gfx2d::Target tA = gfx2d::makeTarget(ref.data(), (int16_t)kStatsW, (int16_t)kStatsH);
+    gfx2d::gfxReplay(rec, tA, gfx2d::GFX2D_PASS_UNDER | gfx2d::GFX2D_PASS_OVER, 0);
 
     // Recorded: the real production frame function (BG + doSystemTasks +
     // presentRecordedFrame3D into the strip present path).
     std::memset(sdl_tft_buffer, 0xCD, (size_t)kStatsW * kStatsH * sizeof(uint16_t));
-    gfxChromeRecord3D = true;
     presentChargingFrame();
-    gfxChromeRecord3D = false;
     const uint32_t m1 = millis();
 
     if (((m0 >> 9) & 1) != ((m1 >> 9) & 1) || ((m0 >> 10) & 1) != ((m1 >> 10) & 1) ||
         ((m0 >> 12) & 1) != ((m1 >> 12) & 1)) {
       continue;
     }
+
+    int sentinelPixels = 0;
+    for (size_t i = 0; i < (size_t)kStatsW * kStatsH; i++) {
+      if (sdl_tft_buffer[i] == 0xCD) sentinelPixels++;
+    }
+    INFO("attempt " << attempt << ": sentinel pixels: " << sentinelPixels);
+    REQUIRE(sentinelPixels == 0);
 
     int diffs = 0;
     int firstX = -1, firstY = -1;
@@ -322,28 +344,31 @@ TEST_CASE("charging display frame: recorded strip present == fork sprite pixels"
   gfx2d::gfx2dAppRecorderRelease();
 }
 
-TEST_CASE("fullscreen message frame: recorded strip present == fork sprite pixels",
+TEST_CASE("fullscreen message frame: recorded strip present == reference pixels",
           "[gfx][message]") {
   auto root = pepit_test::makeSdRoot("fullscreen_message");
   seedStatsFixtures(root);
   SprGuard g;
-  ChromeFlagGuard flagGuard;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
   const bool savedDevServer = systemConfig.devServer;
   systemConfig.devServer = false;
-  // Pre-attach so the function's own attach is idempotent-true: an OOM
-  // fallback to the fork body would trivially "pass" the pixel compare.
+  // Pre-attach so the recorder pool is guaranteed before the frame runs.
   REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
 
   bool compared = false;
   for (int attempt = 0; attempt < 64 && !compared; attempt++) {
-    // Fork reference: displayFullscreenMessage's fork body (fill + chrome +
-    // println at (1,30) size 2).
+    // Reference: displayFullscreenMessage's frame — black + chrome (the
+    // recorded ops replayed onto the sprite) + the message via raw println at
+    // (1,30) size 2. print() draws at the raw cursor ignoring datum; the
+    // recorded L_BASELINE text op must match it pixel-for-pixel.
     spr.fillSprite(TFT_BLACK);
-    gfxChromeRecord3D = false;
+    gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+    gfx2d::gfxRecorderReset(rec);
     doSystemTasks();
+    gfx2d::Target tA = gfx2d::makeTarget((uint16_t*)spr.getPointer(), (int16_t)kStatsW, (int16_t)kStatsH);
+    gfx2d::gfxReplay(rec, tA, gfx2d::GFX2D_PASS_UNDER | gfx2d::GFX2D_PASS_OVER, 0);
     spr.setCursor(1, 30);
     spr.setTextSize(2);
     spr.println("Spiel wird geladen");
@@ -352,8 +377,8 @@ TEST_CASE("fullscreen message frame: recorded strip present == fork sprite pixel
     REQUIRE(spr.getPointer() != nullptr);
     std::memcpy(ref.data(), spr.getPointer(), ref.size() * sizeof(uint16_t));
 
-    // Recorded: the real production function (attaches + owns the flag,
-    // strip-presents into the panel buffer).
+    // Recorded: the real production function (strip-presents into the panel
+    // buffer).
     std::memset(sdl_tft_buffer, 0xCD, (size_t)kStatsW * kStatsH * sizeof(uint16_t));
     displayFullscreenMessage("Spiel wird geladen", 2);
     const uint32_t m1 = millis();
@@ -404,12 +429,12 @@ TEST_CASE("drawManometerModeDisplay record path == fork dial pixels",
   auto root = pepit_test::makeSdRoot("manometer_display");
   seedStatsFixtures(root);
   SprGuard g;
-  ChromeFlagGuard flagGuard;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
   const bool savedDevServer = systemConfig.devServer;
   systemConfig.devServer = false;
+  REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
 
   // Dial-branch state: LONGBLOWS task (not trampoline/inhalation), fixed
   // pressure -> deterministic needle; save/restore so later tests are clean.
@@ -462,8 +487,11 @@ TEST_CASE("drawManometerModeDisplay record path == fork dial pixels",
     spr.setTextDatum(TL_DATUM);
     spr.drawString("Weiter", 255, 220);  // cycle 0 of 2 -> not finished
     const uint32_t m0 = millis();
-    gfxChromeRecord3D = false;
+    gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+    gfx2d::gfxRecorderReset(rec);
     drawSystemStats();
+    gfx2d::Target tA = gfx2d::makeTarget((uint16_t*)spr.getPointer(), (int16_t)kStatsW, (int16_t)kStatsH);
+    gfx2d::gfxReplay(rec, tA, gfx2d::GFX2D_PASS_UNDER | gfx2d::GFX2D_PASS_OVER, 0);
     std::vector<uint16_t> ref((size_t)kStatsW * kStatsH);
     REQUIRE(spr.getPointer() != nullptr);
     std::memcpy(ref.data(), spr.getPointer(), ref.size() * sizeof(uint16_t));

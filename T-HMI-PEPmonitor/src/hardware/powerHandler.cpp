@@ -204,10 +204,9 @@ void power_off() {
     buttonUsr.attachLongPressStop(nullptr);
 
     // This context owns the whole frame until deep sleep: it attaches the
-    // recorder (dormant in production outside Lua games) and keeps the chrome
-    // flag on so drawSystemStats records instead of drawing on spr.
+    // recorder (dormant in production outside Lua games) so drawSystemStats
+    // records instead of drawing on spr.
     gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
-    gfxChromeRecord3D = true;
     gfx2d::gfxRecBG(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
     presentRecordedFrame3D();
     int32_t numberOfChecksForButtonStable = 0;
