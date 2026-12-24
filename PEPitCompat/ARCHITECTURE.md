@@ -305,7 +305,7 @@ SDL2 renders to window (320x240 or 640x480 with --scale 2)
 - `vTaskDelay(ms)` → `usleep(ticks * 1000)` (in arduino.cpp)
 - `vTaskDelete(NULL)` → `std::exit(0)` or thread return
 - Task handles are `pthread_t` cast to `void*`
-- engine3d's `w3dblit`/`w3dxf` helper tasks are refused, so drawing stays on the main thread and
+- engine3d's `w3dxf` helper task is refused, so drawing stays on the main thread and
   engine3d takes its single-core paths; the SDL renderer belongs to the thread that created the
   window. `PEPIT_COMPAT_ALLOW_3D_TASKS=1` restores the threads to exercise the pipelined protocol.
 

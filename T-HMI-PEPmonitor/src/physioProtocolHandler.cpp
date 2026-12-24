@@ -96,6 +96,7 @@ uint32_t runProfileSelection() {
       gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
       tft.fillScreen(TFT_BLACK);
       char* executionLog;
+      static char emptyExecLog[1] = {'\0'};  // free() below must never see a literal
       if (SD_MMC.exists(EXECUTION_LOG_PATH)) {
         executionLog = readFileToNewPSBuffer(EXECUTION_LOG_PATH);
       } else {
@@ -107,7 +108,7 @@ uint32_t runProfileSelection() {
         // read (missing file or OOM) degrades to the empty-log screen.
         executionLog = (char*)malloc(1);
         if (executionLog != nullptr) executionLog[0] = '\0';
-        if (executionLog == nullptr) executionLog = (char*)"";
+        if (executionLog == nullptr) executionLog = emptyExecLog;
       }
       while (true) {
         // Per-frame recorder clear: displayExecutionList records without a BG,
@@ -124,7 +125,7 @@ uint32_t runProfileSelection() {
         handleSerial();
         vTaskDelay(1); // watchdog
       }
-      free(executionLog);
+      if (executionLog != emptyExecLog) free(executionLog);
     } else if (selectedProfileId == SYSTEM_UPDATE_SELECTION_ID) {
       tft.fillScreen(TFT_BLACK);
       downloadAndRunSystemUpdate(&errorMessage, false);
@@ -290,7 +291,7 @@ void drawManometerModeDisplay() {
 }
 
 // Whole-frame recorder path: the game records its 2D ops (Lua games via the
-// Phase-4 wrappers, C++ templates via their dual-mode renderers; RenderWorld
+// Phase-4 wrappers, C++ templates via their recorder-only renderers; RenderWorld
 // defers the 3D strip loop), the HUD + chrome record OVER, and
 // blitWorld3DFrame3D composites + presents every strip. The frame clear is
 // the per-strip BG fill, so no separate frame fill happens here.
