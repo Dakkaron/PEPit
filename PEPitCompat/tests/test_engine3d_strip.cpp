@@ -42,6 +42,13 @@ std::vector<uint16_t> captureStrip(bool zbuf) {
     return fb;
 }
 
+// World/viewport state outlives a test case; without this the next case that
+// calls RenderWorld() (e.g. the lua recorder parity gate) composites the
+// leftover world into its 3D strip pass.
+struct WorldResetGuard {
+    ~WorldResetGuard() { resetWorld3D(); }
+};
+
 void compare(const std::vector<uint16_t>& a, const std::vector<uint16_t>& b, const char* tag) {
     size_t diffs = 0;
     int firstX = -1, firstY = -1;
@@ -67,6 +74,7 @@ void compare(const std::vector<uint16_t>& a, const std::vector<uint16_t>& b, con
 }  // namespace
 
 TEST_CASE("engine3d strip stream: dragon parity, early-Z off and on", "[strip3d][parity]") {
+    WorldResetGuard resetGuard;
     dragon_scene::seedSd("engine3d_strip_parity");
     dragon_scene::buildDragonScene(false);
 
@@ -76,6 +84,7 @@ TEST_CASE("engine3d strip stream: dragon parity, early-Z off and on", "[strip3d]
 }
 
 TEST_CASE("engine3d strip stream: ground-only parity (single depth layer)", "[strip3d][parity]") {
+    WorldResetGuard resetGuard;
     dragon_scene::seedSd("engine3d_strip_ground");
     resetWorld3D();
     int16_t texGround = loadTexture3D(String("/gfx/ground.bmp"));
@@ -99,6 +108,7 @@ TEST_CASE("engine3d strip stream: ground-only parity (single depth layer)", "[st
 }
 
 TEST_CASE("engine3d strip stream: z-fighting probe (coplanar ground quads)", "[strip3d][parity]") {
+    WorldResetGuard resetGuard;
     dragon_scene::seedSd("engine3d_strip_zfight");
     dragon_scene::buildDragonScene(false);
 

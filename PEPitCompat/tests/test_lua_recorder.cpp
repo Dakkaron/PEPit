@@ -104,6 +104,9 @@ TEST_CASE("lua recorder: direct draw vs band-clipped record/replay parity",
           "[lua][recorder][parity]") {
   initLua();  // registers the wrappers (idempotent)
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
+  // World/viewport are per-game globals; earlier engine3d cases leave them
+  // built, which this case's RenderWorld() would composite into its 3D pass.
+  resetWorld3D();
 
   RefFrame A;
   ForkTextGuard g;
