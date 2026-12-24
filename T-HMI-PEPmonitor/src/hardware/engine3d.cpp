@@ -4837,12 +4837,14 @@ static bool ensureStripBufs3D(int32_t w) {
   if (stripBuf3D) return true;
   stripBuf3D = (uint16_t*)heap_caps_malloc((size_t)w * H_STRIP3D * sizeof(uint16_t),
                                            MALLOC_CAP_INTERNAL);
-  stripZBuf3D = (uint16_t*)heap_caps_malloc((size_t)w * H_STRIP3D * sizeof(uint16_t),
-                                            MALLOC_CAP_INTERNAL);
   if (!stripBuf3D) {
     Serial.println("engine3d: strip buffer allocation failed");
     return false;
   }
+  // Only after the color buffer succeeded: a retry must not orphan a zbuf the
+  // previous failed attempt allocated (internal RAM is the tight resource).
+  stripZBuf3D = (uint16_t*)heap_caps_malloc((size_t)w * H_STRIP3D * sizeof(uint16_t),
+                                            MALLOC_CAP_INTERNAL);
   if (!stripZBuf3D) Serial.println("engine3d: depth buffer allocation failed; painter fallback");
   return true;
 }

@@ -99,8 +99,15 @@ uint32_t runProfileSelection() {
       if (SD_MMC.exists(EXECUTION_LOG_PATH)) {
         executionLog = readFileToNewPSBuffer(EXECUTION_LOG_PATH);
       } else {
-        executionLog = new char[1];
-        executionLog[0] = '\0';
+        executionLog = nullptr;
+      }
+      if (executionLog == nullptr) {
+        // readFileToNewPSBuffer hands back heap_caps_malloc memory: malloc/free
+        // on every branch (new[]/delete here mismatched the allocator). A null
+        // read (missing file or OOM) degrades to the empty-log screen.
+        executionLog = (char*)malloc(1);
+        if (executionLog != nullptr) executionLog[0] = '\0';
+        if (executionLog == nullptr) executionLog = (char*)"";
       }
       while (true) {
         // Per-frame recorder clear: displayExecutionList records without a BG,
@@ -117,7 +124,7 @@ uint32_t runProfileSelection() {
         handleSerial();
         vTaskDelay(1); // watchdog
       }
-      delete(executionLog);
+      free(executionLog);
     } else if (selectedProfileId == SYSTEM_UPDATE_SELECTION_ID) {
       tft.fillScreen(TFT_BLACK);
       downloadAndRunSystemUpdate(&errorMessage, false);

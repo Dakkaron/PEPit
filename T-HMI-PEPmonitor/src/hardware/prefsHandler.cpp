@@ -429,5 +429,6 @@ bool restorePrefsBackup() {
     Serial.println("'");
     prefs.end();
   }
+  free(buffer);
   return true;
 }
