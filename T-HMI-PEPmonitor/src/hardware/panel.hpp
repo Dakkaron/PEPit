@@ -11,6 +11,9 @@
 
 extern "C" bool panelPresentRectI80(int32_t x, int32_t y, int32_t w, int32_t h,
                                     const uint16_t* pixels);
+extern "C" bool panelPresentRectI80Async(int32_t x, int32_t y, int32_t w, int32_t h,
+                                         const uint16_t* pixels);
+extern "C" bool panelPresentRectI80Drain();
 
 void panelInit();
 void panelFillScreen(uint32_t color);

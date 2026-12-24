@@ -19,14 +19,17 @@ bool gfxBackendInit();
 // (row stride w) to the panel at absolute (x,y). False if unavailable.
 bool gfxBackendPresentStrip(int32_t x, int32_t y, int32_t w, int32_t h,
                             const uint16_t* pixels);
+void gfxBackendPresentStripAsync(int32_t x, int32_t y, int32_t w, int32_t h,
+                                 const uint16_t* pixels);
+void gfxBackendPresentDrain();
 
 // Immediate overlay (chrome/UI drawn after strips): same copy+present path,
 // arbitrary rect.
 bool gfxBackendOverlayRect(int32_t x, int32_t y, int32_t w, int32_t h,
                            const uint16_t* pixels);
 
-// Frame-end hook after the strip loop: device no-ops (strips presented
-// immediately); host presents the accumulated frame once.
+// Frame-end hook after the strip loop: host presents the accumulated frame
+// once. Device drains queued strip transfers.
 bool gfxBackendPresentFrame();
 
 }  // namespace gfx2d

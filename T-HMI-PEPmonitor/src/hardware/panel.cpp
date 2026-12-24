@@ -246,6 +246,11 @@ static size_t i80ChunkBytes = 0;
 static SemaphoreHandle_t i80DoneSem = nullptr;
 static bool i80TriedInit = false;
 static bool i80Broken = false; // a half-finished transfer leaves the bus unusable, disable further attempts
+static bool i80TransferPending = false;
+static bool i80TransferOk = true;
+static bool i80TransactionPending = false;
+static bool i80PinsRouted = false;
+static size_t i80BounceNext = 0;
 
 static bool IRAM_ATTR i80TransDoneCb(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_event_data_t* edata, void* ctx) {
   BaseType_t woken = pdFALSE;
@@ -317,72 +322,101 @@ static bool i80InitBus() {
   return true;
 }
 
-// Ported verbatim from the fork's pushRectI80 (~line 6571). The source
-// may live in PSRAM: it is relayed through two internal-RAM bounce buffers so
-// GDMA sends chunk N while the CPU copies chunk N+1. Window commands stay
-// bit-banged through panelSetWindow(), then the data/DC/WR pins are
-// temporarily routed to the peripheral signals for the color phases.
-extern "C" bool panelPresentRectI80(int32_t x, int32_t y, int32_t w, int32_t h,
-                                    const uint16_t* pixels) {
+static bool panelPresentRectI80WaitLocked() {
+  if (!i80TransferPending) return i80TransferOk;
+  if (xSemaphoreTake(i80DoneSem, pdMS_TO_TICKS(500)) != pdTRUE) {
+    i80TransferOk = false;
+    return false;
+  }
+  i80TransferPending = false;
+  if (i80PinsRouted) {
+    i80RoutePins(false);
+    i80PinsRouted = false;
+  }
+  return true;
+}
+
+static void panelPresentRectI80EndTransactionLocked() {
+  if (!i80TransactionPending) return;
+  if (i80PinsRouted) {
+    i80RoutePins(false);
+    i80PinsRouted = false;
+  }
+  panelInTransaction = panelLockTransaction;
+  end_tft_write();
+  i80TransactionPending = false;
+}
+
+static bool panelPresentRectI80FailLocked() {
+  panelPresentRectI80EndTransactionLocked();
+  Serial.println("panel i80: transfer stalled, re-init panel and retry i80");
+  panelInit();
+  i80TransferPending = false;
+  i80PinsRouted = false;
+  i80TransactionPending = false;
+  i80TransferOk = true;
+  i80BounceNext = 0;
+  return false;
+}
+
+static bool panelPresentRectI80Finalize() {
+  if (!panelPresentRectI80WaitLocked()) return panelPresentRectI80FailLocked();
+  panelPresentRectI80EndTransactionLocked();
+  i80TransferOk = true;
+  return true;
+}
+
+extern "C" bool panelPresentRectI80Async(int32_t x, int32_t y, int32_t w, int32_t h,
+                                         const uint16_t* pixels) {
   const uint16_t* data = pixels;
   if (!data || w <= 0 || h <= 0 || x < 0 || y < 0) return false;
   if (x + w > panelW || y + h > panelH) return false;
   std::lock_guard<std::mutex> busLock(panelBusMutex);
   if (i80Broken || !i80InitBus()) return false;
+  if (!i80TransferPending) i80BounceNext = 0;
 
   size_t rowBytes = (size_t)w * 2;
   int rows = 0;
   for (int g = (int)(i80ChunkBytes / rowBytes); g >= 1; g--) {
     if (((size_t)g * rowBytes % 64) == 0 && h % g == 0) { rows = g; break; }
   }
-  if (!rows) return false; // window can't be split into aligned equal chunks
+  if (!rows) return false;
   size_t chunk = (size_t)rows * rowBytes;
   size_t nchunks = (size_t)h / rows;
   const uint8_t* src = (const uint8_t*)data;
 
-  // Same transaction discipline as pushImage: panelSetWindow deliberately
-  // leaves CS handling to its caller, and ST7789 drops bus traffic while CS
-  // is high.
   begin_tft_write();
   panelInTransaction = true;
+  i80TransactionPending = true;
 
-  // RAMWR (0x2C) restarts the panel write pointer at the top-left of the
-  // CURRENT window, so every chunk gets its own band window, set while the bus
-  // is idle with the pads handed back to GPIO; one transfer is in flight at a
-  // time, but the memcpy of chunk ci still overlaps the DMA of ci-1.
-  bool ok = true;
-  size_t sent = 0, done = 0;
   for (size_t ci = 0; ci < nchunks; ci++) {
-    uint8_t* buf = i80Bounce[ci & 1]; // ci-1's transfer uses the other buffer
+    uint8_t* buf = i80Bounce[i80BounceNext];
     memcpy(buf, src + ci * chunk, chunk);
-    if (ci) {
-      if (xSemaphoreTake(i80DoneSem, pdMS_TO_TICKS(500)) != pdTRUE) { ok = false; break; }
-      done++;
-      i80RoutePins(false);
+    i80BounceNext ^= 1;
+    if (ci || i80TransferPending) {
+      if (!panelPresentRectI80WaitLocked()) return panelPresentRectI80FailLocked();
     }
     panelSetWindow(x, y + (int32_t)ci * rows, x + w - 1, y + (int32_t)ci * rows + rows - 1);
     i80RoutePins(true);
-    if (esp_lcd_panel_io_tx_color(i80Io, ST_RAMWR, buf, chunk) != ESP_OK) { ok = false; break; }
-    sent++;
+    i80PinsRouted = true;
+    if (esp_lcd_panel_io_tx_color(i80Io, ST_RAMWR, buf, chunk) != ESP_OK) {
+      i80TransferOk = false;
+      return panelPresentRectI80FailLocked();
+    }
+    i80TransferPending = true;
   }
-  while (ok && done < sent) {
-    if (xSemaphoreTake(i80DoneSem, pdMS_TO_TICKS(500)) != pdTRUE) { ok = false; break; }
-    done++;
-  }
-  i80RoutePins(false);
-  panelInTransaction = panelLockTransaction;
-  end_tft_write();
-  if (!ok) {
-    Serial.println("panel i80: transfer stalled, re-init panel and retry i80");
-    // A stalled transfer leaves the panel mid-RAMWR with a truncated, possibly
-    // odd-length data stream; the following command stream can then be read one
-    // byte out of frame (a colour byte 0x01 is SWRESET). Re-running the reset +
-    // init sequence re-establishes the panel instead of leaving it blank. The
-    // fork falls back to legacy pushes afterwards; this driver has no fallback
-    // path, so i80Broken stays clear and the next present retries i80.
-    panelInit();
-  }
-  return ok;
+  return true;
+}
+
+extern "C" bool panelPresentRectI80Drain() {
+  std::lock_guard<std::mutex> busLock(panelBusMutex);
+  return panelPresentRectI80Finalize();
+}
+
+extern "C" bool panelPresentRectI80(int32_t x, int32_t y, int32_t w, int32_t h,
+                                    const uint16_t* pixels) {
+  if (!panelPresentRectI80Async(x, y, w, h, pixels)) return false;
+  return panelPresentRectI80Drain();
 }
 #else
 // fork pushRectI80 #else variant (~6627): non-i80 target, present unavailable.
@@ -391,6 +425,11 @@ extern "C" bool panelPresentRectI80(int32_t x, int32_t y, int32_t w, int32_t h,
   (void)x; (void)y; (void)w; (void)h; (void)pixels;
   return false;
 }
+extern "C" bool panelPresentRectI80Async(int32_t x, int32_t y, int32_t w, int32_t h,
+                                         const uint16_t* pixels) {
+  return panelPresentRectI80(x, y, w, h, pixels);
+}
+extern "C" bool panelPresentRectI80Drain() { return true; }
 #endif
 
 void panelInit() {
@@ -570,6 +609,13 @@ extern "C" bool panelPresentRectI80(int32_t x, int32_t y, int32_t w, int32_t h,
   (void)x; (void)y; (void)w; (void)h; (void)pixels;
   return false;  // host presents via gfxBackendPresentStrip -> sdl_tft_buffer
 }
+
+extern "C" bool panelPresentRectI80Async(int32_t x, int32_t y, int32_t w, int32_t h,
+                                         const uint16_t* pixels) {
+  return panelPresentRectI80(x, y, w, h, pixels);
+}
+
+extern "C" bool panelPresentRectI80Drain() { return true; }
 
 void panelInit() {}
 

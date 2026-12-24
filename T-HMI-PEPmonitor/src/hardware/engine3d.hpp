@@ -175,6 +175,9 @@ typedef struct {
   int32_t updateUs;
   int32_t drawUs;
   int32_t pushUs;
+  int32_t replayUs;
+  int32_t rasterUs;
+  int32_t presentUs;
   int32_t sensorUs;
   int32_t frameUs;       // wall time between end-of-frame blits
   int32_t xfUs;          // updateUs breakdown: vertex transform + lighting
@@ -214,8 +217,8 @@ void reportWorld3DFrame3D(int32_t pushUs);
 // Frame-end present: runs the deferred 3D strip loop when RenderWorld marked
 // a frame pending, else strip-presents the recorded 2D ops.
 void blitWorld3DFrame3D();
-// Per-strip present hook (spec 4.7): the strip compositor (Phase 3) routes
-// every strip through gfxBackendPresentStrip via this hook.
+// Synchronous per-strip present hook for direct callers; the strip loop
+// uses gfxBackendPresentStripAsync + one drain per frame.
 void presentStrip3D(int32_t y, int32_t h, const uint16_t* pixels);
 // 2D-only frame present (recorder-only): replay the app recorder band-clipped
 // into the strip buffer and present per band — no full framebuffer, no 3D. The

@@ -8,18 +8,31 @@
 // driver, only this hook.
 extern "C" bool panelPresentRectI80(int32_t x, int32_t y, int32_t w, int32_t h,
                                     const uint16_t* pixels);
+extern "C" bool panelPresentRectI80Async(int32_t x, int32_t y, int32_t w, int32_t h,
+                                         const uint16_t* pixels);
+extern "C" bool panelPresentRectI80Drain();
 
 namespace gfx2d {
 
 bool gfxBackendInit() { return true; }
 
-// The device presents every strip immediately (i80 DMA); nothing extra at
-// frame end.
-bool gfxBackendPresentFrame() { return true; }
+bool gfxBackendPresentFrame() {
+  panelPresentRectI80Drain();
+  return true;
+}
 
 bool gfxBackendPresentStrip(int32_t x, int32_t y, int32_t w, int32_t h,
                             const uint16_t* pixels) {
   return panelPresentRectI80(x, y, w, h, pixels);
+}
+
+void gfxBackendPresentStripAsync(int32_t x, int32_t y, int32_t w, int32_t h,
+                                 const uint16_t* pixels) {
+  panelPresentRectI80Async(x, y, w, h, pixels);
+}
+
+void gfxBackendPresentDrain() {
+  panelPresentRectI80Drain();
 }
 
 bool gfxBackendOverlayRect(int32_t x, int32_t y, int32_t w, int32_t h,
@@ -63,6 +76,13 @@ bool gfxBackendPresentStrip(int32_t x, int32_t y, int32_t w, int32_t h,
                             const uint16_t* pixels) {
   return presentRect(x, y, w, h, pixels);
 }
+
+void gfxBackendPresentStripAsync(int32_t x, int32_t y, int32_t w, int32_t h,
+                                 const uint16_t* pixels) {
+  presentRect(x, y, w, h, pixels);
+}
+
+void gfxBackendPresentDrain() {}
 
 bool gfxBackendOverlayRect(int32_t x, int32_t y, int32_t w, int32_t h,
                            const uint16_t* pixels) {

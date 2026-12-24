@@ -2099,6 +2099,9 @@ void reportWorld3DFrame3D(int32_t pushUs) {
   d.updateUs -= perf3DReportBase3D.updateUs;
   d.drawUs -= perf3DReportBase3D.drawUs;
   d.pushUs -= perf3DReportBase3D.pushUs;
+  d.replayUs -= perf3DReportBase3D.replayUs;
+  d.rasterUs -= perf3DReportBase3D.rasterUs;
+  d.presentUs -= perf3DReportBase3D.presentUs;
   d.xfUs -= perf3DReportBase3D.xfUs;
   d.faceUs -= perf3DReportBase3D.faceUs;
   d.bucketUs -= perf3DReportBase3D.bucketUs;
@@ -2123,8 +2126,10 @@ void reportWorld3DFrame3D(int32_t pushUs) {
   double otherMs = frameMs - d.updateUs / 1000.0 / f - d.drawUs / 1000.0 / f;
   otherMs -= d.pushUs / 1000.0 / f;
   Serial.printf("engine3d perf: %.1f fps  update=%.2fms  draw=%.2fms  blit=%.2fms(sync)"
-                "  other=%.2fms  gap=%.2fms  update parts: xf=%.2f face=%.2f bucket=%.2f grid=%.2f\n",
+                "  replay=%.2fms  raster=%.2fms  present=%.2fms  other=%.2fms  gap=%.2fms"
+                "  update parts: xf=%.2f face=%.2f bucket=%.2f grid=%.2f\n",
                 f / windowMs, d.updateUs / 1000.0 / f, d.drawUs / 1000.0 / f, d.pushUs / 1000.0 / f,
+                d.replayUs / 1000.0 / f, d.rasterUs / 1000.0 / f, d.presentUs / 1000.0 / f,
                 otherMs, d.gapUs / 1000.0 / f,
                 d.xfUs / 1000.0 / f, d.faceUs / 1000.0 / f, d.bucketUs / 1000.0 / f, d.gridUs / 1000.0 / f);
   Serial.printf("engine3d perf: verts=%.0f  tris=%.0f  clipped=%.0f  spans=%.0f  px=%.0f  gridcells=%.0f  gappx=%.0f  sensor=%.2fms (per frame)\n",
@@ -2134,8 +2139,6 @@ void reportWorld3DFrame3D(int32_t pushUs) {
   perf3DReportMs3D = now + 1000;
 }
 
-// Per-strip panel push (spec 4.7 hook target); the strip compositor routes
-// every band through it.
 void presentStrip3D(int32_t y, int32_t h, const uint16_t* pixels) {
   gfx2d::gfxBackendPresentStrip(0, y, 320, h, pixels);
 }
@@ -4857,8 +4860,8 @@ static void warnRecorderDrops3D() {
 static void drawWorld3DStrip3D() {
   warnRecorderDrops3D();
   int64_t perfT0 = perf3DEnabled ? esp_timer_get_time() : 0;
-  // Fixed panel geometry (presentStrip3D assumes width 320 too); the host tft
-  // is never rotated to panel orientation, so the constants are the geometry.
+  // Fixed panel geometry; the host tft is never rotated to panel orientation,
+  // so the constants are the geometry.
   const int32_t w = SCREEN_WIDTH;
   const int32_t h = SCREEN_HEIGHT;
   if (!ensureStripBufs3D(w)) return;
@@ -4867,27 +4870,43 @@ static void drawWorld3DStrip3D() {
   zTest3D = zBufEnabled3D && stripZBuf3D != nullptr;
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   const bool recFrame = rec.pool && rec.cmdCount > 0;
+  int64_t t0 = 0;
   for (int32_t y0 = 0; y0 < h; y0 += H_STRIP3D) {
     int32_t y1 = (y0 + H_STRIP3D > h) ? h : (y0 + H_STRIP3D);
     gfx2d::Target t = gfx2d::makeTarget(stripBuf3D, (int16_t)w, (int16_t)(y1 - y0));
     gfx2d::fillScreen(t, stripBG3D);
     // Phase 4: 2D-below-3D content replays band-clipped before the raster,
     // so 3D paints over it exactly where geometry lands.
-    if (recFrame) gfx2d::gfxReplay(rec, t, gfx2d::GFX2D_PASS_UNDER, y0);
+    if (recFrame) {
+      t0 = perf3DEnabled ? esp_timer_get_time() : 0;
+      gfx2d::gfxReplay(rec, t, gfx2d::GFX2D_PASS_UNDER, y0);
+      if (perf3DEnabled) perf3D.replayUs += (int32_t)(esp_timer_get_time() - t0);
+    }
     if (zTest3D) memset(stripZBuf3D, 0xFF, (size_t)w * H_STRIP3D * sizeof(uint16_t));
     fb3D = stripBuf3D;
     fbW3D = w;
     bandY03D = y0;
     bandY13D = y1;
+    t0 = perf3DEnabled ? esp_timer_get_time() : 0;
     rasterBuckets3D();
+    if (perf3DEnabled) perf3D.rasterUs += (int32_t)(esp_timer_get_time() - t0);
     // Phase 4 (spec 4.1 step 6): 2D above the world composites into the band
     // before present; the deferred frame guarantees OVER ops are recorded.
-    if (recFrame) gfx2d::gfxReplay(rec, t, gfx2d::GFX2D_PASS_OVER, y0);
+    if (recFrame) {
+      t0 = perf3DEnabled ? esp_timer_get_time() : 0;
+      gfx2d::gfxReplay(rec, t, gfx2d::GFX2D_PASS_OVER, y0);
+      if (perf3DEnabled) perf3D.replayUs += (int32_t)(esp_timer_get_time() - t0);
+    }
     bandY03D = 0;
     bandY13D = 0x7FFFFFFF;
     fb3D = nullptr;  // stray writes fail loudly instead of corrupting
-    presentStrip3D(y0, y1 - y0, stripBuf3D);
+    t0 = perf3DEnabled ? esp_timer_get_time() : 0;
+    gfx2d::gfxBackendPresentStripAsync(0, y0, w, y1 - y0, stripBuf3D);
+    if (perf3DEnabled) perf3D.presentUs += (int32_t)(esp_timer_get_time() - t0);
   }
+  t0 = perf3DEnabled ? esp_timer_get_time() : 0;
+  gfx2d::gfxBackendPresentDrain();
+  if (perf3DEnabled) perf3D.presentUs += (int32_t)(esp_timer_get_time() - t0);
   zTest3D = false;
   if (perf3DEnabled) perf3D.drawUs += (int32_t)(esp_timer_get_time() - perfT0);
 }
@@ -4900,16 +4919,24 @@ void presentRecordedFrame3D() {
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   if (!rec.pool || rec.cmdCount == 0) return;
   warnRecorderDrops3D();
-  const int32_t w = 320, h = 240;  // fixed panel; presentStrip3D assumes width 320
+  const int32_t w = 320, h = 240;
   if (!ensureStripBufs3D(w)) return;
   const uint32_t allLayers = gfx2d::GFX2D_PASS_UNDER | gfx2d::GFX2D_PASS_OVER;
+  int64_t t0 = 0;
   for (int32_t y0 = 0; y0 < h; y0 += H_STRIP3D) {
     int32_t y1 = (y0 + H_STRIP3D > h) ? h : (y0 + H_STRIP3D);
     gfx2d::Target t = gfx2d::makeTarget(stripBuf3D, (int16_t)w, (int16_t)(y1 - y0));
     gfx2d::fillScreen(t, stripBG3D);
+    t0 = perf3DEnabled ? esp_timer_get_time() : 0;
     gfx2d::gfxReplay(rec, t, allLayers, y0);
-    presentStrip3D(y0, y1 - y0, stripBuf3D);
+    if (perf3DEnabled) perf3D.replayUs += (int32_t)(esp_timer_get_time() - t0);
+    t0 = perf3DEnabled ? esp_timer_get_time() : 0;
+    gfx2d::gfxBackendPresentStripAsync(0, y0, w, y1 - y0, stripBuf3D);
+    if (perf3DEnabled) perf3D.presentUs += (int32_t)(esp_timer_get_time() - t0);
   }
+  t0 = perf3DEnabled ? esp_timer_get_time() : 0;
+  gfx2d::gfxBackendPresentDrain();
+  if (perf3DEnabled) perf3D.presentUs += (int32_t)(esp_timer_get_time() - t0);
   gfx2d::gfxBackendPresentFrame();
 }
 
