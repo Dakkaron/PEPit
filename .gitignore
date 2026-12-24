@@ -58,3 +58,6 @@ PEPitCompat/data/prefs_game-monsters.dat
 # prefs*.dat are device/emulator runtime state (regenerated at runtime by the
 # shims) — never commit. Force-add (-f) only genuine test fixtures.
 prefs*.dat
+
+# macOS junk
+.DS_Store
