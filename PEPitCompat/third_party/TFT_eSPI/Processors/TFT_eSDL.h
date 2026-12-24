@@ -49,7 +49,6 @@ extern "C" {
     void setSDLWindow(SDL_Window* window, SDL_Renderer* renderer);
     void flushSDL(void);
     void updateSDL(void);
-    void sdlPresentRect(int32_t x, int32_t y, int32_t w, int32_t h);
     void sdlBusLock(void);
     void sdlBusUnlock(void);
 } // extern "C"

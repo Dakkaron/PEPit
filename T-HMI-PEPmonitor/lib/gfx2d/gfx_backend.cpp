@@ -12,6 +12,10 @@ namespace gfx2d {
 
 bool gfxBackendInit() { return true; }
 
+// The device presents every strip immediately (i80 DMA); nothing extra at
+// frame end.
+bool gfxBackendPresentFrame() { return true; }
+
 bool gfxBackendPresentStrip(int32_t x, int32_t y, int32_t w, int32_t h,
                             const uint16_t* pixels) {
   return panelPresentRectI80(x, y, w, h, pixels);
@@ -28,13 +32,21 @@ bool gfxBackendOverlayRect(int32_t x, int32_t y, int32_t w, int32_t h,
 
 #include <cstring>
 
-// Host shim (Processors/TFT_eSDL.cpp): pixel buffer + dirty-rect present.
+// Host shim (Processors/TFT_eSDL.cpp): pixel buffer + full-frame present.
 extern uint16_t* sdl_tft_buffer;
-extern "C" void sdlPresentRect(int32_t x, int32_t y, int32_t w, int32_t h);
+extern "C" void flushSDL(void);
 
 namespace gfx2d {
 
 bool gfxBackendInit() { return true; }
+
+// Frame-end hook: strips only accumulate into sdl_tft_buffer during the
+// frame; one full present (panel-order -> native swap + 2x stretch) keeps
+// the window at one update per frame like the pre-strip host path.
+bool gfxBackendPresentFrame() {
+  flushSDL();
+  return true;
+}
 
 static bool presentRect(int32_t x, int32_t y, int32_t w, int32_t h,
                         const uint16_t* pixels) {
@@ -44,7 +56,6 @@ static bool presentRect(int32_t x, int32_t y, int32_t w, int32_t h,
     memcpy(sdl_tft_buffer + (size_t)(y + row) * 320 + x, pixels + (size_t)row * w,
            (size_t)w * sizeof(uint16_t));
   }
-  sdlPresentRect(x, y, w, h);
   return true;
 }
 

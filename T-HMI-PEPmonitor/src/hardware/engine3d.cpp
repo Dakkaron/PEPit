@@ -4918,6 +4918,7 @@ void presentRecordedFrame3D() {
     gfx2d::gfxReplay(rec, t, allLayers, y0);
     presentStrip3D(y0, y1 - y0, stripBuf3D);
   }
+  gfx2d::gfxBackendPresentFrame();
 }
 
 void deferWorld3DFrame3D() {
@@ -4938,6 +4939,7 @@ void drawWorld3D() {
   if (overdrawBuf3D) memset(overdrawBuf3D, 0, (size_t)320 * 240);
 #endif
   drawWorld3DStrip3D();
+  gfx2d::gfxBackendPresentFrame();
 }
 
 void initWorld3D() {

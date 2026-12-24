@@ -121,7 +121,8 @@ static void fillRGB24FromFramebuffer(uint8_t* out) {
     sdlBusLock();
     for (int y = 0; y < 240; y++) {
         for (int x = 0; x < 320; x++) {
-            uint16_t px = sdl_tft_buffer[y * 320 + x];
+            // Buffer holds panel byte order; the window shows native RGB565.
+            uint16_t px = __builtin_bswap16(sdl_tft_buffer[y * 320 + x]);
             uint32_t r5 = (px >> 11) & 0x1F;
             uint32_t g5 = (px >> 5) & 0x3F;
             uint32_t b5 = px & 0x1F;

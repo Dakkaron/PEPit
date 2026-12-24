@@ -25,6 +25,10 @@ bool gfxBackendPresentStrip(int32_t x, int32_t y, int32_t w, int32_t h,
 bool gfxBackendOverlayRect(int32_t x, int32_t y, int32_t w, int32_t h,
                            const uint16_t* pixels);
 
+// Frame-end hook after the strip loop: device no-ops (strips presented
+// immediately); host presents the accumulated frame once.
+bool gfxBackendPresentFrame();
+
 }  // namespace gfx2d
 
 #endif  // GFX_BACKEND_HPP

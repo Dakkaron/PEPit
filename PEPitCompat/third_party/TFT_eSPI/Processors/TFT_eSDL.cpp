@@ -36,7 +36,7 @@ uint16_t  sdl_track_acc = 0;              // Accumulator for 16-bit value (bytes
 bool     sdl_invert = false;
 
 // Staging buffer used to render an inverted frame without mutating the pixel buffer
-static uint16_t* sdl_invert_staging = nullptr;
+static uint16_t* sdl_swap_staging = nullptr;
 
 // SDL handles (set from display.cpp via setSDLWindow)
 static SDL_Window*    g_sdl_window   = nullptr;
@@ -59,8 +59,8 @@ void initSDLBuffer(void) {
     if (!sdl_tft_buffer) {
         sdl_tft_buffer = new uint16_t[320 * 240]();
     }
-    if (!sdl_invert_staging) {
-        sdl_invert_staging = new uint16_t[320 * 240]();
+    if (!sdl_swap_staging) {
+        sdl_swap_staging = new uint16_t[320 * 240]();
     }
     if (g_sdl_renderer && !g_sdl_texture) {
         g_sdl_texture = SDL_CreateTexture(
@@ -100,20 +100,21 @@ void flushSDL(void) {
 
     if (!g_sdl_texture) return;
 
-    const uint16_t* pixels = sdl_tft_buffer;
-    if (sdl_invert && sdl_invert_staging) {
-        // Emulate panel inversion: invert each RGB565 channel, like INVON on the real display
-        for (int32_t i = 0; i < 320 * 240; i++) {
-            uint16_t v = sdl_tft_buffer[i];
+    // sdl_tft_buffer holds PANEL byte order (gfx2d kernels write it); SDL
+    // wants native RGB565 — swap while staging (and apply INVON emulation).
+    if (!sdl_swap_staging) return;
+    for (int32_t i = 0; i < 320 * 240; i++) {
+        uint16_t v = __builtin_bswap16(sdl_tft_buffer[i]);
+        if (sdl_invert) {
             uint16_t r = 0x1F - (v >> 11);
             uint16_t g = 0x3F - ((v >> 5) & 0x3F);
             uint16_t b = 0x1F - (v & 0x1F);
-            sdl_invert_staging[i] = (r << 11) | (g << 5) | b;
+            v = (r << 11) | (g << 5) | b;
         }
-        pixels = sdl_invert_staging;
+        sdl_swap_staging[i] = v;
     }
 
-    SDL_UpdateTexture(g_sdl_texture, nullptr, pixels, 320 * sizeof(uint16_t));
+    SDL_UpdateTexture(g_sdl_texture, nullptr, sdl_swap_staging, 320 * sizeof(uint16_t));
     SDL_RenderClear(g_sdl_renderer);
     SDL_RenderCopy(g_sdl_renderer, g_sdl_texture, nullptr, nullptr);
     SDL_RenderPresent(g_sdl_renderer);
@@ -122,28 +123,6 @@ void flushSDL(void) {
 // Alias for display.cpp — same as flushSDL
 void updateSDL(void) {
     flushSDL();
-}
-
-// Dirty-rect present for the gfx2d strip backend (spec 4.7): pixels are
-// already copied into sdl_tft_buffer by the caller; update only the rect.
-// Same owner-thread rule as flushSDL — a non-owner leaves presentation to
-// the owner's next full flush.
-void sdlPresentRect(int32_t x, int32_t y, int32_t w, int32_t h) {
-    if (!sdl_tft_buffer || !g_sdl_texture) return;
-
-    if (s_sdlOwner != std::thread::id() && std::this_thread::get_id() != s_sdlOwner) return;
-
-    std::lock_guard<std::recursive_mutex> busLock(tftBusMutex);
-
-    SDL_Rect r = {(int)x, (int)y, (int)w, (int)h};
-    SDL_UpdateTexture(g_sdl_texture, &r,
-                      sdl_tft_buffer + (size_t)y * 320 + x,
-                      320 * sizeof(uint16_t));
-    SDL_RenderCopy(g_sdl_renderer, g_sdl_texture, &r, &r);
-    // The device presents each strip immediately (panelPresentRectI80 DMA);
-    // without RenderPresent here the window stays black whenever setup()
-    // blocks in a selection loop and the main-loop updateSDL() never runs.
-    SDL_RenderPresent(g_sdl_renderer);
 }
 
 } // extern "C"
