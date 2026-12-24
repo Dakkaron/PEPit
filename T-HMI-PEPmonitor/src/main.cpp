@@ -16,6 +16,7 @@
 
 #include "hardware/gfxHandler.hpp"
 #include "hardware/engine3d.hpp"
+#include "hardware/panel.hpp"
 #include "gfx2d.hpp"
 #include "hardware/pressuresensor.h"
 #include "hardware/touchHandler.h"
@@ -177,10 +178,8 @@ void setup() {
   digitalWrite(PWR_EN_PIN, HIGH);
 
   getSystemUpdateAvailableStatus(); // Trigger connecting to Wifi
-  tft.init();
-  tft.setRotation(SCREEN_ROTATION);
-  tft.setSwapBytes(false);
-  tft.fillScreen(TFT_BLACK);
+  panelInit();
+  panelFillScreen(TFT_BLACK);
 
   initGfxHandler();
   gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
@@ -203,7 +202,7 @@ void setup() {
   initSD(&errorMessage);
   checkFailWithMessage(errorMessage);
   
-  tft.fillScreen(TFT_BLACK);
+  panelFillScreen(TFT_BLACK);
   int bmpSlot = -1;
   uint16_t* bmpPixels = nullptr;
   if (!isSkipSplashScreen()) {
@@ -246,7 +245,7 @@ void setup() {
 
   recordSplashClearFrame();
   presentRecordedFrame3D();
-  tft.fillScreen(TFT_BLACK);
+  panelFillScreen(TFT_BLACK);
   checkForAndRunUpdateFromSD(&errorMessage, false);
   checkFailWithMessage(errorMessage);
 

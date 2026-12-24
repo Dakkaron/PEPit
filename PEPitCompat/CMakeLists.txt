@@ -58,6 +58,8 @@ set(ORIGINAL_SOURCES
     src/updateHandler.h
     src/hardware/gfxHandler.cpp
     src/hardware/gfxHandler.hpp
+    src/hardware/panel.cpp
+    src/hardware/panel.hpp
     src/hardware/higherLevelGfxHandler.cpp
     src/hardware/higherLevelGfxHandler.hpp
     src/hardware/MyFont.h

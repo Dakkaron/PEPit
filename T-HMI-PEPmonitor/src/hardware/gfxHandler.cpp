@@ -16,6 +16,7 @@
 #include "systemconfig.h"
 #include "joystickHandler.h"
 #include "hardware/engine3d.hpp"
+#include "hardware/panel.hpp"
 #include "gfx2d.hpp"
 
 #define MYFONT5x7 &Font5x7Fixed
@@ -38,16 +39,6 @@ TFT_eSPI tft = TFT_eSPI();
 ForkTextState forkText;
 #define SYSTEM_STATS_SPRITE_COUNT 6
 
-/* gfx2d present seam: the 2D engine calls this free function to push a rect
- * to the panel, so lib/gfx2d never includes TFT_eSPI. Thin wrapper over the
- * existing i80 panel DMA (reused asset; no driver change). Declared in
- * gfx_backend.cpp; C linkage so the engine stays TFT_eSPI-free. */
-extern "C" bool panelPresentRectI80(int32_t x, int32_t y, int32_t w, int32_t h,
-                                    const uint16_t* pixels) {
-  if (!pixels || w <= 0 || h <= 0) return false;
-  return tft.pushRectI80(x, y, w, h, const_cast<uint16_t*>(pixels));
-}
-
 int32_t ForkTextState::textWidth(const char* s) const {
   return gfx2d::gfxTextWidth(s) * textsize;
 }
@@ -57,8 +48,8 @@ int32_t ForkTextState::fontHeight() const {
 }
 
 void initGfxHandler() {
-  tft.writecommand(0x11);
-  tft.fillScreen(TFT_BLACK);
+  panelSleepOut();
+  panelFillScreen(TFT_BLACK);
   forkText.setFreeFont(MYFONT5x7);
 
   tft.setFreeFont(MYFONT5x7);
@@ -853,7 +844,7 @@ int16_t displayGameSelection(ForkTextState* display, uint16_t nr, uint32_t requi
       joystickClickUnlocked = true;
     }
     if (joystickClickUnlocked && joystickSelected) {
-      tft.fillScreen(TFT_BLACK);
+      panelFillScreen(TFT_BLACK);
       return joystickSelection;
     }
     int16_t selection = checkSelectionPageSelection(startNr, _min(nr - startNr, 8), startNr>0, (nr-startNr)>8, false, false, false);
@@ -1448,7 +1439,7 @@ void drawSystemStats() {
 void checkFailWithMessage(String message) {
   if (message.isEmpty()) return;
   gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
-  tft.fillScreen(TFT_BLACK);
+  panelFillScreen(TFT_BLACK);
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   while (true) {
     gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
@@ -1464,7 +1455,7 @@ void checkFailWithMessage(String message) {
 void checkSoftFailWithMessage(String message, uint8_t textSize) {
   if (message.isEmpty()) return;
   gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
-  tft.fillScreen(TFT_BLACK);
+  panelFillScreen(TFT_BLACK);
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
   gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "FEHLER:", 1, 30,

@@ -6,6 +6,7 @@
 #include "hardware/touchHandler.h"
 #include "hardware/pressuresensor.h"
 #include "hardware/engine3d.hpp"
+#include "hardware/panel.hpp"
 #include "gfx2d.hpp"
 #include <esp_timer.h>
 #include "hardware/serialHandler.h"
@@ -29,7 +30,7 @@ JumpData jumpData;
 uint32_t lastMs = 0;
 
 void runGameSelection(uint32_t requiredTaskTypes, bool showGameDescription) {
-  tft.fillScreen(TFT_BLACK);
+  panelFillScreen(TFT_BLACK);
   String errorMessage;
   uint16_t numberOfGames = getNumberOfGames(&errorMessage, requiredTaskTypes);
   checkFailWithMessage(errorMessage);
@@ -63,7 +64,7 @@ uint32_t runProfileSelection() {
   bool profileSuccessfullyLoaded = false;
   uint32_t requiredTaskTypes = 0;
   while (!profileSuccessfullyLoaded) {
-    tft.fillScreen(TFT_BLACK);
+    panelFillScreen(TFT_BLACK);
     uint32_t totalNumberOfProfiles = getNumberOfProfiles(&errorMessage);
     checkFailWithMessage(errorMessage);
     int32_t selectedProfileId = displayProfileSelection(&forkText, totalNumberOfProfiles, &errorMessage);
@@ -85,7 +86,7 @@ uint32_t runProfileSelection() {
         handleSerial();
         vTaskDelay(1); // watchdog
       }
-      tft.fillScreen(TFT_BLACK);
+      panelFillScreen(TFT_BLACK);
       deepSleepReset(); // Todo: don't restart, just go back to profile selection, but clear running game data
       
       profileSuccessfullyLoaded = false;
@@ -94,7 +95,7 @@ uint32_t runProfileSelection() {
       // The execution list owns its whole frame (content + chrome + present) —
       // record it while the recorder attaches.
       gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
-      tft.fillScreen(TFT_BLACK);
+      panelFillScreen(TFT_BLACK);
       char* executionLog;
       static char emptyExecLog[1] = {'\0'};  // free() below must never see a literal
       if (SD_MMC.exists(EXECUTION_LOG_PATH)) {
@@ -127,7 +128,7 @@ uint32_t runProfileSelection() {
       }
       if (executionLog != emptyExecLog) free(executionLog);
     } else if (selectedProfileId == SYSTEM_UPDATE_SELECTION_ID) {
-      tft.fillScreen(TFT_BLACK);
+      panelFillScreen(TFT_BLACK);
       downloadAndRunSystemUpdate(&errorMessage, false);
       checkFailWithMessage(errorMessage);
       profileSuccessfullyLoaded = false; // Should never happen
@@ -149,7 +150,7 @@ uint32_t runProfileSelection() {
         requiredTaskTypes |= REQUIRED_TASK_TYPE_INHALATIONPEP;
       } else if (profileData.taskType[i] == PROFILE_TASK_TYPE_TRAMPOLINE) {
         requiredTaskTypes |= REQUIRED_TASK_TYPE_TRAMPOLINE;
-        tft.fillScreen(TFT_BLACK);
+        panelFillScreen(TFT_BLACK);
         if (!connectToTrampoline(false)) {
           displayFullscreenMessage("Verbinde mit Trampolin...\nTrampolinsensor einschalten!");
         }
@@ -507,7 +508,7 @@ static void drawFinished() {
     endGame(&errorMessage);
     checkFailWithMessage(errorMessage);
     winscreenTimeout = millis() + WIN_SCREEN_TIMEOUT;
-    tft.fillScreen(TFT_BLACK);
+    panelFillScreen(TFT_BLACK);
     Serial.print("##### start displaying win screen: ");
     Serial.println(millis());
     {
@@ -590,12 +591,12 @@ static void drawFinished() {
       if (showModal) {
         isUpdateStarted = isTouchInZone(60, 110, 200, 45);
         if (isTouchInZone(60, 160, 200, 45)) {
-          tft.fillScreen(TFT_BLACK);
+          panelFillScreen(TFT_BLACK);
           deepSleepReset();
         }
       } else if (!updateAvailable) {
         if (isTouchInZone(60, 160, 200, 45) || getJoystickButton()) {
-          tft.fillScreen(TFT_BLACK);
+          panelFillScreen(TFT_BLACK);
           deepSleepReset();
         }
       }
@@ -605,7 +606,7 @@ static void drawFinished() {
     if (isUpdateStarted) {
       Serial.println("Starting update.");
       String updateErrorMessage;
-      tft.fillScreen(TFT_BLACK);
+      panelFillScreen(TFT_BLACK);
       downloadAndRunSystemUpdate(&updateErrorMessage, false);
       checkFailWithMessage(updateErrorMessage);
     } else {
@@ -826,20 +827,20 @@ void handlePhysioTask() {
     if (blowData.blowCount >= blowData.totalBlowCount) {
       if (isTouchInZone(240, 210, 80, 30)) {
         taskFinishedTimeout = blowData.ms;
-        tft.invertDisplay(0);
+        panelInvert(0);
       } else if ((isInhalationTask() || isInhalationPEPTask()) && !blowData.currentlyBlowing && blowData.ms-getLastBlowEvent() > INHALATION_TASK_END_TIMEOUT && taskFinishedTimeout==0) {
         taskFinishedTimeout = blowData.ms;
-        tft.invertDisplay(0);
+        panelInvert(0);
       } else if ((isInhalationTask() || isInhalationPEPTask()) && !blowData.currentlyBlowing && blowData.ms-getLastBlowEvent() > INHALATION_TASK_WARN_TIMEOUT) {
-        tft.invertDisplay((blowData.ms/500) % 2);
+        panelInvert((blowData.ms/500) % 2);
       } else {
-        tft.invertDisplay(0);
+        panelInvert(0);
       }
     }
     if (systemConfig.manometerMode && !touchBlocked && isTouchInZone(240, 210, 80, 30)) {
       if (isTouchInZone(240, 210, 80, 30)) {
         taskFinishedTimeout = blowData.ms;
-        tft.invertDisplay(0);
+        panelInvert(0);
       }
     }
     blowData.peakPressure = _max(blowData.peakPressure, blowData.pressure);

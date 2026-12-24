@@ -1,5 +1,6 @@
 #include "powerHandler.h"
 #include "gfxHandler.hpp"
+#include "panel.hpp"
 #include "serialHandler.h"
 #include "systemStateHandler.h"
 #include "pressuresensor.h"
@@ -124,7 +125,7 @@ void deepSleepReset() {
     }
     Serial.println("[power] deepSleepReset() start");
     skipSplashScreen = true;
-    tft.writecommand(0x10);
+    panelSleepIn();
     powerDownPressureSensor(true);
     digitalWrite(M5STACK_JOYSTICK2_POWER_PIN, LOW);
     SD_MMC.end();
@@ -231,7 +232,7 @@ void power_off() {
     delay(50);
 
     Serial.println("Deep sleep starting");
-    tft.writecommand(0x10);
+    panelSleepIn();
     powerDownPressureSensor(true);
     digitalWrite(M5STACK_JOYSTICK2_POWER_PIN, LOW);
     SD_MMC.end();
