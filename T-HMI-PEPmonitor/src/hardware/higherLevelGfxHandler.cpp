@@ -82,7 +82,7 @@ void projectRoadPointToScreen(
     *scale = t;
 }
 
-void calculateRoadProperties(float y, float distance, float horizonY, float baselineY, float roadXOffset, float* x, float* w, int32_t* roadYOffset) {
+void calculateRoadProperties(float y, float distance, float horizonY, float baselineY, float roadXOffset, float* x, float* w, int32_t* roadYOffset, int scrollMode) {
   if (w == NULL || x == NULL || roadYOffset == NULL) return;
   if (baselineY <= horizonY) baselineY = horizonY + 1.0f;
 
@@ -95,6 +95,13 @@ void calculateRoadProperties(float y, float distance, float horizonY, float base
   const float tInv = 1.0f - t;
   float centerOffset = tInv * tInv * roadXOffset;
   *x = SCREEN_CENTER_F + centerOffset;
+
+  if (scrollMode == ROAD_SCROLL_CLASSIC) {
+    // Screen-space scrolling (legacy Turbo Racer): texture/band offset advances
+    // uniformly with distance so stripes, lamps and tunnel bands never jump.
+    *roadYOffset = (int32_t)floorf(distance + tInv * tInv * tInv * 25.0f);
+    return;
+  }
 
   const float eps = 1e-4f;
   const float z_near = 100.0f;

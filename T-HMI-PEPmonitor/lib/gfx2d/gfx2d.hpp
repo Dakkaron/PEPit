@@ -260,19 +260,19 @@ bool gfxRecMode7(Gfx2DRecorder& r, uint8_t layer, int32_t slot, float camX,
 void gfxDrawMode7(const Target& t, int32_t slot, float camX, float camY,
                   float cameraHeight, float yawAngle, float zoom,
                   float horizonHeight, int32_t startY, int32_t endY);
-bool gfxRecRaceOutdoor(Gfx2DRecorder& r, uint8_t layer, int32_t x, int32_t y,
+bool gfxRecRaceOutdoor(Gfx2DRecorder& r, uint8_t layer, float x, int32_t y,
                        float w, int32_t roadYOffset, float lastX, float lastW,
                        const Gfx2DRoadColors& colors, const Gfx2DRoadDrawFlags& flags,
                        const Gfx2DRoadDimensions& dims);
-bool gfxRecRaceTunnel(Gfx2DRecorder& r, uint8_t layer, int32_t x, int32_t y,
+bool gfxRecRaceTunnel(Gfx2DRecorder& r, uint8_t layer, float x, int32_t y,
                       float w, int32_t roadYOffset, float lastX, float lastW,
                       const Gfx2DRoadColors& colors, const Gfx2DRoadDrawFlags& flags,
                       const Gfx2DRoadDimensions& dims);
 // Immediate (recorder-off) Race draw into a target; same kernels as replay.
-void gfxDrawRaceOutdoor(Target& t, int32_t x, int32_t y, float w, int32_t roadYOffset,
+void gfxDrawRaceOutdoor(Target& t, float x, int32_t y, float w, int32_t roadYOffset,
                         float lastX, float lastW, const Gfx2DRoadColors& colors,
                         const Gfx2DRoadDrawFlags& flags, const Gfx2DRoadDimensions& dims);
-void gfxDrawRaceTunnel(Target& t, int32_t x, int32_t y, float w, int32_t roadYOffset,
+void gfxDrawRaceTunnel(Target& t, float x, int32_t y, float w, int32_t roadYOffset,
                        float lastX, float lastW, const Gfx2DRoadColors& colors,
                        const Gfx2DRoadDrawFlags& flags, const Gfx2DRoadDimensions& dims);
 

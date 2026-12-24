@@ -28,6 +28,7 @@ add_executable(pepit_tests
     test_engine3d_overdraw.cpp
     test_engine3d_strip.cpp
     test_gfx2d.cpp
+    test_race_road_ref.cpp
     test_system_stats.cpp
     test_engine3d_clipstress.cpp
     test_lua_recorder.cpp

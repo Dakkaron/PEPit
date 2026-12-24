@@ -1043,7 +1043,7 @@ static int lua_wrapper_setRoadDimensions(lua_State* luaState) {
 }
 
 static int lua_wrapper_drawRaceOutdoor(lua_State* luaState) {
-  int32_t x = (int32_t)luaL_checknumber(luaState, 1);
+  float x = luaL_checknumber(luaState, 1);
   int32_t y = (int32_t)luaL_checknumber(luaState, 2);
   float w = luaL_checknumber(luaState, 3);
   int32_t roadYOffset = (int32_t)luaL_checknumber(luaState, 4);
@@ -1066,7 +1066,7 @@ static int lua_wrapper_drawRaceOutdoor(lua_State* luaState) {
 }
 
 static int lua_wrapper_drawRaceTunnel(lua_State* luaState) {
-  int32_t x = (int32_t)luaL_checknumber(luaState, 1);
+  float x = luaL_checknumber(luaState, 1);
   int32_t y = (int32_t)luaL_checknumber(luaState, 2);
   float w = luaL_checknumber(luaState, 3);
   int32_t roadYOffset = (int32_t)luaL_checknumber(luaState, 4);
@@ -1098,7 +1098,8 @@ static int lua_wrapper_calculateRoadProperties(lua_State* luaState) {
     luaL_checknumber(luaState, 3), // horizonY
     luaL_checknumber(luaState, 4), // baselineY
     luaL_checknumber(luaState, 5), // roadXOffset
-    &x, &w, &roadYOffset
+    &x, &w, &roadYOffset,
+    (int)luaL_optinteger(luaState, 6, ROAD_SCROLL_WORLD)
   );
   lua_pushnumber(luaState, x);
   lua_pushnumber(luaState, w);

@@ -195,11 +195,11 @@ bool gfxRecMode7(Gfx2DRecorder& r, uint8_t layer, int32_t slot, float camX,
   return true;
 }
 
-static void racePayload(int32_t* p, int32_t x, int32_t y, float w,
+static void racePayload(int32_t* p, float x, int32_t y, float w,
                         int32_t roadYOffset, float lastX, float lastW,
                         const Gfx2DRoadColors& c, const Gfx2DRoadDrawFlags& f,
                         const Gfx2DRoadDimensions& d) {
-  p[0] = x;
+  p[0] = (int32_t)fbits(x);
   p[1] = y;
   p[2] = (int32_t)fbits(w);
   p[3] = roadYOffset;
@@ -223,7 +223,7 @@ static void racePayload(int32_t* p, int32_t x, int32_t y, float w,
   p[27] = (int32_t)fbits(d.lampHeight);
 }
 
-bool gfxRecRaceOutdoor(Gfx2DRecorder& r, uint8_t layer, int32_t x, int32_t y,
+bool gfxRecRaceOutdoor(Gfx2DRecorder& r, uint8_t layer, float x, int32_t y,
                        float w, int32_t roadYOffset, float lastX, float lastW,
                        const Gfx2DRoadColors& colors, const Gfx2DRoadDrawFlags& flags,
                        const Gfx2DRoadDimensions& dims) {
@@ -234,7 +234,7 @@ bool gfxRecRaceOutdoor(Gfx2DRecorder& r, uint8_t layer, int32_t x, int32_t y,
   return true;
 }
 
-bool gfxRecRaceTunnel(Gfx2DRecorder& r, uint8_t layer, int32_t x, int32_t y,
+bool gfxRecRaceTunnel(Gfx2DRecorder& r, uint8_t layer, float x, int32_t y,
                       float w, int32_t roadYOffset, float lastX, float lastW,
                       const Gfx2DRoadColors& colors, const Gfx2DRoadDrawFlags& flags,
                       const Gfx2DRoadDimensions& dims) {
@@ -369,7 +369,7 @@ void gfxDrawMode7(const Target& t, int32_t slot, float camX, float camY,
 }
 
 // drawRoadSurface port
-static void replayRoadSurface(Target& t, int32_t yBase, int32_t x, int32_t y,
+static void replayRoadSurface(Target& t, int32_t yBase, float x, int32_t y,
                               float w, int32_t roadYOffset,
                               const Gfx2DRoadColors& c, const Gfx2DRoadDrawFlags& f,
                               const Gfx2DRoadDimensions& d) {
@@ -391,7 +391,7 @@ static void replayRoadSurface(Target& t, int32_t yBase, int32_t x, int32_t y,
 }
 
 // drawRaceOutdoor port
-static void replayRaceOutdoor(Target& t, int32_t yBase, int32_t x, int32_t y,
+static void replayRaceOutdoor(Target& t, int32_t yBase, float x, int32_t y,
                               float w, int32_t roadYOffset, float lastX, float lastW,
                               const Gfx2DRoadColors& c, const Gfx2DRoadDrawFlags& f,
                               const Gfx2DRoadDimensions& d) {
@@ -417,8 +417,11 @@ static void replayRaceOutdoor(Target& t, int32_t yBase, int32_t x, int32_t y,
                     (int16_t)((roadYOffset % 12) == 6 ? railTopHeight : railThickness),
                     (roadYOffset / 6) % 2 ? c.railA : c.railB);
     }
-    int32_t dxTotalR =
-        (int32_t)tclamp((lastX + lastW + lastW / 5) - (x + w + w / 5), -5.0f, 0.0f);
+    float lastCenterToRailOffset =
+        (d.embankmentWidth + d.roadWidth * 0.5f + d.railingDistance) * lastW;
+    int32_t dxTotalR = (int32_t)tclamp(
+        floorf((lastX + lastCenterToRailOffset) - (x + centerToRailOffset)),
+        -5.0f, 0.0f);
     for (int8_t dx = dxTotalR; dx <= 0; dx++) {
       drawFastVLine(t, (int16_t)(x + centerToRailOffset + dx),
                     (int16_t)((float)y - railTopHeight) - yBase,
@@ -427,38 +430,46 @@ static void replayRaceOutdoor(Target& t, int32_t yBase, int32_t x, int32_t y,
     }
   }
   if (f.drawLamps && ((roadYOffset) % 12) == 1) {
+    float roadW = d.roadWidth * w;
+    float mastX = x - 0.7f * roadW;
     for (int32_t dx = tmin(dxTotal, 0); dx < tmax(dxTotal + 1, 1); dx++) {
-      drawFastVLine(t, (int16_t)(x - w * 0.2f + dx),
+      drawFastVLine(t, (int16_t)(mastX + dx),
                     (int16_t)((float)y - lampHeight) - yBase, (int16_t)lampHeight,
                     (roadYOffset / 6) % 2 ? c.railA : c.railB);
     }
-    for (uint32_t i = 0; i < (w * 0.02); i++) {
-      drawFastHLine(t, (int16_t)(x - w * 0.2f),
+    for (uint32_t i = 0; i < (roadW * 0.02f) + 1; i++) {
+      drawFastHLine(t, (int16_t)mastX,
                     (int16_t)((float)y - lampHeight + i) - yBase,
-                    (int16_t)(w * (0.2f + 0.5f + 0.125f)),
+                    (int16_t)(roadW * 0.825f),
                     (roadYOffset / 6) % 2 ? c.railA : c.railB);
     }
   }
   if (f.drawLamps && ((roadYOffset) % 12) == 1) {
-    for (uint32_t i = 1; i < (w * 0.05f) + 1; i++) {
-      drawFastHLine(t, (int16_t)(x + w * (0.5f - 0.125f)),
-                    (int16_t)((float)y - lampHeight + i) - yBase, (int16_t)(w / 4),
-                    c.lamp);
+    float roadW = d.roadWidth * w;
+    for (uint32_t i = 1; i < (roadW * 0.05f) + 1; i++) {
+      drawFastHLine(t, (int16_t)(x - 0.125f * roadW),
+                    (int16_t)((float)y - lampHeight + i) - yBase,
+                    (int16_t)(0.25f * roadW), c.lamp);
     }
   }
 }
 
 // drawRaceTunnel port
-static void replayRaceTunnel(Target& t, int32_t yBase, int32_t x, int32_t y,
+static void replayRaceTunnel(Target& t, int32_t yBase, float x, int32_t y,
                              float w, int32_t roadYOffset, float lastX, float lastW,
                              const Gfx2DRoadColors& c, const Gfx2DRoadDrawFlags& f,
                              const Gfx2DRoadDimensions& d) {
   replayRoadSurface(t, yBase, x, y, w, roadYOffset, c, f, d);
-  float wallHeight = w;
-  int32_t yy = y - yBase;
-  drawFastHLine(t, (int16_t)(x - w * 0.2f), (int16_t)((float)y - wallHeight) - yBase,
-                (int16_t)(w * 1.4f), (roadYOffset / 6) % 2 ? c.pavementA : c.pavementB);
-  if (f.drawMountain) {
+  float roadW = d.roadWidth * w;
+  float lastRoadW = d.roadWidth * lastW;
+  float wallHeight = roadW;
+  float leftWall = x - 0.7f * roadW;
+  float rightWall = x + 0.7f * roadW;
+  uint16_t stripe = (roadYOffset / 6) % 2 ? c.wallA : c.wallB;
+  drawFastHLine(t, (int16_t)leftWall, (int16_t)((float)y - wallHeight) - yBase,
+                (int16_t)(1.4f * roadW),
+                (roadYOffset / 6) % 2 ? c.pavementA : c.pavementB);
+  if (f.drawMountain && (roadYOffset % 1000) == 0) {
     for (int32_t mY = 0; mY < y - wallHeight; mY++) {
       int32_t ly = mY - yBase;
       if (ly < 0 || ly >= t.h) continue;
@@ -467,47 +478,51 @@ static void replayRaceTunnel(Target& t, int32_t yBase, int32_t x, int32_t y,
     for (int32_t mY = y - wallHeight; mY < y; mY++) {
       int32_t ly = mY - yBase;
       if (ly < 0 || ly >= t.h) continue;
-      drawFastHLine(t, 0, ly, (int16_t)(x - w * 0.2f), c.mountain);
-      drawFastHLine(t, (int16_t)(x + w * 1.2f), ly, 320, c.mountain);
+      drawFastHLine(t, 0, ly, (int16_t)leftWall, c.mountain);
+      drawFastHLine(t, (int16_t)rightWall, ly, 320, c.mountain);
     }
   }
-  int32_t dxTotal = (int32_t)tclamp((lastX - lastW / 5) - (x - w / 5), -5.0f, 5.0f);
+  int32_t dxTotal = (int32_t)tclamp(
+      floorf((lastX - lastRoadW * 0.7f) - (x - roadW * 0.7f)), -5.0f, 5.0f);
   if (dxTotal >= 0) {
     for (int32_t dx = 0; dx <= dxTotal; dx++) {
-      drawFastVLine(t, (int16_t)(x - w * 0.2f + dx),
+      drawFastVLine(t, (int16_t)(leftWall + dx),
                     (int16_t)((float)y - wallHeight) - yBase, (int16_t)wallHeight,
-                    (roadYOffset / 6) % 2 ? c.wallA : c.wallB);
+                    stripe);
     }
   }
-  dxTotal = (int32_t)tclamp((lastX + lastW + lastW / 5) - (x + w + w / 5), -5.0f, 5.0f);
+  dxTotal = (int32_t)tclamp(
+      floorf((lastX + lastRoadW * 0.7f) - (x + roadW * 0.7f)), -5.0f, 5.0f);
   if (dxTotal <= 0) {
     for (int32_t dx = dxTotal; dx <= 0; dx++) {
-      drawFastVLine(t, (int16_t)(x + w * 1.2f + dx),
+      drawFastVLine(t, (int16_t)(rightWall + dx),
                     (int16_t)((float)y - wallHeight) - yBase, (int16_t)wallHeight,
-                    (roadYOffset / 6) % 2 ? c.wallA : c.wallB);
+                    stripe);
     }
     if (f.drawTunnelDoors && (roadYOffset % 40) == 0) {
       for (int32_t dx = tmin(dxTotal, 0); dx < tmax(dxTotal + 1, 1); dx++) {
-        drawFastVLine(t, (int16_t)(x + w * 1.2f + dx),
-                      (int16_t)(y - w * 0.5f) - yBase, (int16_t)(w / 10), 0x0540);
-        drawPixel(t, (int16_t)(x + w * 1.2f + dx), (int16_t)(y - w * 0.5f) - yBase,
+        drawFastVLine(t, (int16_t)(rightWall + dx),
+                      (int16_t)(y - 0.5f * roadW) - yBase, (int16_t)(roadW / 10),
+                      0x0540);
+        drawPixel(t, (int16_t)(rightWall + dx), (int16_t)(y - 0.5f * roadW) - yBase,
                   0x0000);
-        drawPixel(t, (int16_t)(x + w * 1.2f + dx), (int16_t)(y - w * 0.4f) - yBase,
+        drawPixel(t, (int16_t)(rightWall + dx), (int16_t)(y - 0.4f * roadW) - yBase,
                   0x0000);
       }
     }
     if (f.drawTunnelDoors && (roadYOffset % 40) > 1 && (roadYOffset % 40) < 4) {
       for (int32_t dx = tmin(dxTotal, 0); dx < tmax(dxTotal + 1, 1); dx++) {
-        drawFastVLine(t, (int16_t)(x + w * 1.2f + dx),
-                      (int16_t)(y - w * 0.5f) - yBase, (int16_t)(w * 0.5f), 0x3166);
+        drawFastVLine(t, (int16_t)(rightWall + dx),
+                      (int16_t)(y - 0.5f * roadW) - yBase, (int16_t)(0.5f * roadW),
+                      0x3166);
       }
     }
   }
   if (f.drawLamps && ((roadYOffset / 2) % 6) == 1) {
-    for (uint32_t i = 1; i < (w * 0.05f) + 1; i++) {
-      drawFastHLine(t, (int16_t)(x + w * (0.5f - 0.25f)),
+    for (uint32_t i = 1; i < (roadW * 0.05f) + 1; i++) {
+      drawFastHLine(t, (int16_t)(x - 0.25f * roadW),
                     (int16_t)((float)y - wallHeight + i) - yBase,
-                    (int16_t)(w * 0.5f), c.lamp);
+                    (int16_t)(0.5f * roadW), c.lamp);
     }
   }
 }
@@ -515,14 +530,14 @@ static void replayRaceTunnel(Target& t, int32_t yBase, int32_t x, int32_t y,
 // Public immediate Race renderers (recorder-off path): same kernels as
 // replay, yBase 0. Mirror gfxDrawMode7 — lets the Lua Race wrappers draw
 // through gfx2d instead of the fork's higherLevelGfxHandler renderers.
-void gfxDrawRaceOutdoor(Target& t, int32_t x, int32_t y, float w,
+void gfxDrawRaceOutdoor(Target& t, float x, int32_t y, float w,
                         int32_t roadYOffset, float lastX, float lastW,
                         const Gfx2DRoadColors& colors, const Gfx2DRoadDrawFlags& flags,
                         const Gfx2DRoadDimensions& dims) {
   replayRaceOutdoor(t, 0, x, y, w, roadYOffset, lastX, lastW, colors, flags, dims);
 }
 
-void gfxDrawRaceTunnel(Target& t, int32_t x, int32_t y, float w,
+void gfxDrawRaceTunnel(Target& t, float x, int32_t y, float w,
                        int32_t roadYOffset, float lastX, float lastW,
                        const Gfx2DRoadColors& colors, const Gfx2DRoadDrawFlags& flags,
                        const Gfx2DRoadDimensions& dims) {
@@ -608,7 +623,8 @@ void gfxReplay(const Gfx2DRecorder& r, Target& t, uint32_t layerMask,
           break;
         case GFX2D_OP_RACE_OUTDOOR:
         case GFX2D_OP_RACE_TUNNEL: {
-          int32_t x = (int32_t)word(w), y = (int32_t)word(w + 4);
+          float x = fword(w);
+          int32_t y = (int32_t)word(w + 4);
           float ww = fword(w + 8);
           int32_t ryo = (int32_t)word(w + 12);
           float lastX = fword(w + 16), lastW = fword(w + 20);

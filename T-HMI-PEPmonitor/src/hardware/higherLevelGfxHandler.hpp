@@ -40,7 +40,10 @@ struct RoadDimensions {
 };
 
 void mode7WorldToScreen(Vector2D* worldPos, Vector2D* cameraPos, float cameraHeight, float yawAngle, float zoom, float horizonHeight, int32_t startY, int32_t endY, Vector3D* output);
-void calculateRoadProperties(float y, float distance, float horizonY, float baselineY, float roadXOffset, float* x, float* w, int32_t* roadYOffset);
+#define ROAD_SCROLL_WORLD 0
+#define ROAD_SCROLL_CLASSIC 1
+
+void calculateRoadProperties(float y, float distance, float horizonY, float baselineY, float roadXOffset, float* x, float* w, int32_t* roadYOffset, int scrollMode = ROAD_SCROLL_WORLD);
 void projectRoadPointToScreen(float roadX, float roadZ, float horizonY, float baselineY, float roadXOffset, float* outScreenX, float* outScreenY, float* scale);
 
 #endif
