@@ -136,6 +136,16 @@ void gfxDrawStringShaded(Target& t, const char* str, int32_t x, int32_t y,
 // gfxDrawString's datum centering) must scale by size themselves.
 int32_t gfxTextWidth(const char* str);
 
+// Vertical extent a string draw can touch, datum placement included; the
+// bounds cover every glyph row for any string. Returns false when no free
+// font is set (the draw is a no-op; callers culling by band must not skip).
+bool gfxTextBandBbox(int32_t y, uint8_t size, uint8_t datum,
+                     int32_t* y0, int32_t* y1);
+// Same for gfxDrawStringShaded: the shadow grid extends the main band by
+// shadeStrength on both sides when shadeStrength > 0.
+bool gfxTextShadedBandBbox(int32_t y, int8_t shadeStrength, uint8_t size,
+                           uint8_t datum, int32_t* y0, int32_t* y1);
+
 // ---- scaled / transformed blits (gfxHandler drawSpriteScaled/Transformed) ----
 struct Gfx2DMatrix2D { float a, b, c, d; };
 struct Gfx2DVector2D { float x, y; };
@@ -194,6 +204,14 @@ struct Gfx2DRecorder {
   uint32_t cmdCount = 0;
   uint32_t strUsed = 0;
   uint32_t dropped = 0;  // commands dropped on overflow
+  // Band-cull tracking, PSRAM-allocated in gfxRecorderInit and sized to
+  // GFX2D_CMD_BUDGET: per-layer append-order op-sequence lists, plus a
+  // per-op header byte offset and full-frame y bbox indexed by op sequence.
+  uint16_t* layerList[2] = {nullptr, nullptr};  // index = Gfx2DLayer
+  uint32_t layerCount[2] = {0, 0};
+  uint32_t* opHeader = nullptr;
+  int16_t* opY0 = nullptr;
+  int16_t* opY1 = nullptr;
 };
 
 bool gfxRecorderInit(Gfx2DRecorder& r, uint32_t cmdBytes, uint32_t strBytes);
@@ -276,8 +294,11 @@ void gfxDrawRaceTunnel(Target& t, float x, int32_t y, float w, int32_t roadYOffs
                        float lastX, float lastW, const Gfx2DRoadColors& colors,
                        const Gfx2DRoadDrawFlags& flags, const Gfx2DRoadDimensions& dims);
 
-// Replay: walks the list, executes commands whose layer bit is set in
-// layerMask (1 = UNDER only, 2 = OVER only, 3 = both). BG fills the target.
+// Replay: walks the per-layer sublists whose layer bit is set in layerMask
+// (1 = UNDER only, 2 = OVER only, 3 = both; the both-layers walk merges the
+// sublists by op sequence, so execution order stays record order). Ops whose
+// recorded full-frame y bbox misses [yBase, yBase + t.h) are skipped without
+// decoding. BG fills the target.
 void gfxReplay(const Gfx2DRecorder& r, Target& t, uint32_t layerMask,
                int32_t yBase = 0);
 

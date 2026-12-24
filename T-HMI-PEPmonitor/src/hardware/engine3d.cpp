@@ -4985,11 +4985,16 @@ static void drawWorld3DStrip3D() {
   zTest3D = zBufEnabled3D && stripZBuf3D != nullptr;
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   const bool recFrame = rec.pool && rec.cmdCount > 0;
+  // A BG recorded as the first op fills the band in the UNDER pass before
+  // raster, so the pre-fill is dead there; an OVER BG only runs after raster,
+  // so those frames keep the pre-fill.
+  const bool bgCoversBand3D = recFrame && rec.pool[0] == gfx2d::GFX2D_OP_BG &&
+                              rec.pool[1] == gfx2d::GFX2D_LAYER_UNDER;
   int64_t t0 = 0;
   for (int32_t y0 = 0; y0 < h; y0 += H_STRIP3D) {
     int32_t y1 = (y0 + H_STRIP3D > h) ? h : (y0 + H_STRIP3D);
     gfx2d::Target t = gfx2d::makeTarget(stripBuf3D, (int16_t)w, (int16_t)(y1 - y0));
-    gfx2d::fillScreen(t, stripBG3D);
+    if (!bgCoversBand3D) gfx2d::fillScreen(t, stripBG3D);
     // Phase 4: 2D-below-3D content replays band-clipped before the raster,
     // so 3D paints over it exactly where geometry lands.
     if (recFrame) {
@@ -5038,11 +5043,14 @@ void presentRecordedFrame3D() {
   const int32_t w = 320, h = 240;
   if (!ensureStripBufs3D(w)) return;
   const uint32_t allLayers = gfx2d::GFX2D_PASS_UNDER | gfx2d::GFX2D_PASS_OVER;
+  // The single all-layers pass runs a first-op BG before anything else, so
+  // the pre-fill is dead there regardless of the BG's layer.
+  const bool bgFirst3D = rec.pool[0] == gfx2d::GFX2D_OP_BG;
   int64_t t0 = 0;
   for (int32_t y0 = 0; y0 < h; y0 += H_STRIP3D) {
     int32_t y1 = (y0 + H_STRIP3D > h) ? h : (y0 + H_STRIP3D);
     gfx2d::Target t = gfx2d::makeTarget(stripBuf3D, (int16_t)w, (int16_t)(y1 - y0));
-    gfx2d::fillScreen(t, stripBG3D);
+    if (!bgFirst3D) gfx2d::fillScreen(t, stripBG3D);
     t0 = perf3DEnabled ? esp_timer_get_time() : 0;
     gfx2d::gfxReplay(rec, t, allLayers, y0);
     if (perf3DEnabled) perf3D.replayUs += (int32_t)(esp_timer_get_time() - t0);

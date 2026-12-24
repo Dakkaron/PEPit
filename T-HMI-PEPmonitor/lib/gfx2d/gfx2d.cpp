@@ -659,6 +659,11 @@ void gfxBlitSprite(Target& t, const Sprite& s, int32_t dstX, int32_t dstY,
   dstX += (flags & GFX2D_ALIGN_H_CENTER) ? -frameW / 2 : ((flags & GFX2D_ALIGN_H_RIGHT) ? -frameW : 0);
   dstY += (flags & GFX2D_ALIGN_V_CENTER) ? -frameH / 2 : ((flags & GFX2D_ALIGN_V_BOTTOM) ? -frameH : 0);
 
+  // Fully off-target draws (band-clipped replay hits this constantly): the
+  // row/column loops below would clip every row/run away anyway.
+  if (dstX >= vpW(t) || dstX + frameW <= vpX(t)) return;
+  if (dstY >= vpH(t) || dstY + frameH <= vpY(t)) return;
+
   if (alpha >= 1) {
     // Fork pushToSprite: setWindow() crops the source rect to the sprite
     // bounds, then rows/runs are pushed to the destination (clipped there).
@@ -916,6 +921,45 @@ void gfxSetFreeFont(const Gfx2DFont* f) {
 
 namespace {
 
+// Mirrors gfxDrawString's datum placement to bound the rows a string draw
+// can touch: glyph rows span [poY - glyphAb*size, poY + glyphBb*size] for
+// any string (per-glyph yOffset >= -glyphAb, yOffset+height <= glyphBb).
+bool gfxStringBand(int32_t poY, uint8_t size, uint8_t datum,
+                   int32_t* top, int32_t* bot) {
+  if (!g_gfxFont) return false;
+  int32_t cheight = g_glyphAb * size;
+  poY += cheight;
+  if (datum == 6 || datum == 7 || datum == 8) cheight += g_glyphBb * size;
+  switch (datum) {
+    case 3: case 4: case 5: poY -= cheight / 2; break;
+    case 6: case 7: case 8: poY -= cheight; break;
+    case 9: case 10: case 11: poY -= g_glyphAb * size; break;  // baseline datum
+    default: break;
+  }
+  *top = poY - g_glyphAb * size;
+  *bot = poY + g_glyphBb * size;
+  return true;
+}
+
+}  // namespace
+
+bool gfxTextBandBbox(int32_t y, uint8_t size, uint8_t datum,
+                     int32_t* y0, int32_t* y1) {
+  return gfxStringBand(y, size, datum, y0, y1);
+}
+
+bool gfxTextShadedBandBbox(int32_t y, int8_t shadeStrength, uint8_t size,
+                           uint8_t datum, int32_t* y0, int32_t* y1) {
+  if (!gfxStringBand(y, size, datum, y0, y1)) return false;
+  if (shadeStrength > 0) {
+    *y0 -= shadeStrength;
+    *y1 += shadeStrength;
+  }
+  return true;
+}
+
+namespace {
+
 // Fork decodeUTF8(buf, index, remaining) with _utf8 enabled — the firmware
 // AND the host shim both set _utf8 = true in the fork constructor, so
 // recorded text must decode multi-byte sequences exactly like drawString.
@@ -1040,6 +1084,13 @@ void gfxDrawString(Target& t, const char* string, int32_t poX, int32_t poY, cons
     case 11: poX -= cwidth; poY -= baseline; break;          // R_BASELINE
   }
 
+  // Fully off-target string (band-clipped replay hits this constantly):
+  // every glyph row lands outside the clip, so the draw loop is dead work.
+  if (poY - g_glyphAb * style.size >= vpH(t) ||
+      poY + g_glyphBb * style.size <= vpY(t)) {
+    return;
+  }
+
   // Background fill path (fork 5916): only when fg != bg. Firmware's
   // setTextColor(c) sets fg==bg, so games never hit this; ported for fidelity.
   if (style.color != style.bgColor) {
@@ -1071,6 +1122,17 @@ void gfxDrawString(Target& t, const char* string, int32_t poX, int32_t poY, cons
 void gfxDrawStringShaded(Target& t, const char* str, int32_t x, int32_t y,
                          int8_t shadeStrength, const TextStyle& style,
                          uint16_t shadeColor) {
+  // One union test for the shadow grid + main text before the draw calls:
+  // a size-2 shaded string otherwise runs 10 gfxDrawString probes per
+  // off-band strip replay.
+  int32_t bandTop = 0, bandBot = 0;
+  if (gfxStringBand(y, style.size, style.datum, &bandTop, &bandBot)) {
+    if (shadeStrength > 0) {
+      bandTop -= shadeStrength;
+      bandBot += shadeStrength;
+    }
+    if (bandTop >= vpH(t) || bandBot <= vpY(t)) return;
+  }
   TextStyle shadow = style;
   shadow.color = shadeColor;
   shadow.bgColor = shadeColor;
