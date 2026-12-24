@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <type_traits>
 
 #include <esp_heap_caps.h>
 
@@ -299,10 +300,14 @@ float fword(const uint8_t* p) {
 // Mixed-type min/max/clamp: deduce the ternary's common type exactly like the
 // firmware's _min/_max/constrain macros (int32_t is `long` on the device
 // toolchain but `int` on host, so a single-T template would not deduce).
+// common_type_t is that same type for arithmetic A/B; it must stay: a
+// `decltype(a > b ? a : b)` trailing return type is miscompiled by GCC
+// (host 13.3 -O2 folds tmax(6,1) to 0; xtensa 14.2 -O2 does the same),
+// silently deleting the loops that use these bounds.
 template <typename A, typename B>
-static auto tmin(A a, B b) -> decltype(a < b ? a : b) { return a < b ? a : b; }
+static auto tmin(A a, B b) -> std::common_type_t<A, B> { return a < b ? a : b; }
 template <typename A, typename B>
-static auto tmax(A a, B b) -> decltype(a > b ? a : b) { return a > b ? a : b; }
+static auto tmax(A a, B b) -> std::common_type_t<A, B> { return a > b ? a : b; }
 template <typename T> static T tclamp(T v, T lo, T hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
 // doDrawMode7 port: raw per-row texture copy over the target's rows. The
