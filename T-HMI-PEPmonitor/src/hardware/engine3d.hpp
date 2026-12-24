@@ -184,6 +184,9 @@ typedef struct {
   int32_t faceUs;        // updateUs breakdown: face cull/clip/draw-list submit
   int32_t bucketUs;      // updateUs breakdown: depth bucket sort
   int32_t gridUs;        // updateUs breakdown: screen-grid light fill (mode 4)
+  int32_t texMissUs;     // texcache memcpy misses this window
+  uint32_t texMissCount; // texcache misses this window
+  uint32_t texMissBytes; // bytes memcpy'd into texcache this window
   uint32_t gridCells;    // grid cells visited by the fill (per frame)
   uint32_t vertsTransformed;
   uint32_t trisSubmitted;

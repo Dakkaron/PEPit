@@ -298,6 +298,14 @@ static float zOffFrame3D = 0.0f;
 static bool zTest3D = false;
 static bool zWrite3D = false;  // opaque pass writes depth; keyed pass is read-only
 #define H_STRIP3D 16  // Q7
+#define STRIP3D_COUNT ((SCREEN_HEIGHT + H_STRIP3D - 1) / H_STRIP3D)
+/* Per-strip triangle chains: the bucket walk's painter order (far->near)
+ * restricted to the rows each strip presents, so the strip loop visits only
+ * the tris that can touch its band instead of all 4096 buckets per strip. */
+static uint16_t* stripChain3D = nullptr;
+static uint32_t stripChainCnt3D[STRIP3D_COUNT];  // write cursor while building; end offset after
+static uint32_t stripChainOff3D[STRIP3D_COUNT];
+static bool stripChainsReady3D = false;
 
 /* Render viewport semantics: the projection scale stays tied to the full
  * display height and the camera axis hits the viewport center, so the
@@ -390,7 +398,7 @@ static uint8_t* overdrawBuf3D = nullptr;
  * internal RAM pass through untouched; a full arena evicts the least recently
  * used texture. Slots key on the PSRAM source pointer, so every texture load
  * flushes the cache (a freed sprite may return at the same address). */
-#define TEXCACHE3D_SLOTS 4
+#define TEXCACHE3D_SLOTS 8
 #define TEXCACHE3D_MAXBYTES 8192
 typedef struct { const uint16_t* src; uint16_t* iram; uint32_t stamp; } TexCacheSlot3D;
 static TexCacheSlot3D texCache3D[TEXCACHE3D_SLOTS];
@@ -428,7 +436,15 @@ static uint16_t* texCacheGet3D(const uint16_t* src, int32_t bytes) {
     if (texCache3D[i].stamp < oldest) { oldest = texCache3D[i].stamp; victim = i; }
   }
   if (victim < 0) return (uint16_t*)src;
-  memcpy(texCache3D[victim].iram, src, (size_t)bytes);
+  if (perf3DEnabled) {
+    int64_t texT03D = esp_timer_get_time();
+    memcpy(texCache3D[victim].iram, src, (size_t)bytes);
+    perf3D.texMissUs += (int32_t)(esp_timer_get_time() - texT03D);
+    perf3D.texMissCount++;
+    perf3D.texMissBytes += (uint32_t)bytes;
+  } else {
+    memcpy(texCache3D[victim].iram, src, (size_t)bytes);
+  }
   texCache3D[victim].src = src;
   texCache3D[victim].stamp = ++texCacheTick3D;
   return texCache3D[victim].iram;
@@ -440,6 +456,10 @@ static bool ensureWorld3D() {
   drawList3D = (TriDraw3D*)heap_caps_malloc(sizeof(TriDraw3D) * WORLD3D_MAX_TRIANGLES, MALLOC_CAP_SPIRAM);
   bucketHeads3D = (int16_t*)heap_caps_malloc(sizeof(int16_t) * BUCKET3D_COUNT, MALLOC_CAP_SPIRAM);
   bucketRevHeads3D = (int16_t*)heap_caps_malloc(sizeof(int16_t) * BUCKET3D_COUNT, MALLOC_CAP_SPIRAM);
+  // A missing chain arena is not fatal: the strip loop falls back to the
+  // full bucket walk for every frame.
+  stripChain3D = (uint16_t*)heap_caps_malloc((size_t)WORLD3D_MAX_TRIANGLES * STRIP3D_COUNT * sizeof(uint16_t),
+                                             MALLOC_CAP_SPIRAM);
   if (!drawList3D || !bucketHeads3D || !bucketRevHeads3D) {
     Serial.println("engine3d: failed to allocate world memory in PSRAM!");
     return false;
@@ -2106,6 +2126,9 @@ void reportWorld3DFrame3D(int32_t pushUs) {
   d.faceUs -= perf3DReportBase3D.faceUs;
   d.bucketUs -= perf3DReportBase3D.bucketUs;
   d.gridUs -= perf3DReportBase3D.gridUs;
+  d.texMissUs -= perf3DReportBase3D.texMissUs;
+  d.texMissCount -= perf3DReportBase3D.texMissCount;
+  d.texMissBytes -= perf3DReportBase3D.texMissBytes;
   d.gridCells -= perf3DReportBase3D.gridCells;
   d.vertsTransformed -= perf3DReportBase3D.vertsTransformed;
   d.trisSubmitted -= perf3DReportBase3D.trisSubmitted;
@@ -2132,10 +2155,11 @@ void reportWorld3DFrame3D(int32_t pushUs) {
                 d.replayUs / 1000.0 / f, d.rasterUs / 1000.0 / f, d.presentUs / 1000.0 / f,
                 otherMs, d.gapUs / 1000.0 / f,
                 d.xfUs / 1000.0 / f, d.faceUs / 1000.0 / f, d.bucketUs / 1000.0 / f, d.gridUs / 1000.0 / f);
-  Serial.printf("engine3d perf: verts=%.0f  tris=%.0f  clipped=%.0f  spans=%.0f  px=%.0f  gridcells=%.0f  gappx=%.0f  sensor=%.2fms (per frame)\n",
+  Serial.printf("engine3d perf: verts=%.0f  tris=%.0f  clipped=%.0f  spans=%.0f  px=%.0f  gridcells=%.0f  gappx=%.0f  sensor=%.2fms  texmiss=%.0f  texbytes=%.0f  texus=%.2fms (per frame)\n",
                 d.vertsTransformed / f, d.trisSubmitted / f, d.trisClipped / f, d.spans / f, d.pixels / f,
                 d.gridCells / f,
-                d.gapPx / f, d.sensorUs / 1000.0 / f);
+                d.gapPx / f, d.sensorUs / 1000.0 / f,
+                d.texMissCount / f, d.texMissBytes / f, d.texMissUs / 1000.0 / f);
   perf3DReportMs3D = now + 1000;
 }
 
@@ -3543,6 +3567,70 @@ void setWorld3DSplitXf3D(bool enabled) {
   w3dSplitXf3D = enabled;
 }
 
+/* Row span of a tri in screen rows, clamped like rasterTriPart3D's band clamp
+ * (ceil of the top vertex, floor of the bottom vertex, viewport edges) so a
+ * tri lands in a chain exactly when some part of it can paint a row of that
+ * strip; the raster entry re-checks per part, so over-inclusion is harmless. */
+static inline bool triStripRows3D(const TriDraw3D* d, int32_t* row0, int32_t* row1) {
+  int32_t ymin = d->sy[0], ymax = d->sy[0];
+  for (uint8_t k = 1; k < d->vertexCount; k++) {
+    if (d->sy[k] < ymin) ymin = d->sy[k];
+    if (d->sy[k] > ymax) ymax = d->sy[k];
+  }
+  *row0 = (ymin + 255) >> 8;
+  if (*row0 < vpT3D) *row0 = vpT3D;
+  *row1 = ymax >> 8;
+  if (*row1 >= vpB3D) *row1 = vpB3D - 1;
+  return *row0 <= *row1;
+}
+
+/* Pass 1 counts chain entries, pass 2 appends tri indices while walking the
+ * bucket lists in painter order (buckets far->near, insertion-desc within a
+ * bucket), so each chain is exactly the per-strip subsequence of the order
+ * rasterBuckets3D paints. The drawCount bound keeps the total inside the
+ * arena; the guard only degrades to the bucket-walk fallback if that ever
+ * stops holding. Counts reset per frame. */
+static void buildStripChains3D() {
+  stripChainsReady3D = false;
+  if (!stripChain3D) return;
+  memset(stripChainCnt3D, 0, sizeof(stripChainCnt3D));
+  uint32_t total3D = 0;
+  for (int32_t b = BUCKET3D_COUNT - 1; b >= 0; b--) {
+    int16_t idx = bucketHeads3D[b];
+    while (idx >= 0) {
+      int32_t row0, row1;
+      if (triStripRows3D(&drawList3D[idx], &row0, &row1)) {
+        for (int32_t s = row0 / H_STRIP3D, sEnd = row1 / H_STRIP3D; s <= sEnd; s++) {
+          stripChainCnt3D[s]++;
+          total3D++;
+        }
+      }
+      idx = drawList3D[idx].next;
+    }
+  }
+  if (total3D > (uint32_t)WORLD3D_MAX_TRIANGLES * STRIP3D_COUNT) return;
+  uint32_t off3D = 0;
+  for (int32_t s = 0; s < STRIP3D_COUNT; s++) {
+    uint32_t cnt3D = stripChainCnt3D[s];
+    stripChainOff3D[s] = off3D;
+    stripChainCnt3D[s] = off3D;  // cursor seeds at the offset, ends at the end offset
+    off3D += cnt3D;
+  }
+  for (int32_t b = BUCKET3D_COUNT - 1; b >= 0; b--) {
+    int16_t idx = bucketHeads3D[b];
+    while (idx >= 0) {
+      int32_t row0, row1;
+      if (triStripRows3D(&drawList3D[idx], &row0, &row1)) {
+        for (int32_t s = row0 / H_STRIP3D, sEnd = row1 / H_STRIP3D; s <= sEnd; s++) {
+          stripChain3D[stripChainCnt3D[s]++] = (uint16_t)idx;
+        }
+      }
+      idx = drawList3D[idx].next;
+    }
+  }
+  stripChainsReady3D = true;
+}
+
 void updateWorld3D() {
   if (!ensureWorld3D()) return;
   int64_t perfT0 = perf3DEnabled ? esp_timer_get_time() : 0;
@@ -3857,6 +3945,7 @@ void updateWorld3D() {
     }
     bucketRevHeads3D[b] = revHead;
   }
+  buildStripChains3D();
   /* Early-Z normalization range: zLo/zHi already span every drawn quad,
    * billboard and plane vertex average. Empty frame -> scale 0 (zq pins to 0;
    * nothing rasterizes anyway). */
@@ -4821,6 +4910,32 @@ static void rasterBuckets3D() {
   }
 }
 
+/* The chain holds the painter-order subsequence of one strip's rows, so the
+ * forward walk reproduces the bucket walk for that band; with early-Z the
+ * opaque pass runs the chain backwards (near->far is the reversed painter
+ * order, and restriction-to-a-strip commutes with reversal) and the keyed
+ * pass runs it forward, matching rasterBuckets3D's two passes exactly. */
+static void rasterStripChains3D(int32_t strip) {
+  const int32_t off3D = (int32_t)stripChainOff3D[strip];
+  const int32_t end3D = (int32_t)stripChainCnt3D[strip];
+  if (zTest3D) {
+    zWrite3D = true;
+    for (int32_t k = end3D - 1; k >= off3D; k--) {
+      TriDraw3D* d = &drawList3D[stripChain3D[k]];
+      if (d->keyColor < 0) rasterTri3D(d);
+    }
+    zWrite3D = false;
+    for (int32_t k = off3D; k < end3D; k++) {
+      TriDraw3D* d = &drawList3D[stripChain3D[k]];
+      if (d->keyColor >= 0) rasterTri3D(d);
+    }
+    return;
+  }
+  for (int32_t k = off3D; k < end3D; k++) {
+    rasterTri3D(&drawList3D[stripChain3D[k]]);
+  }
+}
+
 // Lazy strip-buffer pair (color + depth), shared by the 3D strip loop and the
 // 2D-only frame present. Display geometry is fixed per game, so first use sizes
 // them; the depth buffer is optional (painter fallback), the color buffer is not.
@@ -4888,7 +5003,8 @@ static void drawWorld3DStrip3D() {
     bandY03D = y0;
     bandY13D = y1;
     t0 = perf3DEnabled ? esp_timer_get_time() : 0;
-    rasterBuckets3D();
+    if (stripChainsReady3D) rasterStripChains3D(y0 / H_STRIP3D);
+    else rasterBuckets3D();
     if (perf3DEnabled) perf3D.rasterUs += (int32_t)(esp_timer_get_time() - t0);
     // Phase 4 (spec 4.1 step 6): 2D above the world composites into the band
     // before present; the deferred frame guarantees OVER ops are recorded.
