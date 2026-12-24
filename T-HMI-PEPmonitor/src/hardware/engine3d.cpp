@@ -4068,14 +4068,12 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
 
   /* Screen-space interpolation is affine: both triangle edges start at the
    * same vertex, so a span's left-to-right attribute step is identical on
-   * every scanline of one half. Evaluating the ratio once per half removes
-   * six divides from every scanline of the frame. */
-  int32_t midUp = (syFullStart + syMid - 1) >> 1;
-  if (midUp < syFullStart) midUp = syFullStart;
-  int32_t midDn = (syMid + syFullEnd) >> 1;
-  int32_t kUp = midUp - syV0;
-  int32_t kDnA = midDn - syV0;
-  int32_t kDnC = midDn - syV1;
+   * every scanline of one half and equals the ratio of the two edge slopes.
+   * Evaluating the endpoint attributes at one representative scanline instead
+   * gives 0/0 whenever that scanline is the half's apex row - which happens for
+   * quads whose opposite edge lands on one subpixel row - and the steps would
+   * stay zero, making every other scanline of that half sample one frozen
+   * texel across its whole span. */
   int32_t stepUpR = 0, stepUpG = 0, stepUpB = 0, stepDnR = 0, stepDnG = 0, stepDnB = 0;
   float stepUpU = 0, stepUpV = 0, stepUpW = 0, stepDnU = 0, stepDnV = 0, stepDnW = 0;
   float stepUpPX = 0, stepUpPY = 0, stepDnPX = 0, stepDnPY = 0;
@@ -4090,60 +4088,54 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
       sHyC[ch][kk] = ((int32_t)t->hybV[hIdx[2]][ch][kk] - (int32_t)t->hybV[hIdx[1]][ch][kk]) * 256 / dy12;
   }
   if (wantColor || wantUV || wantPos || wantHyb || zTest3D) {
-    int32_t spanUp = (x0 + sAx * kUp) - (x0 + sBx * kUp);
-    if (spanUp != 0) {
-      float invSpan = 256.0f * fastRecip3D((float)spanUp);
+    int32_t slopeUpX = sAx - sBx;
+    if (slopeUpX != 0) {
+      float invSlope = 256.0f * fastRecip3D((float)slopeUpX);
       if (wantColor) {
-        stepUpR = (int32_t)((float)((r0 + sAr * kUp) - (r0 + sBr * kUp)) * invSpan);
-        stepUpG = (int32_t)((float)((g0 + sAg * kUp) - (g0 + sBg * kUp)) * invSpan);
-        stepUpB = (int32_t)((float)((b0 + sAb * kUp) - (b0 + sBb * kUp)) * invSpan);
+        stepUpR = (int32_t)((float)(sAr - sBr) * invSlope);
+        stepUpG = (int32_t)((float)(sAg - sBg) * invSlope);
+        stepUpB = (int32_t)((float)(sAb - sBb) * invSlope);
       }
       if (wantUV) {
-        float kUpF = (float)kUp;
-        stepUpU = ((u0 + sAu * kUpF) - (u0 + sBu * kUpF)) * invSpan;
-        stepUpV = ((v0 + sAv * kUpF) - (v0 + sBv * kUpF)) * invSpan;
-        stepUpW = ((w0 + sAw * kUpF) - (w0 + sBw * kUpF)) * invSpan;
+        stepUpU = (sAu - sBu) * invSlope;
+        stepUpV = (sAv - sBv) * invSlope;
+        stepUpW = (sAw - sBw) * invSlope;
       } else if (zTest3D) {
-        float kUpF = (float)kUp;
-        stepUpW = ((w0 + sAw * kUpF) - (w0 + sBw * kUpF)) * invSpan;
+        stepUpW = (sAw - sBw) * invSlope;
       }
       if (wantPos) {
-        float kUpF = (float)kUp;
-        stepUpPX = ((gx0 + sAgx * kUpF) - (gx0 + sBgx * kUpF)) * invSpan;
-        stepUpPY = ((gy0 + sAgy * kUpF) - (gy0 + sBgy * kUpF)) * invSpan;
+        stepUpPX = (sAgx - sBgx) * invSlope;
+        stepUpPY = (sAgy - sBgy) * invSlope;
       }
       if (wantHyb) {
         for (int ch = 0; ch < 3; ch++)
           for (int kk = 0; kk < 3; kk++)
-            stepUpHY[ch][kk] = (float)(sHyA[ch][kk] - sHyB[ch][kk]) * invSpan;
+            stepUpHY[ch][kk] = (float)(sHyA[ch][kk] - sHyB[ch][kk]) * invSlope;
       }
     }
-    int32_t spanDn = (x0 + sAx * kDnA) - (x1 + sCx * kDnC);
-    if (spanDn != 0) {
-      float invSpan = 256.0f * fastRecip3D((float)spanDn);
+    int32_t slopeDnX = sAx - sCx;
+    if (slopeDnX != 0) {
+      float invSlope = 256.0f * fastRecip3D((float)slopeDnX);
       if (wantColor) {
-        stepDnR = (int32_t)((float)((r0 + sAr * kDnA) - (r1 + sCr * kDnC)) * invSpan);
-        stepDnG = (int32_t)((float)((g0 + sAg * kDnA) - (g1 + sCg * kDnC)) * invSpan);
-        stepDnB = (int32_t)((float)((b0 + sAb * kDnA) - (b1 + sCb * kDnC)) * invSpan);
+        stepDnR = (int32_t)((float)(sAr - sCr) * invSlope);
+        stepDnG = (int32_t)((float)(sAg - sCg) * invSlope);
+        stepDnB = (int32_t)((float)(sAb - sCb) * invSlope);
       }
       if (wantUV) {
-        float kDnAF = (float)kDnA, kDnCF = (float)kDnC;
-        stepDnU = ((u0 + sAu * kDnAF) - (u1 + sCu * kDnCF)) * invSpan;
-        stepDnV = ((v0 + sAv * kDnAF) - (v1 + sCv * kDnCF)) * invSpan;
-        stepDnW = ((w0 + sAw * kDnAF) - (w1 + sCw * kDnCF)) * invSpan;
+        stepDnU = (sAu - sCu) * invSlope;
+        stepDnV = (sAv - sCv) * invSlope;
+        stepDnW = (sAw - sCw) * invSlope;
       } else if (zTest3D) {
-        float kDnAF = (float)kDnA, kDnCF = (float)kDnC;
-        stepDnW = ((w0 + sAw * kDnAF) - (w1 + sCw * kDnCF)) * invSpan;
+        stepDnW = (sAw - sCw) * invSlope;
       }
       if (wantPos) {
-        float kDnAF = (float)kDnA, kDnCF = (float)kDnC;
-        stepDnPX = ((gx0 + sAgx * kDnAF) - (gx1 + sCgx * kDnCF)) * invSpan;
-        stepDnPY = ((gy0 + sAgy * kDnAF) - (gy1 + sCgy * kDnCF)) * invSpan;
+        stepDnPX = (sAgx - sCgx) * invSlope;
+        stepDnPY = (sAgy - sCgy) * invSlope;
       }
       if (wantHyb) {
         for (int ch = 0; ch < 3; ch++)
           for (int kk = 0; kk < 3; kk++)
-            stepDnHY[ch][kk] = (float)(sHyA[ch][kk] - sHyC[ch][kk]) * invSpan;
+            stepDnHY[ch][kk] = (float)(sHyA[ch][kk] - sHyC[ch][kk]) * invSlope;
       }
     }
   }
