@@ -11,8 +11,8 @@
 static String luaGamePath;
 lua_State* luaState;
 
-DISPLAY_T* luaFramebuffer = nullptr;
-DISPLAY_T* luaDisplay = nullptr;
+ForkTextState* luaFramebuffer = nullptr;
+ForkTextState* luaDisplay = nullptr;
 bool luaProgressionMenuRunning;
 bool luaWinScreenRunning;
 bool luaStrictMode = false;
@@ -35,17 +35,15 @@ static uint8_t luaGfxLayer() {
 }
 
 /* Offscreen draw target (SetDrawTargetSprite): gfx2d sprite pixels drawn
- * immediately (pre-render — never recorded into the frame stream). luaDisplay
- * stays the screen surface (engine3d + gameRacing set it); the gfx2d screen
- * target is derived from its pixel buffer on demand. */
+ * immediately (pre-render — never recorded into the frame stream). Screen
+ * draws always record, so the immediate path only ever targets the offscreen
+ * sprite. */
 static bool gLuaOffscreen = false;
 static gfx2d::Target gLuaOffscreenTarget;
 static int16_t gLuaOffscreenSprite = -1;
 
 static gfx2d::Target luaCurrentTarget() {
-  if (gLuaOffscreen) return gLuaOffscreenTarget;
-  return gfx2d::makeTarget((uint16_t*)luaDisplay->getPointer(),
-                           (int16_t)luaDisplay->width(), (int16_t)luaDisplay->height());
+  return gLuaOffscreenTarget;
 }
 
 static void luaFrameStart() {
@@ -460,7 +458,6 @@ static bool isHandleValid(int32_t handle) {
 }
 
 static int lua_wrapper_drawSprite(lua_State* luaState) {
-  barrierWorld3DFill3D();
   //Serial.print("Draw sprite ");
   int16_t handle = luaL_checkinteger(luaState, 1);
   //Serial.println(handle);
@@ -483,31 +480,6 @@ static int lua_wrapper_drawSprite(lua_State* luaState) {
   }
   if (!isHandleValid(handle)) {
     return 0;
-  }
-  { // Claim the screen box this draw can paint so the gap fill leaves it alone.
-    float sw, sh;
-    if (frame < 0) { sw = gfx2d::gfxSpriteAt(handle).w; sh = gfx2d::gfxSpriteAt(handle).h; }
-    else { sw = spriteMetadata[handle].frameW; sh = spriteMetadata[handle].frameH; }
-    float fx0, fy0, fx1, fy1;
-    if (angle == 0.0f) {
-      fx0 = tPos.x; fy0 = tPos.y;
-      fx1 = tPos.x + sw * fabsf(scale.x); fy1 = tPos.y + sh * fabsf(scale.y);
-    } else { // matches the Matrix2D used by drawSpriteTransformed
-      float c = cosf(angle), s = sinf(angle);
-      float us[4] = {0, sw * scale.x, sw * scale.x, 0};
-      float vs[4] = {0, 0, sh * scale.y, sh * scale.y};
-      fx0 = fy0 = fx1 = fy1 = 0;
-      for (int i = 0; i < 4; i++) {
-        float rx = us[i] * c - vs[i] * s + tPos.x;
-        float ry = us[i] * s + vs[i] * c + tPos.y;
-        if (i == 0 || rx < fx0) fx0 = rx;
-        if (i == 0 || rx > fx1) fx1 = rx;
-        if (i == 0 || ry < fy0) fy0 = ry;
-        if (i == 0 || ry > fy1) fy1 = ry;
-      }
-    }
-    claimFramebufferRect3D(luaDisplay, (int16_t)floorf(fx0) - 1, (int16_t)floorf(fy0) - 1,
-                           (int16_t)ceilf(fx1 - fx0) + 2, (int16_t)ceilf(fy1 - fy0) + 2);
   }
   int32_t maskingColor = spriteMetadata[handle].maskingColor;
   flags |= TRANSP_MASK;
@@ -651,12 +623,7 @@ static int lua_wrapper_drawMode7(lua_State* luaState) {
   float horizonHeight = luaL_checknumber(luaState, 7);
   float startY = luaL_checknumber(luaState, 8);
   float endY = luaL_checknumber(luaState, 9);
-  barrierWorld3DFill3D();
-  float minY = startY < endY ? startY : endY;
-  float maxY = startY < endY ? endY : startY;
   if (!gLuaOffscreen) {
-    claimFramebufferRect3D(luaDisplay, 0, (int16_t)floorf(minY) - 1, luaDisplay->width(),
-                           (int16_t)ceilf(maxY - minY) + 3);
     // Replay re-runs the row math sequentially (no core-0 task split).
     gfx2d::gfxRecMode7(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), textureHandle,
                        cameraPos.x, cameraPos.y, cameraHeight, yawAngle, zoom,
@@ -691,7 +658,6 @@ static int lua_wrapper_mode7WorldToScreen(lua_State* luaState) {
 }
 
 static int lua_wrapper_drawString(lua_State* luaState) {
-  barrierWorld3DFill3D();
   String str = luaL_checkstring(luaState, 1);
   str.replace("€", "¶"); // Substitute € for ¶, because the € sign is very far down the
                          // unicode table, so ¶ is used as a stand-in for € to save space.
@@ -710,7 +676,6 @@ static int lua_wrapper_drawString(lua_State* luaState) {
       style.datum = luaDisplay->textdatum;
       gfx2d::gfxDrawString(gLuaOffscreenTarget, token, x, y, style);
     } else {
-      claimTextRect3D(luaDisplay, token, x, y);
       gfx2d::gfxRecText(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), token, x, y,
                         luaDisplay->textcolor, luaDisplay->textsize, luaDisplay->textdatum);
     }
@@ -722,7 +687,6 @@ static int lua_wrapper_drawString(lua_State* luaState) {
 }
 
 static int lua_wrapper_drawRect(lua_State* luaState) {
-  barrierWorld3DFill3D();
   int16_t x = luaL_checknumber(luaState, 1);
   int16_t y = luaL_checknumber(luaState, 2);
   int16_t w = luaL_checknumber(luaState, 3);
@@ -732,16 +696,11 @@ static int lua_wrapper_drawRect(lua_State* luaState) {
     gfx2d::drawRect(gLuaOffscreenTarget, x, y, w, h, color);
     return 0;
   }
-  claimFramebufferRect3D(luaDisplay, x - 1, y - 1, w + 2, 3);
-  claimFramebufferRect3D(luaDisplay, x - 1, y + h - 2, w + 2, 3);
-  claimFramebufferRect3D(luaDisplay, x - 1, y - 1, 3, h + 2);
-  claimFramebufferRect3D(luaDisplay, x + w - 2, y - 1, 3, h + 2);
   gfx2d::gfxRecDrawRect(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), x, y, w, h, color);
   return 0;
 }
 
 static int lua_wrapper_fillRect(lua_State* luaState) {
-  barrierWorld3DFill3D();
   int16_t x = luaL_checknumber(luaState, 1);
   int16_t y = luaL_checknumber(luaState, 2);
   int16_t w = luaL_checknumber(luaState, 3);
@@ -751,13 +710,11 @@ static int lua_wrapper_fillRect(lua_State* luaState) {
     gfx2d::fillRect(gLuaOffscreenTarget, x, y, w, h, color);
     return 0;
   }
-  claimFramebufferRect3D(luaDisplay, x, y, w, h);
   gfx2d::gfxRecFillRect(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), x, y, w, h, color);
   return 0;
 }
 
 static int lua_wrapper_drawCircle(lua_State* luaState) {
-  barrierWorld3DFill3D();
   int16_t x = luaL_checknumber(luaState, 1);
   int16_t y = luaL_checknumber(luaState, 2);
   int16_t r = luaL_checknumber(luaState, 3);
@@ -766,13 +723,11 @@ static int lua_wrapper_drawCircle(lua_State* luaState) {
     gfx2d::drawCircle(gLuaOffscreenTarget, x, y, r, color);
     return 0;
   }
-  claimFramebufferRect3D(luaDisplay, x - r - 1, y - r - 1, 2 * r + 3, 2 * r + 3);
   gfx2d::gfxRecCircle(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), x, y, r, color);
   return 0;
 }
 
 static int lua_wrapper_fillCircle(lua_State* luaState) {
-  barrierWorld3DFill3D();
   int16_t x = luaL_checknumber(luaState, 1);
   int16_t y = luaL_checknumber(luaState, 2);
   int16_t r = luaL_checknumber(luaState, 3);
@@ -781,13 +736,11 @@ static int lua_wrapper_fillCircle(lua_State* luaState) {
     gfx2d::fillCircle(gLuaOffscreenTarget, x, y, r, color);
     return 0;
   }
-  claimFramebufferRect3D(luaDisplay, x - r - 1, y - r - 1, 2 * r + 3, 2 * r + 3);
   gfx2d::gfxRecFCircle(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), x, y, r, color);
   return 0;
 }
 
 static int lua_wrapper_drawLine(lua_State* luaState) {
-  barrierWorld3DFill3D();
   int16_t x0 = luaL_checknumber(luaState, 1);
   int16_t y0 = luaL_checknumber(luaState, 2);
   int16_t x1 = luaL_checknumber(luaState, 3);
@@ -799,13 +752,11 @@ static int lua_wrapper_drawLine(lua_State* luaState) {
     gfx2d::drawLine(gLuaOffscreenTarget, x0, y0, x1, y1, color);
     return 0;
   }
-  claimFramebufferRect3D(luaDisplay, rx0 - 1, ry0 - 1, rx1 - rx0 + 2, ry1 - ry0 + 2);
   gfx2d::gfxRecLine(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), x0, y0, x1, y1, color);
   return 0;
 }
 
 static int lua_wrapper_drawFastHLine(lua_State* luaState) {
-  barrierWorld3DFill3D();
   int16_t x = luaL_checknumber(luaState, 1);
   int16_t y = luaL_checknumber(luaState, 2);
   int16_t w = luaL_checknumber(luaState, 3);
@@ -814,13 +765,11 @@ static int lua_wrapper_drawFastHLine(lua_State* luaState) {
     gfx2d::drawFastHLine(gLuaOffscreenTarget, x, y, w, color);
     return 0;
   }
-  claimFramebufferRect3D(luaDisplay, x - 1, y - 1, w + 2, 3);
   gfx2d::gfxRecHLine(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), x, y, w, color);
   return 0;
 }
 
 static int lua_wrapper_drawFastVLine(lua_State* luaState) {
-  barrierWorld3DFill3D();
   int16_t x = luaL_checknumber(luaState, 1);
   int16_t y = luaL_checknumber(luaState, 2);
   int16_t h = luaL_checknumber(luaState, 3);
@@ -829,13 +778,11 @@ static int lua_wrapper_drawFastVLine(lua_State* luaState) {
     gfx2d::drawFastVLine(gLuaOffscreenTarget, x, y, h, color);
     return 0;
   }
-  claimFramebufferRect3D(luaDisplay, x - 1, y - 1, 3, h + 2);
   gfx2d::gfxRecVLine(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), x, y, h, color);
   return 0;
 }
 
 static int lua_wrapper_fillSprite(lua_State* luaState) {
-  barrierWorld3DFill3D();
   uint16_t color = luaL_checknumber(luaState, 1);
   if (gLuaOffscreen) {
     gfx2d::fillScreen(gLuaOffscreenTarget, color);
@@ -870,24 +817,10 @@ static int lua_wrapper_setCursor(lua_State* luaState) {
   return 0;
 }
 
-static void claimPrintRect(DISPLAY_T* d, const String& s) {
-  if (!world3DMaskMode3D(d)) return;
-  int16_t x = d->getCursorX();
-  int16_t y = d->getCursorY();
-  claimTextRect3D(d, s.c_str(), x, y);
-  int32_t tw = d->textWidth(s.c_str());
-  if (tw <= 0) tw = (int32_t)s.length() * (d->textsize * 6 + 1);
-  if (x + tw > d->width()) { // wrapped remainder paints the next line
-    claimFramebufferRect3D(d, 0, y, d->width(), d->fontHeight() * 2 + 2);
-  }
-}
-
 static int lua_wrapper_print(lua_State* luaState) {
-  barrierWorld3DFill3D();
   String s = luaL_checkstring(luaState, 1);
   s.replace("€", "¶"); // Substitute € for ¶, because the € sign is very far down the
                        // unicode table, so ¶ is used as a stand-in for € to save space.
-  claimPrintRect(luaDisplay, s);
   // Approximation: the fork's write() draws at the raw cursor ignoring
   // datum; replay goes through drawString-TL (baseline one ascent lower).
   // No shipped game calls Print/Println (only SerialPrint*), so this ships.
@@ -901,11 +834,9 @@ static int lua_wrapper_print(lua_State* luaState) {
 }
 
 static int lua_wrapper_println(lua_State* luaState) {
-  barrierWorld3DFill3D();
   String s = luaL_checkstring(luaState, 1);
   s.replace("€", "¶"); // Substitute € for ¶, because the € sign is very far down the
                        // unicode table, so ¶ is used as a stand-in for € to save space.
-  claimPrintRect(luaDisplay, s);
   // Same approximation as Print; cursor moves to the next line.
   gfx2d::gfxRecText(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), s.c_str(),
                     luaDisplay->getCursorX(), luaDisplay->getCursorY(),
@@ -1577,7 +1508,7 @@ static int lua_wrapper_renderWorld(lua_State* luaState) {
   // (blitWorld3DFrame3D) so OVER ops recorded after this call also
   // composite into the strips (spec 4.1).
   setWorld3DStrip3D(true);  // re-arm after any resetWorld3D
-  updateWorld3D(luaDisplay);
+  updateWorld3D();
   deferWorld3DFrame3D();
   return 0;
 }
@@ -1592,7 +1523,6 @@ static int lua_wrapper_setViewport(lua_State* luaState) {
 }
 
 static int lua_wrapper_freeAll3D(lua_State* luaState) {
-  quiesceWorld3DBlit3D();
   resetWorld3D();
   return 0;
 }
@@ -1764,7 +1694,6 @@ void initGames_lua(String gamePath, GameConfig* pGameConfig, String* errorMessag
   String ignoreErrorMessage;
   readGameConfig(gamePath, &gameConfig, errorMessage);
   setWorld3DDebug3D(systemConfig.debugLogRender3D);
-  setWorld3DI80Push3D(systemConfig.renderI80Push3D);
   setWorld3DSplitXf3D(systemConfig.renderSplitXf3D);
   resetWorld3D();
   // Games default to the area not covered by system UI and the pressure/time
@@ -1859,7 +1788,7 @@ void updateJumpData(JumpData* jumpData) {
   lastRepetition = jumpData->jumpCount;
 }
 
-void drawShortBlowGame_lua(DISPLAY_T* display, BlowData* blowData, String* errorMessage) {
+void drawShortBlowGame_lua(ForkTextState* display, BlowData* blowData, String* errorMessage) {
   luaFrameStart();
   luaFramebuffer = display;
   if (luaDisplay == nullptr) {
@@ -1869,7 +1798,7 @@ void drawShortBlowGame_lua(DISPLAY_T* display, BlowData* blowData, String* error
   lua_dofile(luaGamePath + gameConfig.pepShortScriptPath);
 }
 
-void drawLongBlowGame_lua(DISPLAY_T* display, BlowData* blowData, String* errorMessage) {
+void drawLongBlowGame_lua(ForkTextState* display, BlowData* blowData, String* errorMessage) {
   luaFrameStart();
   luaFramebuffer = display;
   if (luaDisplay == nullptr) {
@@ -1879,7 +1808,7 @@ void drawLongBlowGame_lua(DISPLAY_T* display, BlowData* blowData, String* errorM
   lua_dofile(luaGamePath + gameConfig.pepLongScriptPath);
 }
 
-void drawEqualBlowGame_lua(DISPLAY_T* display, BlowData* blowData, String* errorMessage) {
+void drawEqualBlowGame_lua(ForkTextState* display, BlowData* blowData, String* errorMessage) {
   luaFrameStart();
   luaFramebuffer = display;
   if (luaDisplay == nullptr) {
@@ -1889,7 +1818,7 @@ void drawEqualBlowGame_lua(DISPLAY_T* display, BlowData* blowData, String* error
   lua_dofile(luaGamePath + gameConfig.pepEqualScriptPath);
 }
 
-void drawTrampolineGame_lua(DISPLAY_T* display, JumpData* jumpData, String* errorMessage) {
+void drawTrampolineGame_lua(ForkTextState* display, JumpData* jumpData, String* errorMessage) {
   luaFrameStart();
   luaFramebuffer = display;
   if (luaDisplay == nullptr) {
@@ -1899,7 +1828,7 @@ void drawTrampolineGame_lua(DISPLAY_T* display, JumpData* jumpData, String* erro
   lua_dofile(luaGamePath + gameConfig.trampolineScriptPath);
 }
 
-void drawInhalationGame_lua(DISPLAY_T* display, BlowData* blowData, String* errorMessage) {
+void drawInhalationGame_lua(ForkTextState* display, BlowData* blowData, String* errorMessage) {
   luaFrameStart();
   luaFramebuffer = display;
   if (luaDisplay == nullptr) {
@@ -1909,7 +1838,7 @@ void drawInhalationGame_lua(DISPLAY_T* display, BlowData* blowData, String* erro
   lua_dofile(luaGamePath + gameConfig.inhalationScriptPath);
 }
 
-void drawInhalationBlowGame_lua(DISPLAY_T* display, BlowData* blowData, String* errorMessage) {
+void drawInhalationBlowGame_lua(ForkTextState* display, BlowData* blowData, String* errorMessage) {
   luaFrameStart();
   luaFramebuffer = display;
   if (luaDisplay == nullptr) {
@@ -1919,7 +1848,7 @@ void drawInhalationBlowGame_lua(DISPLAY_T* display, BlowData* blowData, String* 
   lua_dofile(luaGamePath + gameConfig.inhalationPepScriptPath);
 }
 
-bool displayProgressionMenu_lua(DISPLAY_T *display, String *errorMessage) {
+bool displayProgressionMenu_lua(ForkTextState* display, String *errorMessage) {
   luaProgressionMenuRunning = true;
   luaFrameStart();
   luaFramebuffer = display;
@@ -1944,7 +1873,7 @@ void endGame_lua(String *errorMessage) {
   Serial.println(ESP.getFreeHeap());
 }
 
-bool displayWinScreen_lua(DISPLAY_T *display, String *errorMessage) {
+bool displayWinScreen_lua(ForkTextState* display, String *errorMessage) {
   if (gameConfig.winScreenScriptPath.isEmpty()) {
     Serial.println("No win screen script defined, skipping...");
     luaWinScreenRunning = false;

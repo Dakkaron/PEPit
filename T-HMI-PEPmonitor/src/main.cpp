@@ -204,10 +204,6 @@ void setup() {
   checkFailWithMessage(errorMessage);
   
   tft.fillScreen(TFT_BLACK);
-  spr.frameBuffer(0);
-  spr.fillSprite(TFT_BLACK);
-  spr.frameBuffer(1);
-  spr.fillSprite(TFT_BLACK);
   int bmpSlot = -1;
   uint16_t* bmpPixels = nullptr;
   if (!isSkipSplashScreen()) {
@@ -251,10 +247,6 @@ void setup() {
   recordSplashClearFrame();
   presentRecordedFrame3D();
   tft.fillScreen(TFT_BLACK);
-  spr.frameBuffer(0);
-  spr.fillSprite(TFT_BLACK);
-  spr.frameBuffer(1);
-  spr.fillSprite(TFT_BLACK);
   checkForAndRunUpdateFromSD(&errorMessage, false);
   checkFailWithMessage(errorMessage);
 

@@ -15,17 +15,14 @@ TEST_CASE("engine3d: camera inside a giant mesh clips interior walls instead of 
     scaleEntity3D(big, 25, 25, 25);  // giant cube engulfing the camera
     setMeshFlipped3D(mesh, true);    // inward walls face the camera: clip fans straddle near
 
-    TFT_eSprite disp = TFT_eSprite(&tft);
-    disp.setColorDepth(16);
-    disp.createSprite(320, 240);
-    disp.fillSprite(0);
-    updateWorld3D(&disp);
-    drawWorld3D(&disp);
-    const uint16_t* fb = (const uint16_t*)disp.getPointer();
+    initSDLBuffer();
+    REQUIRE(sdl_tft_buffer != nullptr);
+    updateWorld3D();
+    drawWorld3D();
+    const uint16_t* fb = sdl_tft_buffer;
     int n = 0;
     for (int i = 0; i < 320 * 240; i++) if (fb[i]) n++;
     CHECK(n > 0);  // should render the surrounding interior walls, not crash
 
-    disp.deleteSprite();
     resetWorld3D();
 }

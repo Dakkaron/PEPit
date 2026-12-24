@@ -86,19 +86,20 @@ std::string makeIconBmp(int w, int h) {
   return s;
 }
 
-// drawSystemStats hard-draws on the global `spr`; create it the way
-// initGfxHandler does (16bpp double buffer + the free font gfx2d shares).
-struct SprGuard {
-  SprGuard() {
-    spr.setColorDepth(16);
-    spr.createSprite(320, 240, 2);
-    spr.frameBuffer(1);
-    spr.fillSprite(TFT_BLACK);
-    spr.setFreeFont(&Font5x7Fixed);
-    spr.setTextColor(TFT_WHITE);
-    spr.setTextSize(1);
+// forkText carries the production text state (initGfxHandler's white/size-1/
+// TL datum + the free font gfx2d shares); save/restore keeps one test's state
+// from leaking into the next.
+struct ForkTextGuard {
+  ForkTextGuard() : saved(forkText) {
+    forkText.setTextColor(TFT_WHITE);
+    forkText.setTextSize(1);
+    forkText.setTextDatum(TL_DATUM);
+    forkText.setCursor(0, 0);
+    forkText.setFreeFont(&Font5x7Fixed);
   }
-  ~SprGuard() { spr.deleteSprite(); }
+  ~ForkTextGuard() { forkText = saved; }
+private:
+  ForkTextState saved;
 };
 
 void seedStatsFixtures(const std::filesystem::path& root) {
@@ -116,7 +117,7 @@ TEST_CASE("drawSystemStats runs on host and blits the page-independent battery i
           "[gfx][systemstats]") {
   auto root = pepit_test::makeSdRoot("system_stats");
   seedStatsFixtures(root);
-  SprGuard g;
+  ForkTextGuard g;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
 
@@ -147,7 +148,7 @@ TEST_CASE("drawSystemStats recorded frame: full-frame replay == strip present",
           "[gfx][systemstats]") {
   auto root = pepit_test::makeSdRoot("system_stats_parity");
   seedStatsFixtures(root);
-  SprGuard g;
+  ForkTextGuard g;
   // gfx2d text uses the firmware font objects; same one the fork sprite carried.
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
@@ -223,29 +224,25 @@ TEST_CASE("drawSystemStats recorded frame: full-frame replay == strip present",
 
 TEST_CASE("gfxRecTextShaded at L_BASELINE replays pixel-identical to fork printShaded",
           "[gfx][shaded]") {
-  SprGuard g;
+  ForkTextGuard g;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   REQUIRE(gfx2d::gfx2dAppRecorderAttach(16 * 1024, 4 * 1024));
 
-  // Fork reference: the fork printShaded body verbatim (defaults: strength 1,
-  // white on black) — print() draws at the raw cursor, ignoring datum.
-  spr.fillSprite(TFT_BLACK);
-  spr.setTextSize(1);
-  spr.setTextColor(TFT_WHITE);
-  spr.setCursor(40, 60);
-  spr.setTextColor(TFT_BLACK);
-  for (int16_t xOffset = -1; xOffset <= 1; xOffset += 2) {
-    for (int16_t yOffset = -1; yOffset <= 1; yOffset += 2) {
-      spr.setCursor(40 + xOffset, 60 + yOffset);
-      spr.print("128/456");
-    }
+  // Reference: gfxDrawStringShaded drawn directly (defaults: strength 1,
+  // white on black). The recorded op carries the same params at L_BASELINE —
+  // print() draws at the raw cursor ignoring datum, and L_BASELINE nets
+  // gfxDrawString's free-font baseline shift to zero (the fork printShaded
+  // placement the op mirrors).
+  std::vector<uint16_t> ref((size_t)kStatsW * kStatsH, 0);
+  {
+    gfx2d::Target t = gfx2d::makeTarget(ref.data(), (int16_t)kStatsW, (int16_t)kStatsH);
+    gfx2d::TextStyle style;
+    style.color = TFT_WHITE;
+    style.bgColor = style.color;
+    style.size = 1;
+    style.datum = L_BASELINE;
+    gfx2d::gfxDrawStringShaded(t, "128/456", 40, 60, 1, style, TFT_BLACK);
   }
-  spr.setTextColor(TFT_WHITE);
-  spr.setCursor(40, 60);
-  spr.print("128/456");
-  std::vector<uint16_t> ref((size_t)kStatsW * kStatsH);
-  REQUIRE(spr.getPointer() != nullptr);
-  std::memcpy(ref.data(), spr.getPointer(), ref.size() * sizeof(uint16_t));
 
   // L_BASELINE nets gfxDrawString's free-font baseline shift to zero — the
   // fork print()'s raw-cursor placement (the physio HUD printShaded contract).
@@ -280,7 +277,7 @@ TEST_CASE("charging display frame: recorded strip present == full-frame replay",
           "[gfx][charging]") {
   auto root = pepit_test::makeSdRoot("charging_display");
   seedStatsFixtures(root);
-  SprGuard g;
+  ForkTextGuard g;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
@@ -348,7 +345,7 @@ TEST_CASE("fullscreen message frame: recorded strip present == reference pixels"
           "[gfx][message]") {
   auto root = pepit_test::makeSdRoot("fullscreen_message");
   seedStatsFixtures(root);
-  SprGuard g;
+  ForkTextGuard g;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
@@ -360,22 +357,24 @@ TEST_CASE("fullscreen message frame: recorded strip present == reference pixels"
   bool compared = false;
   for (int attempt = 0; attempt < 64 && !compared; attempt++) {
     // Reference: displayFullscreenMessage's frame — black + chrome (the
-    // recorded ops replayed onto the sprite) + the message via raw println at
-    // (1,30) size 2. print() draws at the raw cursor ignoring datum; the
-    // recorded L_BASELINE text op must match it pixel-for-pixel.
-    spr.fillSprite(TFT_BLACK);
+    // recorded ops replayed) + the message drawn directly at (1,30) size 2.
+    // print() draws at the raw cursor ignoring datum; the recorded L_BASELINE
+    // text op must match it pixel-for-pixel.
+    std::vector<uint16_t> ref((size_t)kStatsW * kStatsH, 0);
     gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
     gfx2d::gfxRecorderReset(rec);
     doSystemTasks();
-    gfx2d::Target tA = gfx2d::makeTarget((uint16_t*)spr.getPointer(), (int16_t)kStatsW, (int16_t)kStatsH);
+    gfx2d::Target tA = gfx2d::makeTarget(ref.data(), (int16_t)kStatsW, (int16_t)kStatsH);
     gfx2d::gfxReplay(rec, tA, gfx2d::GFX2D_PASS_UNDER | gfx2d::GFX2D_PASS_OVER, 0);
-    spr.setCursor(1, 30);
-    spr.setTextSize(2);
-    spr.println("Spiel wird geladen");
+    {
+      gfx2d::TextStyle style;
+      style.color = TFT_WHITE;
+      style.bgColor = style.color;
+      style.size = 2;
+      style.datum = L_BASELINE;
+      gfx2d::gfxDrawString(tA, "Spiel wird geladen", 1, 30, style);
+    }
     const uint32_t m0 = millis();
-    std::vector<uint16_t> ref((size_t)kStatsW * kStatsH);
-    REQUIRE(spr.getPointer() != nullptr);
-    std::memcpy(ref.data(), spr.getPointer(), ref.size() * sizeof(uint16_t));
 
     // Recorded: the real production function (strip-presents into the panel
     // buffer).
@@ -428,7 +427,7 @@ TEST_CASE("drawManometerModeDisplay record path == fork dial pixels",
           "[gfx][manometer]") {
   auto root = pepit_test::makeSdRoot("manometer_display");
   seedStatsFixtures(root);
-  SprGuard g;
+  ForkTextGuard g;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
@@ -455,23 +454,31 @@ TEST_CASE("drawManometerModeDisplay record path == fork dial pixels",
 
   bool compared = false;
   for (int attempt = 0; attempt < 64 && !compared; attempt++) {
-    // Fork reference: the original dial drawing verbatim + chrome.
-    spr.setTextColor(TFT_WHITE);
-    spr.fillSprite(TFT_BLACK);
-    spr.drawCircle(SCREEN_WIDTH/2, SCREEN_HEIGHT/2, 100, 0xffff);
-    spr.setTextDatum(CC_DATUM);
-    spr.setTextSize(2);
+    // Reference: the dial drawing (the same primitives the production frame
+    // records) + chrome, drawn/replayed directly.
+    std::vector<uint16_t> ref((size_t)kStatsW * kStatsH, 0);
+    gfx2d::Target tD = gfx2d::makeTarget(ref.data(), (int16_t)kStatsW, (int16_t)kStatsH);
+    gfx2d::drawCircle(tD, SCREEN_WIDTH/2, SCREEN_HEIGHT/2, 100, 0xffff);
+    gfx2d::TextStyle tickStyle;
+    tickStyle.color = TFT_WHITE;
+    tickStyle.bgColor = tickStyle.color;
+    tickStyle.size = 2;
+    tickStyle.datum = CC_DATUM;
     for (int32_t i=-30; i<=30; i+=1) {
       float angleInRadians = i*0.025*PI - PI*0.5;
       float cosI = cos(angleInRadians);
       float sinI = sin(angleInRadians);
       if (i % 10 == 0) {
-        spr.drawString(String(i), SCREEN_WIDTH/2 + cosI*60, SCREEN_HEIGHT/2 + sinI*60);
-        spr.drawLine(SCREEN_WIDTH/2 + cosI*100, SCREEN_HEIGHT/2 + sinI*100, SCREEN_WIDTH/2 + cosI*80, SCREEN_HEIGHT/2 + sinI*80, 0xffff);
+        gfx2d::gfxDrawString(tD, String(i).c_str(),
+                             (int32_t)(SCREEN_WIDTH/2 + cosI*60), (int32_t)(SCREEN_HEIGHT/2 + sinI*60), tickStyle);
+        gfx2d::drawLine(tD, (int32_t)(SCREEN_WIDTH/2 + cosI*100), (int32_t)(SCREEN_HEIGHT/2 + sinI*100),
+                        (int32_t)(SCREEN_WIDTH/2 + cosI*80), (int32_t)(SCREEN_HEIGHT/2 + sinI*80), 0xffff);
       } else if (i % 5 == 0) {
-        spr.drawLine(SCREEN_WIDTH/2 + cosI*100, SCREEN_HEIGHT/2 + sinI*100, SCREEN_WIDTH/2 + cosI*80, SCREEN_HEIGHT/2 + sinI*80, 0xffff);
+        gfx2d::drawLine(tD, (int32_t)(SCREEN_WIDTH/2 + cosI*100), (int32_t)(SCREEN_HEIGHT/2 + sinI*100),
+                        (int32_t)(SCREEN_WIDTH/2 + cosI*80), (int32_t)(SCREEN_HEIGHT/2 + sinI*80), 0xffff);
       } else {
-        spr.drawLine(SCREEN_WIDTH/2 + cosI*100, SCREEN_HEIGHT/2 + sinI*100, SCREEN_WIDTH/2 + cosI*90, SCREEN_HEIGHT/2 + sinI*90, 0xffff);
+        gfx2d::drawLine(tD, (int32_t)(SCREEN_WIDTH/2 + cosI*100), (int32_t)(SCREEN_HEIGHT/2 + sinI*100),
+                        (int32_t)(SCREEN_WIDTH/2 + cosI*90), (int32_t)(SCREEN_HEIGHT/2 + sinI*90), 0xffff);
       }
     }
     float dialMbar = manometerDialMbar(blowData);
@@ -481,24 +488,20 @@ TEST_CASE("drawManometerModeDisplay record path == fork dial pixels",
     if (cosI>-0.01 && cosI<0.01) {
       cosI = 0.0;
     }
-    spr.drawLine(SCREEN_WIDTH*0.5, SCREEN_HEIGHT*0.5, SCREEN_WIDTH*0.5 + cosI*60.0, SCREEN_HEIGHT*0.5 + sinI*60.0, 0xffff);
-    spr.fillRect(240, 210, 80, 30, TFT_BLUE);
-    spr.setTextSize(2);
-    spr.setTextDatum(TL_DATUM);
-    spr.drawString("Weiter", 255, 220);  // cycle 0 of 2 -> not finished
+    gfx2d::drawLine(tD, (int32_t)(SCREEN_WIDTH*0.5), (int32_t)(SCREEN_HEIGHT*0.5),
+                    (int32_t)(SCREEN_WIDTH*0.5 + cosI*60.0), (int32_t)(SCREEN_HEIGHT*0.5 + sinI*60.0), 0xffff);
+    gfx2d::fillRect(tD, 240, 210, 80, 30, TFT_BLUE);
+    tickStyle.datum = TL_DATUM;
+    gfx2d::gfxDrawString(tD, "Weiter", 255, 220, tickStyle);  // cycle 0 of 2 -> not finished
     const uint32_t m0 = millis();
     gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
     gfx2d::gfxRecorderReset(rec);
     drawSystemStats();
-    gfx2d::Target tA = gfx2d::makeTarget((uint16_t*)spr.getPointer(), (int16_t)kStatsW, (int16_t)kStatsH);
+    gfx2d::Target tA = gfx2d::makeTarget(ref.data(), (int16_t)kStatsW, (int16_t)kStatsH);
     gfx2d::gfxReplay(rec, tA, gfx2d::GFX2D_PASS_UNDER | gfx2d::GFX2D_PASS_OVER, 0);
-    std::vector<uint16_t> ref((size_t)kStatsW * kStatsH);
-    REQUIRE(spr.getPointer() != nullptr);
-    std::memcpy(ref.data(), spr.getPointer(), ref.size() * sizeof(uint16_t));
 
     // Recorded: the real migrated function (records dial UNDER + chrome OVER,
     // strip-presents into the panel buffer).
-    spr.setTextColor(TFT_WHITE);  // drawSystemStats above may have moved it
     std::memset(sdl_tft_buffer, 0xCD, (size_t)kStatsW * kStatsH * sizeof(uint16_t));
     drawManometerModeDisplay();
     const uint32_t m1 = millis();

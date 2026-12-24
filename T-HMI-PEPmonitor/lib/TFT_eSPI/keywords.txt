@@ -187,7 +187,6 @@ createSprite	KEYWORD2
 getPointer	KEYWORD2
 created	KEYWORD2
 deleteSprite	KEYWORD2
-frameBuffer	KEYWORD2
 setColorDepth	KEYWORD2
 getColorDepth	KEYWORD2
 createPalette	KEYWORD2

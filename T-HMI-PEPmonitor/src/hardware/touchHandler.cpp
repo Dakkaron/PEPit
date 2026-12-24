@@ -53,7 +53,7 @@ void recordTouchCalibrationDoneFrame(uint16_t textColor) {
 
 void runTouchCalibration() {
   gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
-  const uint16_t textColor = spr.textcolor;
+  const uint16_t textColor = forkText.textcolor;
 
   for (int32_t point=0;point<4;point++) {
     Serial.println(1);

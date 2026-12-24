@@ -100,18 +100,20 @@ std::string makeBmp(int w, int h, uint8_t bgR, uint8_t bgG, uint8_t bgB,
   return s;
 }
 
-struct SprGuard {
-  SprGuard() {
-    spr.setColorDepth(16);
-    spr.createSprite(320, 240, 2);
-    spr.frameBuffer(1);
-    spr.fillSprite(TFT_BLACK);
-    spr.setFreeFont(&Font5x7Fixed);
-    spr.setTextColor(TFT_WHITE);
-    spr.setTextSize(1);
-    spr.setTextDatum(TL_DATUM);
+// forkText carries the production text state (initGfxHandler's white/size-1/
+// TL datum + the free font); save/restore keeps one test's state from leaking
+// into the next.
+struct ForkTextGuard {
+  ForkTextGuard() : saved(forkText) {
+    forkText.setTextColor(TFT_WHITE);
+    forkText.setTextSize(1);
+    forkText.setTextDatum(TL_DATUM);
+    forkText.setCursor(0, 0);
+    forkText.setFreeFont(&Font5x7Fixed);
   }
-  ~SprGuard() { spr.deleteSprite(); }
+  ~ForkTextGuard() { forkText = saved; }
+private:
+  ForkTextState saved;
 };
 
 void seedMenuFixtures(const std::filesystem::path& root) {
@@ -160,7 +162,7 @@ TEST_CASE("game selection page: recorded strip present == full-frame replay",
           "[gfx][menu]") {
   auto root = pepit_test::makeSdRoot("menu_page");
   seedMenuFixtures(root);
-  SprGuard g;
+  ForkTextGuard g;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
@@ -179,7 +181,7 @@ TEST_CASE("game selection page: recorded strip present == full-frame replay",
     // band clipping) — the reference for the strip present.
     gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
     gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
-    drawGameSelectionPage(&spr, 0, 2, true, true, 0, joystickSelection, &err);
+    drawGameSelectionPage(&forkText, 0, 2, true, true, 0, joystickSelection, &err);
     REQUIRE(err.isEmpty());
     std::vector<uint16_t> ref((size_t)kMenuW * kMenuH, 0);
     gfx2d::Target refTarget = gfx2d::makeTarget(ref.data(), (int16_t)kMenuW, (int16_t)kMenuH);
@@ -188,7 +190,7 @@ TEST_CASE("game selection page: recorded strip present == full-frame replay",
     // Pass B: the recorded page strip-presented into the panel buffer.
     std::memset(sdl_tft_buffer, 0xCD, (size_t)kMenuW * kMenuH * sizeof(uint16_t));
     gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
-    drawGameSelectionPage(&spr, 0, 2, true, true, 0, joystickSelection, &err);
+    drawGameSelectionPage(&forkText, 0, 2, true, true, 0, joystickSelection, &err);
     REQUIRE(err.isEmpty());
     presentRecordedFrame3D();
 
@@ -231,7 +233,7 @@ TEST_CASE("profile selection page: recorded strip present == full-frame replay",
           "[gfx][menuprofile]") {
   auto root = pepit_test::makeSdRoot("menu_profile_page");
   seedProfileFixtures(root);
-  SprGuard g;
+  ForkTextGuard g;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
@@ -250,7 +252,7 @@ TEST_CASE("profile selection page: recorded strip present == full-frame replay",
     for (uint32_t joystickSelection : {0u, 1u}) {
       gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
       gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
-      drawProfileSelectionPage(&spr, 0, 2, true, true, status, joystickSelection, &err);
+      drawProfileSelectionPage(&forkText, 0, 2, true, true, status, joystickSelection, &err);
       REQUIRE(err.isEmpty());
       std::vector<uint16_t> ref((size_t)kMenuW * kMenuH, 0);
       gfx2d::Target refTarget = gfx2d::makeTarget(ref.data(), (int16_t)kMenuW, (int16_t)kMenuH);
@@ -258,7 +260,7 @@ TEST_CASE("profile selection page: recorded strip present == full-frame replay",
 
       std::memset(sdl_tft_buffer, 0xCD, (size_t)kMenuW * kMenuH * sizeof(uint16_t));
       gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
-      drawProfileSelectionPage(&spr, 0, 2, true, true, status, joystickSelection, &err);
+      drawProfileSelectionPage(&forkText, 0, 2, true, true, status, joystickSelection, &err);
       REQUIRE(err.isEmpty());
       presentRecordedFrame3D();
 
@@ -302,7 +304,7 @@ TEST_CASE("profile selection page: recorded strip present == full-frame replay",
 TEST_CASE("datetime digit selector: recorded strip present == fork pixels",
           "[gfx][datetime]") {
   auto root = pepit_test::makeSdRoot("datetime_selector");
-  SprGuard g;
+  ForkTextGuard g;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
@@ -311,29 +313,34 @@ TEST_CASE("datetime digit selector: recorded strip present == fork pixels",
   // Static content (fixed digit, no touch on host) — no retry window needed.
   for (int32_t value : {0, 15, 23}) {
     int32_t digit = value;
-    // Pass A: fork reference — the raw primitives the recorded ops mirror
-    // 1:1 (box + digit text + the up/down triangles that fall inside
-    // min/max). CC_DATUM/size 2/primary text, as displayDigitSelector sets.
-    spr.fillSprite(TFT_BLACK);
-    spr.setTextDatum(CC_DATUM);
-    spr.setTextSize(2);
-    spr.setTextColor(COLOR_BUTTON_PRIMARY_TEXT);
+    // Pass A: reference — the raw primitives the recorded ops mirror 1:1
+    // (box + digit text + the up/down triangles that fall inside min/max).
+    // CC_DATUM/size 2/primary text, as displayDigitSelector sets.
+    forkText.setTextDatum(CC_DATUM);
+    forkText.setTextSize(2);
+    forkText.setTextColor(COLOR_BUTTON_PRIMARY_TEXT);
     String digitString = String(value);
     if (digitString.length() < 2) digitString = "0" + digitString;
-    spr.fillRect(10, 105, 50, 50, COLOR_BUTTON_PRIMARY_FRAME);
-    spr.fillRect(12, 107, 46, 46, COLOR_BUTTON_PRIMARY);
-    spr.drawString(digitString, 35, 122);
+    std::vector<uint16_t> ref((size_t)kMenuW * kMenuH, 0);
+    gfx2d::Target tA = gfx2d::makeTarget(ref.data(), (int16_t)kMenuW, (int16_t)kMenuH);
+    gfx2d::fillRect(tA, 10, 105, 50, 50, COLOR_BUTTON_PRIMARY_FRAME);
+    gfx2d::fillRect(tA, 12, 107, 46, 46, COLOR_BUTTON_PRIMARY);
+    {
+      gfx2d::TextStyle st;
+      st.color = forkText.textcolor;
+      st.bgColor = st.color;
+      st.size = forkText.textsize;
+      st.datum = forkText.textdatum;
+      gfx2d::gfxDrawString(tA, digitString.c_str(), 35, 122, st);
+    }
     if (value < 23) {
-      spr.fillTriangle(10, 100, 35, 70, 60, 100, COLOR_BUTTON_PRIMARY_FRAME);
-      spr.fillTriangle(14, 98, 35, 73, 56, 98, COLOR_BUTTON_PRIMARY);
+      gfx2d::fillTriangle(tA, 10, 100, 35, 70, 60, 100, COLOR_BUTTON_PRIMARY_FRAME);
+      gfx2d::fillTriangle(tA, 14, 98, 35, 73, 56, 98, COLOR_BUTTON_PRIMARY);
     }
     if (value > 0) {
-      spr.fillTriangle(10, 160, 35, 185, 60, 160, COLOR_BUTTON_PRIMARY_FRAME);
-      spr.fillTriangle(14, 162, 35, 183, 56, 162, COLOR_BUTTON_PRIMARY);
+      gfx2d::fillTriangle(tA, 10, 160, 35, 185, 60, 160, COLOR_BUTTON_PRIMARY_FRAME);
+      gfx2d::fillTriangle(tA, 14, 162, 35, 183, 56, 162, COLOR_BUTTON_PRIMARY);
     }
-    std::vector<uint16_t> ref((size_t)kMenuW * kMenuH);
-    REQUIRE(spr.getPointer() != nullptr);
-    std::memcpy(ref.data(), spr.getPointer(), ref.size() * sizeof(uint16_t));
 
     std::memset(sdl_tft_buffer, 0xCD, (size_t)kMenuW * kMenuH * sizeof(uint16_t));
     gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
@@ -389,7 +396,7 @@ TEST_CASE("game description frame: recorded strip present == full-frame replay",
   desc += "  Indented continuation line\nPlain white closing line\n";
   pepit_test::writeSdFile(root, "games/descGame/description.txt", desc);
 
-  SprGuard g;
+  ForkTextGuard g;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
@@ -404,14 +411,14 @@ TEST_CASE("game description frame: recorded strip present == full-frame replay",
     // Pass A: the frame's recorded ops (the frame helper records its own BG)
     // replayed full-frame — the reference for the strip present.
     gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
-    drawGameDescriptionFrameForTest(&spr, gamePath, 0, focusedButton);
+    drawGameDescriptionFrameForTest(&forkText, gamePath, 0, focusedButton);
     std::vector<uint16_t> ref((size_t)kMenuW * kMenuH, 0);
     gfx2d::Target refTarget = gfx2d::makeTarget(ref.data(), (int16_t)kMenuW, (int16_t)kMenuH);
     gfx2d::gfxReplay(rec, refTarget, gfx2d::GFX2D_PASS_UNDER | gfx2d::GFX2D_PASS_OVER, 0);
 
     // Pass B: the recorded frame strip-presented into the panel buffer.
     std::memset(sdl_tft_buffer, 0xCD, (size_t)kMenuW * kMenuH * sizeof(uint16_t));
-    drawGameDescriptionFrameForTest(&spr, gamePath, 0, focusedButton);
+    drawGameDescriptionFrameForTest(&forkText, gamePath, 0, focusedButton);
     presentRecordedFrame3D();
 
     int sentinelPixels = 0;
@@ -455,7 +462,7 @@ TEST_CASE("execution list frame: recorded strip present == full-frame replay",
   // Arrow sprites (keyed 0xf81f background, like the menu logos).
   pepit_test::writeSdFile(root, "gfx/arrow_up.bmp", makeBmp(24, 24, 255, 0, 255, 200, 200, 40));
   pepit_test::writeSdFile(root, "gfx/arrow_down.bmp", makeBmp(24, 24, 255, 0, 255, 40, 200, 200));
-  SprGuard g;
+  ForkTextGuard g;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
@@ -478,7 +485,7 @@ TEST_CASE("execution list frame: recorded strip present == full-frame replay",
   // BG of its own — the zero-filled reference stands in for the black).
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   gfx2d::gfxRecorderReset(rec);
-  displayExecutionList(&spr, log, &err);
+  displayExecutionList(&forkText, log, &err);
   REQUIRE(err.isEmpty());
   std::vector<uint16_t> ref((size_t)kMenuW * kMenuH, 0);
   gfx2d::Target refTarget = gfx2d::makeTarget(ref.data(), (int16_t)kMenuW, (int16_t)kMenuH);
@@ -487,7 +494,7 @@ TEST_CASE("execution list frame: recorded strip present == full-frame replay",
   // Pass B: the recorded frame strip-presented into the panel buffer.
   std::memset(sdl_tft_buffer, 0xCD, (size_t)kMenuW * kMenuH * sizeof(uint16_t));
   gfx2d::gfxRecorderReset(rec);
-  displayExecutionList(&spr, log, &err);
+  displayExecutionList(&forkText, log, &err);
   REQUIRE(err.isEmpty());
   presentRecordedFrame3D();
 
@@ -529,10 +536,10 @@ TEST_CASE("execution list frame: recorded strip present == full-frame replay",
 // (tft.pushImage) and the modal via tft.*, then the spr.pushSpriteFast loops
 // overwrote them — so there is no correct legacy frame to parity against. This
 // verifies the gfx2d frame content (win image blit + modal, recorded UNDER/OVER
-// and strip-presented) equals the same content drawn with the fork's own spr
-// primitives (loadBmp+pushToSprite 0x0000 / fillRect / drawString) — the exact
-// primitives drawFinished's legacy modal used.
-TEST_CASE("win screen frame content: recorded gfx2d == fork spr reference",
+// and strip-presented) equals the same content drawn with the direct gfx2d
+// primitives (keyed sprite blit / fillRect / gfxDrawString) — the kernels the
+// recorded ops replay through.
+TEST_CASE("win screen frame content: recorded gfx2d == direct-primitive reference",
           "[gfx][winscreen][content]") {
   auto root = pepit_test::makeSdRoot("win_screen_content");
   // Win image: green field (visible as the border around the modal) + red
@@ -540,7 +547,7 @@ TEST_CASE("win screen frame content: recorded gfx2d == fork spr reference",
   // modal + yellow center.
   pepit_test::writeSdFile(root, "gfx/winscreen_test.bmp", makeBmp(320, 240, 0, 200, 0, 200, 0, 0));
   pepit_test::writeSdFile(root, "gfx/systemupdate.bmp", makeBmp(16, 16, 0, 0, 0, 255, 255, 0));
-  SprGuard g;
+  ForkTextGuard g;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
@@ -554,34 +561,26 @@ TEST_CASE("win screen frame content: recorded gfx2d == fork spr reference",
   REQUIRE(iconSlot >= 0);
   REQUIRE(gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(iconSlot), "/gfx/systemupdate.bmp", 0, 0x0000));
 
-  // Pass A: fork reference on spr — win image + icon via loadBmp+pushToSprite
-  // (0x0000 key), modal via spr.fillRect/drawString.
-  spr.fillSprite(TFT_BLACK);
+  // Pass A: reference — win image + icon via keyed gfx2d blits (0x0000 key,
+  // == loadBmp+pushToSprite), modal via direct fillRect/gfxDrawString.
+  std::vector<uint16_t> ref((size_t)kMenuW * kMenuH, 0);
+  gfx2d::Target tA = gfx2d::makeTarget(ref.data(), (int16_t)kMenuW, (int16_t)kMenuH);
+  gfx2d::gfxBlitSprite(tA, gfx2d::gfxSpriteAt(winSlot), 0, 0, 0x0000, 1.0f, 0, 0, -1, -1, GFX2D_TRANSP_MASK);
+  gfx2d::fillRect(tA, 25, 25, 270, 190, 0x001F);
+  gfx2d::fillRect(tA, 30, 30, 260, 180, 0x94b2);
+  gfx2d::gfxBlitSprite(tA, gfx2d::gfxSpriteAt(iconSlot), 144, 35, 0x0000, 1.0f, 0, 0, -1, -1, GFX2D_TRANSP_MASK);
   {
-    TFT_eSprite temp(&tft);
-    loadBmp(&temp, "/gfx/winscreen_test.bmp");
-    temp.pushToSprite(&spr, 0, 0, 0x0000);
-    temp.deleteSprite();
+    gfx2d::TextStyle st;
+    st.color = 0xFFFF;
+    st.bgColor = st.color;
+    st.size = 2;
+    st.datum = 1;  // TC_DATUM, as the modal's drawString state
+    gfx2d::gfxDrawString(tA, "Update verfügbar", 160, 80, st);
+    gfx2d::fillRect(tA, 60, 110, 200, 45, COLOR_BUTTON_PRIMARY);
+    gfx2d::gfxDrawString(tA, "Update jetzt starten", 160, 125, st);
+    gfx2d::fillRect(tA, 60, 160, 200, 45, COLOR_BUTTON_PRIMARY);
+    gfx2d::gfxDrawString(tA, "Neustart", 160, 175, st);
   }
-  spr.fillRect(25, 25, 270, 190, 0x001F);
-  spr.fillRect(30, 30, 260, 180, 0x94b2);
-  {
-    TFT_eSprite temp(&tft);
-    loadBmp(&temp, "/gfx/systemupdate.bmp");
-    temp.pushToSprite(&spr, 144, 35, 0x0000);
-    temp.deleteSprite();
-  }
-  spr.setTextColor(0xFFFF);
-  spr.setTextSize(2);
-  spr.setTextDatum(1);
-  spr.drawString("Update verfügbar", 160, 80);
-  spr.fillRect(60, 110, 200, 45, COLOR_BUTTON_PRIMARY);
-  spr.drawString("Update jetzt starten", 160, 125);
-  spr.fillRect(60, 160, 200, 45, COLOR_BUTTON_PRIMARY);
-  spr.drawString("Neustart", 160, 175);
-  std::vector<uint16_t> ref((size_t)kMenuW * kMenuH);
-  REQUIRE(spr.getPointer() != nullptr);
-  std::memcpy(ref.data(), spr.getPointer(), ref.size() * sizeof(uint16_t));
 
   // Pass B: the recorded gfx2d frame — win image UNDER + modal OVER (the exact
   // op sequence drawFinished's unified loop records), strip-presented.
@@ -639,14 +638,14 @@ TEST_CASE("win screen frame content: recorded gfx2d == fork spr reference",
 // to parity against. This verifies (a) the recorder fed the panel (0 sentinel),
 // (b) the image's non-key region now shows (the intentional fix), and (c) every
 // pixel outside that region — message text + OK-button geometry — equals the
-// fork's own spr reference exactly.
-TEST_CASE("rotate screen frame content: recorded gfx2d shows image, text/button == fork reference",
+// direct-primitive reference exactly.
+TEST_CASE("rotate screen frame content: recorded gfx2d shows image, text/button == reference",
           "[gfx][rotate][content]") {
   auto root = pepit_test::makeSdRoot("rotate_screen_content");
   // Task-change image: black (0x0000 key) background + green center block
   // (makeBmp fg rect: x in [80, 240), y in [60, 180)).
   pepit_test::writeSdFile(root, "gfx/rotate_test.bmp", makeBmp(320, 240, 0, 0, 0, 0, 255, 0));
-  SprGuard g;
+  ForkTextGuard g;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
@@ -657,19 +656,27 @@ TEST_CASE("rotate screen frame content: recorded gfx2d shows image, text/button 
 
   const String message = "Task wechseln";
 
-  // Pass A: fork reference on spr — what the legacy code actually presented:
-  // black + message + OK button (no-joystick variant), size 4, TL datum. The
-  // image is absent (the legacy bug: drawBmp went to tft, pushSpriteFast
-  // overwrote it).
-  spr.fillSprite(TFT_BLACK);
-  spr.setTextSize(4);
-  spr.setTextDatum(TL_DATUM);
-  spr.drawString(message, 5, 5);
-  spr.fillRect(230, 170, 80, 60, 0x18db);
-  spr.drawString("OK", 245, 185);
-  std::vector<uint16_t> ref((size_t)kMenuW * kMenuH);
-  REQUIRE(spr.getPointer() != nullptr);
-  std::memcpy(ref.data(), spr.getPointer(), ref.size() * sizeof(uint16_t));
+  // Pass A: reference — black + message + OK button (no-joystick variant),
+  // size 4, TL datum, drawn with the direct primitives.
+  std::vector<uint16_t> ref((size_t)kMenuW * kMenuH, 0);
+  gfx2d::Target tA = gfx2d::makeTarget(ref.data(), (int16_t)kMenuW, (int16_t)kMenuH);
+  {
+    gfx2d::TextStyle st;
+    st.color = 0xFFFF;
+    st.bgColor = st.color;
+    st.size = 4;
+    st.datum = TL_DATUM;
+    gfx2d::gfxDrawString(tA, message.c_str(), 5, 5, st);
+  }
+  gfx2d::fillRect(tA, 230, 170, 80, 60, 0x18db);
+  {
+    gfx2d::TextStyle st;
+    st.color = 0xFFFF;
+    st.bgColor = st.color;
+    st.size = 4;
+    st.datum = TL_DATUM;
+    gfx2d::gfxDrawString(tA, "OK", 245, 185, st);
+  }
 
   // Pass B: the recorded gfx2d frame — image blit UNDER + message/OK-button
   // OVER (the exact op sequence displayPhysioRotateScreen's loop records),
@@ -736,7 +743,7 @@ TEST_CASE("rotate screen OK button latches across recorded frames",
           "[gfx][rotate][content]") {
   auto root = pepit_test::makeSdRoot("rotate_screen_latch");
   pepit_test::writeSdFile(root, "gfx/rotate_test.bmp", makeBmp(320, 240, 0, 0, 0, 0, 255, 0));
-  SprGuard g;
+  ForkTextGuard g;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
@@ -789,7 +796,7 @@ TEST_CASE("rotate screen OK button latches across recorded frames",
 // verified to render, never pixel-compared against the fork.
 TEST_CASE("touch calibration frames: recorded circle == fork reference, text renders, panel fed",
           "[gfx][calibration][content]") {
-  SprGuard g;
+  ForkTextGuard g;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
@@ -800,13 +807,11 @@ TEST_CASE("touch calibration frames: recorded circle == fork reference, text ren
   static const int32_t cy[4] = {240, 0, 0, 240};
 
   for (int point = 0; point < 4; point++) {
-    // Pass A: fork reference — black + circle only (the legacy prompt text is
+    // Pass A: reference — black + circle only (the legacy prompt text is
     // intentionally substituted, so it stays out of the reference).
-    spr.fillSprite(TFT_BLACK);
-    spr.drawCircle(cx[point], cy[point], 10, TFT_WHITE);
-    std::vector<uint16_t> ref((size_t)kMenuW * kMenuH);
-    REQUIRE(spr.getPointer() != nullptr);
-    std::memcpy(ref.data(), spr.getPointer(), ref.size() * sizeof(uint16_t));
+    std::vector<uint16_t> ref((size_t)kMenuW * kMenuH, 0);
+    gfx2d::Target tA = gfx2d::makeTarget(ref.data(), (int16_t)kMenuW, (int16_t)kMenuH);
+    gfx2d::drawCircle(tA, cx[point], cy[point], 10, TFT_WHITE);
 
     // Pass B: the recorded frame (the exact op sequence
     // recordTouchCalibrationFrame records), strip-presented.

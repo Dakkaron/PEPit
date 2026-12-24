@@ -205,7 +205,7 @@ void power_off() {
 
     // This context owns the whole frame until deep sleep: it attaches the
     // recorder (dormant in production outside Lua games) so drawSystemStats
-    // records instead of drawing on spr.
+    // records instead of drawing directly.
     gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
     gfx2d::gfxRecBG(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
     presentRecordedFrame3D();

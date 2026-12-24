@@ -59,7 +59,7 @@ static void allocRaceGfxSlots() {
 // key < 0 => the fork's opaque pushToSprite; else its keyed (transparent)
 // variant. A negative slot drops the sprite (pool exhausted or load failed);
 // gfxBlitSprite no-ops on null pixels anyway.
-static void raceBlit(DISPLAY_T* display, TFT_eSprite& sp, int32_t slot,
+static void raceBlit(ForkTextState* display, TFT_eSprite& sp, int32_t slot,
                      int32_t x, int32_t y, int32_t key) {
   if (slot < 0) return;
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
@@ -74,7 +74,7 @@ static void raceBlit(DISPLAY_T* display, TFT_eSprite& sp, int32_t slot,
 
 // Road-geometry draws: float coords truncate exactly like the fork call they
 // replace (the fork takes int32 args, so the conversion happens at the call).
-static void raceHLine(DISPLAY_T* display, int32_t x, int32_t y, float w, uint32_t color) {
+static void raceHLine(ForkTextState* display, int32_t x, int32_t y, float w, uint32_t color) {
   int32_t wi = (int32_t)w;
   // Fork drawFastHLine clips off-screen rows to no-ops; skip them so the
   // 4096-op frame budget survives the race's negative-mY tunnel rows.
@@ -83,21 +83,21 @@ static void raceHLine(DISPLAY_T* display, int32_t x, int32_t y, float w, uint32_
                      wi, color);
 }
 
-static void raceVLine(DISPLAY_T* display, int32_t x, int32_t y, float h, uint32_t color) {
+static void raceVLine(ForkTextState* display, int32_t x, int32_t y, float h, uint32_t color) {
   int32_t hi = (int32_t)h;
   if (hi <= 0 || x < 0 || x >= 320 || y >= 240 || y + hi <= 0) return;
   gfx2d::gfxRecVLine(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, x, y,
                      hi, color);
 }
 
-static void racePixel(DISPLAY_T* display, int32_t x, int32_t y, uint32_t color) {
+static void racePixel(ForkTextState* display, int32_t x, int32_t y, uint32_t color) {
   if (x < 0 || x >= 320 || y < 0 || y >= 240) return;
   // No PIXEL op in the recorder; a 1x1 fill is pixel-identical.
   gfx2d::gfxRecFillRect(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
                         x, y, 1, 1, color);
 }
 
-static void raceFillRect(DISPLAY_T* display, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color) {
+static void raceFillRect(ForkTextState* display, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color) {
   if (w <= 0 || h <= 0 || x >= 320 || y >= 240 || x + w <= 0 || y + h <= 0) return;
   gfx2d::gfxRecFillRect(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
                         x, y, w, h, color);
@@ -193,7 +193,7 @@ static void legacy_calculateRoad(float y, float speed, unsigned long ms, float* 
   *roadYOffset = (wP*wP*wP * 25.0 + roadBaseOffset);
 }
 
-static void drawEnemyCar(DISPLAY_T* display, int32_t x, int32_t y, int32_t w, int32_t enemyY) {
+static void drawEnemyCar(ForkTextState* display, int32_t x, int32_t y, int32_t w, int32_t enemyY) {
   // Draw enemy car
   if (y == enemyY) {
     uint8_t enemySpriteLevel;
@@ -215,7 +215,7 @@ static void drawEnemyCar(DISPLAY_T* display, int32_t x, int32_t y, int32_t w, in
   }
 }
 
-static void legacy_drawRace_desert(DISPLAY_T* display, float x, int32_t y, float w, int32_t roadYOffset, float lastX, float lastW) {
+static void legacy_drawRace_desert(ForkTextState* display, float x, int32_t y, float w, int32_t roadYOffset, float lastX, float lastW) {
   float railTopHeight = 0.15*w;
   float railThickness = 0.08*w;
   float lampHeight = 0.8*w;
@@ -248,7 +248,7 @@ static void legacy_drawRace_desert(DISPLAY_T* display, float x, int32_t y, float
   }
 }
 
-void legacy_drawRace_tunnel(DISPLAY_T* display, float x, int32_t y, float w, int32_t roadYOffset, int32_t lastX, int32_t lastW, bool drawMountain) {
+void legacy_drawRace_tunnel(ForkTextState* display, float x, int32_t y, float w, int32_t roadYOffset, int32_t lastX, int32_t lastW, bool drawMountain) {
   float wallHeight = w;
 
   // Draw roof
@@ -316,7 +316,7 @@ void legacy_drawRace_tunnel(DISPLAY_T* display, float x, int32_t y, float w, int
   }
 }
 
-static void drawRace(DISPLAY_T* display, BlowData* blowData, int32_t animTime) {
+static void drawRace(ForkTextState* display, BlowData* blowData, int32_t animTime) {
   int32_t enemyY = -1;
   int32_t enemy2Y = -1;
   float w = 0;
@@ -404,7 +404,7 @@ static void drawRace(DISPLAY_T* display, BlowData* blowData, int32_t animTime) {
   }
 }
 
-void drawShortBlowGame_racing(DISPLAY_T* display, BlowData* blowData, String* errorMessage) {
+void drawShortBlowGame_racing(ForkTextState* display, BlowData* blowData, String* errorMessage) {
   int32_t animTime = ((int32_t)blowData->ms) - ((int32_t)blowData->blowEndMs);
   for (uint8_t i = 0; i<=3; i++) {
     raceFillRect(display, i*80, 30, 80, 145, i%2 ? 0x5AEB : 0x8410);
@@ -454,7 +454,7 @@ int8_t lastCheckedBlowCount = -1;
 int8_t currentPosition = 31;
 bool savedBlows=false;
 unsigned long lastCheckedBlowEndMs = 0;
-void drawLongBlowGame_racing(DISPLAY_T* display, BlowData* blowData, String* errorMessage) {
+void drawLongBlowGame_racing(ForkTextState* display, BlowData* blowData, String* errorMessage) {
   int32_t animTime = ((int32_t)blowData->ms) - ((int32_t)blowData->blowEndMs);
   if (blowData->ms%10000L<35) { // TODO remove debug code
     currentTurnType = random(1,5);
@@ -481,10 +481,6 @@ void drawLongBlowGame_racing(DISPLAY_T* display, BlowData* blowData, String* err
   drawRace(display, blowData, animTime);
   display->setTextSize(4);
   display->setCursor(260, 200);
-  if (currentPosition<10) {
-    display->print(" ");
-  }
-  display->print(currentPosition);
   // The conditional pad + print() collapse to one string at the raw cursor —
   // print() ignores datum, so L_BASELINE nets the gfxDrawString baseline
   // shift to zero (the printShaded pattern); the size mirrors the
@@ -495,7 +491,7 @@ void drawLongBlowGame_racing(DISPLAY_T* display, BlowData* blowData, String* err
   }
   position += String((int32_t)currentPosition);
   gfx2d::gfxRecText(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
-                    position.c_str(), 260, 200, spr.textcolor, 4, L_BASELINE);
+                    position.c_str(), 260, 200, forkText.textcolor, 4, L_BASELINE);
 
   if (nitro > 0) {
     display->setCursor(247, 12);
@@ -513,11 +509,11 @@ void drawLongBlowGame_racing(DISPLAY_T* display, BlowData* blowData, String* err
   }
 }
 
-void drawEqualBlowGame_racing(DISPLAY_T* display, BlowData* blowData, String* errorMessage) {
+void drawEqualBlowGame_racing(ForkTextState* display, BlowData* blowData, String* errorMessage) {
   drawLongBlowGame_racing(display, blowData, errorMessage);
 }
 
-void drawTrampolineGame_racing(DISPLAY_T* display, JumpData* jumpData, String* errorMessage) {
+void drawTrampolineGame_racing(ForkTextState* display, JumpData* jumpData, String* errorMessage) {
   static bool saved=false;
   uint8_t earnedNitro = (jumpData->jumpCount / 100);
   int32_t bottleSpacingX = (nitroLSprite.width()+5);
@@ -536,15 +532,15 @@ void drawTrampolineGame_racing(DISPLAY_T* display, JumpData* jumpData, String* e
   } 
 }
 
-void drawInhalationGame_racing(DISPLAY_T* display, BlowData* blowData, String* errorMessage) {
+void drawInhalationGame_racing(ForkTextState* display, BlowData* blowData, String* errorMessage) {
   // Not implemented
 }
 
-void drawInhalationBlowGame_racing(DISPLAY_T* display, BlowData* blowData, String* errorMessage) {
+void drawInhalationBlowGame_racing(ForkTextState* display, BlowData* blowData, String* errorMessage) {
   // Not implemented
 }
 
-bool displayProgressionMenu_racing(DISPLAY_T *display, String *errorMessage) {
+bool displayProgressionMenu_racing(ForkTextState* display, String *errorMessage) {
   initLua();
   luaProgressionMenuRunning = true;
   luaDisplay = display;

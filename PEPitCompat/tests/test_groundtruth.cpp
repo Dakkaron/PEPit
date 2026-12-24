@@ -6,9 +6,9 @@
  * byte-swapped order relative to the native color565 layout. Evidence:
  * TFT_eSprite::fillRect(TFT_RED=0xF800) stores 0x00F8, gfxHandler loadBmp
  * stores SWAP_BYTES(COMPOSE_RGB565(r,g,b)) = 0x00F8 for pure red, and
- * pushSpriteFast pushes buffer words verbatim to the 8-bit parallel bus.
- * engine3d samples textures and fills the display through getPointer(), so it
- * must honour this layout at every buffer interface.
+ * pushRectI80 pushes buffer words verbatim to the 8-bit parallel bus.
+ * engine3d samples textures and fills the strip buffer with the same layout,
+ * so it must honour this convention at every buffer interface.
  */
 
 #include "catch_amalgamated.hpp"

@@ -7,7 +7,31 @@
 #define DISPLAY_T TFT_eSprite
 
 extern TFT_eSPI tft;
-extern TFT_eSprite spr;
+
+// Fork text state (color/size/datum/cursor) after the double-buffered
+// display sprite removal: the recorded helpers snapshot it, the display code
+// mutates it with the fork's setter names. Metrics mirror the fork's
+// free-font path (gfx2d's gfxTextWidth is the golden-proven port).
+struct ForkTextState {
+  uint16_t textcolor = 0xFFFF;
+  uint8_t textsize = 1;
+  uint8_t textdatum = 0;  // TL_DATUM
+  int16_t cursorX = 0;
+  int16_t cursorY = 0;
+  const GFXfont* font = nullptr;
+
+  void setTextSize(uint8_t s) { textsize = (s > 7) ? 7 : ((s > 0) ? s : 1); }
+  void setTextColor(uint16_t c) { textcolor = c; }
+  void setTextDatum(uint8_t d) { textdatum = d; }
+  uint8_t getTextDatum() const { return textdatum; }
+  void setCursor(int16_t x, int16_t y) { cursorX = x; cursorY = y; }
+  int16_t getCursorX() const { return cursorX; }
+  int16_t getCursorY() const { return cursorY; }
+  void setFreeFont(const GFXfont* f) { font = f; }
+  int32_t textWidth(const char* s) const;
+  int32_t fontHeight() const;
+};
+extern ForkTextState forkText;
 
 #define FLIPPED_H 0x01
 #define FLIPPED_V 0x02
@@ -27,8 +51,6 @@ extern TFT_eSprite spr;
 
 void initGfxHandler();
 bool getBmpDimensions(String filename, int16_t* w, int16_t* h);
-bool drawBmp(String filename, int16_t x, int16_t y, bool debugLog = true);
-bool drawBmp(DISPLAY_T* sprite, String filename, int16_t x, int16_t y, bool debugLog = true);
 bool loadBmp(DISPLAY_T* display, String filename);
 bool loadBmp(DISPLAY_T* display, String filename, uint8_t options);
 bool loadBmp(DISPLAY_T* display, String filename, uint8_t options, uint16_t maskingColor);
@@ -43,36 +65,30 @@ void drawSpriteScaled(DISPLAY_T* display, TFT_eSprite* sprite, Vector2D* positio
 void drawSpriteTransformed(DISPLAY_T* display, TFT_eSprite* sprite, Vector2D* pos, Matrix2D* transform, uint32_t flags, uint16_t maskColor, int16_t frameWidth, int16_t frameHeight, int16_t frameNr, float alpha);
 void drawSpriteTransformed(DISPLAY_T* display, TFT_eSprite* sprite, Vector2D* pos, Matrix2D* transform, uint32_t flags, uint16_t maskColor, int16_t frameWidth, int16_t frameHeight, int16_t frameNr);
 void drawSpriteTransformed(DISPLAY_T* display, TFT_eSprite* sprite, Vector2D* pos, Matrix2D* transform, uint32_t flags, uint16_t maskColor, float alpha);
-void drawProgressBar(DISPLAY_T* display, uint16_t progress, uint16_t greenOffset, int16_t x, int16_t y, int16_t w, int16_t h);
-void drawProgressBar(DISPLAY_T* display, uint16_t val, uint16_t maxVal, uint16_t greenOffset, int16_t x, int16_t y, int16_t w, int16_t h);
-void printShaded(DISPLAY_T* display, String text, uint8_t shadeStrength, uint16_t textColor, uint16_t shadeColor);
-void printShaded(DISPLAY_T* display, String text, uint8_t shadeStrength, uint16_t textColor);
-void printShaded(DISPLAY_T* display, String text, uint8_t shadeStrength);
-void printShaded(DISPLAY_T* display, String text);
+void drawProgressBar(ForkTextState* display, uint16_t progress, uint16_t greenOffset, int16_t x, int16_t y, int16_t w, int16_t h);
+void drawProgressBar(ForkTextState* display, uint16_t val, uint16_t maxVal, uint16_t greenOffset, int16_t x, int16_t y, int16_t w, int16_t h);
+void printShaded(ForkTextState* display, String text, uint8_t shadeStrength, uint16_t textColor, uint16_t shadeColor);
+void printShaded(ForkTextState* display, String text, uint8_t shadeStrength, uint16_t textColor);
+void printShaded(ForkTextState* display, String text, uint8_t shadeStrength);
+void printShaded(ForkTextState* display, String text);
 void drawSystemStats();
-void drawImageButton(DISPLAY_T* display, String path, int16_t x, int16_t y, int16_t w, int16_t h, uint16_t color);
-void drawButton(DISPLAY_T* display, String text, int16_t x, int16_t y, int16_t w, int16_t h, uint16_t color);
 bool checkButton(int16_t x, int16_t y, int16_t w, int16_t h);
-bool drawAndCheckImageButton(DISPLAY_T* display, String path, int16_t x, int16_t y, int16_t w, int16_t h, uint16_t color);
-bool drawAndCheckButton(DISPLAY_T* display, String text, int16_t x, int16_t y, int16_t w, int16_t h, uint16_t color);
-int16_t displayProfileSelection(DISPLAY_T* display, uint16_t nr, String* errorMessage);
-int16_t displayGameSelection(DISPLAY_T* display, uint16_t nr, uint32_t requiredTaskTypes, String* errorMessage);
-bool displayGameDescription(DISPLAY_T* display, String gamePath);
+int16_t displayProfileSelection(ForkTextState* display, uint16_t nr, String* errorMessage);
+int16_t displayGameSelection(ForkTextState* display, uint16_t nr, uint32_t requiredTaskTypes, String* errorMessage);
+bool displayGameDescription(ForkTextState* display, String gamePath);
 // Test seam: build the description scene + draw one frame (no interactive loop).
-void drawGameDescriptionFrameForTest(DISPLAY_T* display, const String& gamePath,
+void drawGameDescriptionFrameForTest(ForkTextState* display, const String& gamePath,
                                      int32_t firstLine, int32_t focusedButton);
 // Selection-metadata population, split out of displayGameSelection so the
 // page-parity test can seed names/logos without driving the interactive loop.
 void initSelectionMetadata(uint16_t nr, uint32_t requiredTaskTypes, String* errorMessage);
-void drawGameSelectionPage(DISPLAY_T* display, uint16_t startNr, uint16_t nr, bool drawLeftArrow, bool drawRightArrow, uint32_t requiredTaskTypes, uint32_t joystickSelection, String* errorMessage);
+void drawGameSelectionPage(ForkTextState* display, uint16_t startNr, uint16_t nr, bool drawLeftArrow, bool drawRightArrow, uint32_t requiredTaskTypes, uint32_t joystickSelection, String* errorMessage);
 void initProfileSelectionMetadata(uint16_t nr, String* errorMessage);
-void drawProfileSelectionPage(DISPLAY_T* display, uint16_t startNr, uint16_t nr, bool drawLeftArrow, bool drawRightArrow, uint8_t systemUpdateAvailableStatus, int32_t joystickSelection, String* errorMessage);
+void drawProfileSelectionPage(ForkTextState* display, uint16_t startNr, uint16_t nr, bool drawLeftArrow, bool drawRightArrow, uint8_t systemUpdateAvailableStatus, int32_t joystickSelection, String* errorMessage);
 // DateTime-selection digit selector, exposed for the page-parity test (the
 // selection loop itself is interactive/touch-driven).
 void displayDigitSelector(int32_t* digit, int32_t min, int32_t max, uint32_t digits, int32_t x, int32_t y);
 void freeGameSelectionResources();
-void drawKeyboard(DISPLAY_T* display, uint16_t keyColor, uint16_t textColor);
-void checkKeyboard(DISPLAY_T* display, String* output, uint32_t maxCharacters, uint16_t keyColor, uint16_t textColor);
 void checkFailWithMessage(String message);
 void checkSoftFailWithMessage(String message, uint8_t textSize = 2);
 void displayFullscreenMessage(String message, uint8_t textSize = 2);

@@ -1,4 +1,5 @@
 #include "engine3d.hpp"
+#include "constants.h"
 #include "gfx2d.hpp"
 #include "gfx_backend.h"
 #include "hardware/sdHandler.h"
@@ -246,7 +247,6 @@ static float ambient3D[3] = {0.5f, 0.5f, 0.5f};
 static int8_t shadingMode3D = SHADING3D_VERTEX; // world default; -1 on an entity inherits it
 static int8_t shadingGridStep3D = 5;
 static bool world3DReady = false;
-static bool w3d3DFrameActive3D = false; // enables the core 0 gap fill (see blit section)
 // Slot 0 starts as an implicit camera so meshes render before the game makes
 // one; the first CreateCamera replaces it so game camera settings take effect.
 static bool implicitCamera3D = false;
@@ -277,10 +277,9 @@ static Billboard3D* billboardFromHandle3D(int16_t handle) {
 static uint16_t* fb3D = nullptr;
 static int32_t fbW3D = 0, fbH3D = 0;
 
-/* Phase 3 strip streaming: raster band [bandY03D, bandY13D). Default = full
- * frame (legacy path untouched). Strip mode points fb3D at the strip buffer
- * and writes band-local rows; triangles reject against the band via the
- * syStart/syEnd clamp in rasterTriPart3D. */
+/* Phase 3 strip streaming: raster band [bandY03D, bandY13D). The strip loop
+ * points fb3D at the strip buffer and writes band-local rows; triangles
+ * reject against the band via the syStart/syEnd clamp in rasterTriPart3D. */
 static int32_t bandY03D = 0, bandY13D = 0x7FFFFFFF;
 static bool stripMode3D = false;
 // Recorder-mode deferred frame: RenderWorld updated only; the strip loop
@@ -300,9 +299,6 @@ static float zOffFrame3D = 0.0f;
 static bool zTest3D = false;
 static bool zWrite3D = false;  // opaque pass writes depth; keyed pass is read-only
 #define H_STRIP3D 16  // Q7
-
-static bool w3dMaskActive3D = false;
-static uint32_t* w3dDrawMask3D = nullptr; // mask of the current draw target
 
 /* Render viewport semantics: the projection scale stays tied to the full
  * display height and the camera axis hits the viewport center, so the
@@ -383,7 +379,9 @@ static void setupDefaultCamera3D() {
 // 3D-on-3D overdraw can be measured without hardware. Counts only — the
 // framebuffer is never touched by this path.
 static uint8_t* overdrawBuf3D = nullptr;
-#define OVERDRAW_COUNT(row, x) (overdrawBuf3D[(size_t)((row) - fb3D) + (size_t)(x)]++)
+// Band-local rows: add the band offset so each strip counts into its own
+// pixel range (bands would otherwise share indices 0..w*H_STRIP3D).
+#define OVERDRAW_COUNT(row, x) (overdrawBuf3D[(size_t)((row) - fb3D) + (size_t)bandY03D * (size_t)fbW3D + (size_t)(x)]++)
 #else
 #define OVERDRAW_COUNT(row, x) ((void)0)
 #endif
@@ -1950,9 +1948,6 @@ void resetWorld3D() {
   memset(planes3D, 0, sizeof(planes3D));
   ambient3D[0] = 0.5f; ambient3D[1] = 0.5f; ambient3D[2] = 0.5f;
   drawCount3D = 0;
-  w3d3DFrameActive3D = false;
-  w3dMaskActive3D = false;
-  w3dDrawMask3D = nullptr;
   stripMode3D = false;  // strip streaming is a per-game setting, like the viewport
   zBufEnabled3D = true;  // spec 4.5: early-Z defaults ON, re-armed per world reset
   setWorld3DViewport3D(0, 0, 0, 0); // viewport is a per-game setting
@@ -2143,388 +2138,35 @@ void reportWorld3DFrame3D(int32_t pushUs) {
   perf3DReportMs3D = now + 1000;
 }
 
-/*
- * Pipelined display blit: a full-screen push costs ~15ms of parallel bus time
- * no matter which core issues it, so a task pinned to core 0 pushes the frame
- * just rendered while the game core rasterizes the next frame into the
- * sprite's other buffer; the two cores never touch the same buffer in the
- * same frame. The pipelined push is a plain full push: a diff push would
- * re-read the 153KB back buffer from PSRAM every frame, and dynamic frames
- * rarely skip enough runs to recover that. Screens that are not full-frame
- * game loops keep the synchronous diff push.
- */
-static SemaphoreHandle_t w3dPushReady3D = nullptr;
-static SemaphoreHandle_t w3dPushDone3D = nullptr;
-static SemaphoreHandle_t w3dFillDone3D = nullptr;
-// Work drain: a blit that must know the task consumed the previous hand-off
-// before overwriting the hand-off variables takes it, the task gives it back
-// once push and fill bookkeeping are finished.
-static SemaphoreHandle_t w3dWorkDone3D = nullptr;
-static TaskHandle_t w3dPushTask3DHandle = nullptr;
-static bool w3dPushPending3D = false;
-static bool w3dI80Push3D = true;
-static uint16_t* w3dPushNew3D = nullptr; // buffer holding the frame to display
-static int16_t w3dPushW3D = 0, w3dPushH3D = 0;
-static volatile int32_t w3dPushUs3D = 0;
-// Coverage masks, one per double buffer: the rasterizer sets bits as it writes
-// spans, 2D writers claim rects before drawing, and the core 0 task memsets
-// only the unmasked runs right before pushing. A pushed buffer is therefore
-// fully valid without core 1 ever memseting the 153KB buffer (~35KB touched
-// for a typical 3D scene).
-static uint32_t* w3dMask3D[2] = {nullptr, nullptr};
-static int16_t w3dMaskWords3D = 0;
-static int16_t w3dMaskRows3D = 0;
-static int16_t w3dMaskWidth3D = 0;
-static uint32_t w3dMaskTail3D = 0; // valid pixel bits in the last word of a row
-static bool w3dMaskValid3D = false;
-static uint16_t* w3dGapBuf3D = nullptr;  // buffer whose gaps this push fills first
-static const uint32_t* w3dGapMask3D = nullptr;
-static DISPLAY_T* w3dMaskDisplay3D = nullptr;
-static int8_t w3dMaskFrameId3D = 0;
-// Legacy pipelined blanking (core 0 memsets the whole next buffer) stays as
-// the fallback whenever the mask mode is not in effect.
-static uint16_t* w3dFillBuf3D = nullptr;
-static uint32_t w3dFillBytes3D = 0;
-static bool w3dFillWait3D = false;
-
-static inline uint32_t maskRange3D(int32_t lo, int32_t hi) {
-  if (lo <= 0 && hi >= 31) return 0xFFFFFFFFu;
-  return (((1u << (hi - lo + 1)) - 1u) << lo);
-}
-
-static uint32_t gapFillWord3D(uint16_t* fbRow, uint32_t uncovered) {
-  uint32_t filled = 0;
-  while (uncovered) {
-    int32_t b = __builtin_ctz(uncovered);
-    uint32_t v = uncovered >> b;
-    int32_t len = (v == 0xFFFFFFFFu) ? 32 : __builtin_ctz(~v);
-    memset(fbRow + b, 0, (size_t)len * 2);
-    uncovered &= ~(len >= 32 ? 0xFFFFFFFFu : (((1u << len) - 1u) << b));
-    filled += (uint32_t)len;
-  }
-  return filled;
-}
-
-static inline void markSpanMask3D(int32_t row, int32_t x0, int32_t x1) {
-  uint32_t* m = w3dDrawMask3D + row * w3dMaskWords3D;
-  int32_t w0 = x0 >> 5, w1 = x1 >> 5;
-  if (w0 == w1) {
-    m[w0] |= maskRange3D(x0 & 31, x1 & 31);
-  } else {
-    m[w0] |= maskRange3D(x0 & 31, 31);
-    for (int32_t w = w0 + 1; w < w1; w++) m[w] = 0xFFFFFFFFu;
-    m[w1] |= maskRange3D(0, x1 & 31);
-  }
-}
-
-static uint32_t gapFill3D(uint16_t* buf, const uint32_t* mask) {
-  uint32_t filled = 0;
-  for (int32_t row = 0; row < w3dMaskRows3D; row++) {
-    const uint32_t* mrow = mask + row * w3dMaskWords3D;
-    uint16_t* fbRow = buf + row * (int32_t)w3dMaskWidth3D;
-    for (int32_t wi = 0; wi < w3dMaskWords3D; wi++) {
-      uint32_t valid = (wi + 1 == w3dMaskWords3D) ? w3dMaskTail3D : 0xFFFFFFFFu;
-      uint32_t uncovered = valid & ~mrow[wi];
-      if (uncovered) filled += gapFillWord3D(fbRow + (wi << 5), uncovered);
-    }
-  }
-  return filled;
-}
-
-void quiesceWorld3DBlit3D();
-
-static bool ensureMask3D(int32_t w, int32_t h) {
-  int16_t words = (int16_t)((w + 31) >> 5);
-  if (w3dMaskValid3D && w3dMaskWords3D == words && w3dMaskRows3D == h) return true;
-  // Reallocating frees the masks a still-running gap fill is reading.
-  quiesceWorld3DBlit3D();
-  for (int i = 0; i < 2; i++) {
-    heap_caps_free(w3dMask3D[i]);
-    w3dMask3D[i] = nullptr;
-  }
-  w3dMaskValid3D = false;
-  size_t bytes = (size_t)words * h * 4;
-  w3dMask3D[0] = (uint32_t*)heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-  w3dMask3D[1] = (uint32_t*)heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-  bool fellBack = false;
-  for (int i = 0; i < 2; i++) {
-    if (!w3dMask3D[i]) {
-      w3dMask3D[i] = (uint32_t*)heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-      fellBack = true;
-    }
-  }
-  if (!w3dMask3D[0] || !w3dMask3D[1]) {
-    heap_caps_free(w3dMask3D[0]);
-    heap_caps_free(w3dMask3D[1]);
-    w3dMask3D[0] = w3dMask3D[1] = nullptr;
-    Serial.println("engine3d: gap mask allocation failed");
-    return false;
-  }
-  if (fellBack) Serial.println("engine3d: gap mask moved to PSRAM (internal heap tight)");
-  memset(w3dMask3D[0], 0, bytes);
-  memset(w3dMask3D[1], 0, bytes);
-  w3dMaskWords3D = words;
-  w3dMaskRows3D = (int16_t)h;
-  w3dMaskWidth3D = (int16_t)w;
-  w3dMaskTail3D = (w & 31) ? ((1u << (w & 31)) - 1u) : 0xFFFFFFFFu;
-  w3dMaskValid3D = true;
-  return true;
-}
-
-static void w3dPushTaskLoop3D(void*) {
-  for (;;) {
-    xSemaphoreTake(w3dPushReady3D, portMAX_DELAY);
-    uint16_t* gapBuf = w3dGapBuf3D; // latch the hand-off so later blits
-    const uint32_t* gapMask = w3dGapMask3D; // cannot mutate this iteration's work
-    uint16_t* fillBuf = w3dFillBuf3D;
-    uint32_t fillBytes = w3dFillBytes3D;
-    if (gapBuf) {
-      int64_t gapT0 = perf3DEnabled ? esp_timer_get_time() : 0;
-      uint32_t filled = gapFill3D(gapBuf, gapMask);
-      if (perf3DEnabled) {
-        perf3D.gapUs += (int32_t)(esp_timer_get_time() - gapT0);
-        perf3D.gapPx += filled;
-      }
-    }
-    if (fillBuf) {
-      memset(fillBuf, 0, fillBytes); // RGB565 black
-      xSemaphoreGive(w3dFillDone3D);
-    }
-    int64_t t0 = esp_timer_get_time();
-    if (!w3dI80Push3D || !tft.pushRectI80(0, 0, w3dPushW3D, w3dPushH3D, w3dPushNew3D))
-      tft.pushRect(0, 0, w3dPushW3D, w3dPushH3D, w3dPushNew3D);
-    w3dPushUs3D = (int32_t)(esp_timer_get_time() - t0);
-    xSemaphoreGive(w3dPushDone3D);
-    xSemaphoreGive(w3dWorkDone3D); // hand-off variables are safe to rewrite
-  }
-}
-
-// Created on the first pipelined frame so games that never use 3D pay nothing.
-static bool w3dPipelineReady3D() {  if (w3dPushTask3DHandle) return true;
-  w3dPushReady3D = xSemaphoreCreateBinary();
-  w3dPushDone3D = xSemaphoreCreateBinary();
-  w3dFillDone3D = xSemaphoreCreateBinary();
-  w3dWorkDone3D = xSemaphoreCreateBinary();
-  if (!w3dPushReady3D || !w3dPushDone3D || !w3dFillDone3D || !w3dWorkDone3D) return false;
-  if (xTaskCreatePinnedToCore(w3dPushTaskLoop3D, "w3dblit", 8192, nullptr, 2,
-                              &w3dPushTask3DHandle, 0) != pdPASS) {
-    w3dPushTask3DHandle = nullptr;
-    return false;
-  }
-  return true;
-}
-
-// Wait out a pipelined push so direct TFT writes cannot race with it.
-void quiesceWorld3DBlit3D() {
-  barrierWorld3DFill3D();
-  if (w3dPushPending3D) {
-    xSemaphoreTake(w3dPushDone3D, portMAX_DELAY);
-    xSemaphoreTake(w3dWorkDone3D, portMAX_DELAY); // consume the drain too, so
-    w3dPushPending3D = false;                     // no stale token outlives us
-  }
-  w3dMaskActive3D = false;
-  w3dDrawMask3D = nullptr;
-}
-
-// Wait until the core 0 task has finished its legacy full-buffer fill of the
-// buffer this frame will draw into; mask mode never pre-fills on core 0.
-void barrierWorld3DFill3D() {
-  if (w3dFillWait3D) {
-    xSemaphoreTake(w3dFillDone3D, portMAX_DELAY);
-    w3dFillWait3D = false;
-  }
-}
-
-static inline uint32_t* currentDrawMask3D(DISPLAY_T* display) {
-  if (!w3dMaskActive3D || !display || display != w3dMaskDisplay3D) return nullptr;
-  int8_t fid = display->frameBufferId();
-  if (fid != w3dMaskFrameId3D || fid < 1 || fid > 2) return nullptr;
-  return w3dMask3D[fid - 1];
-}
-
-bool world3DMaskMode3D(DISPLAY_T* display) {
-  return currentDrawMask3D(display) != nullptr;
-}
-
-// Frame start for full-screen game loops, in place of fillSprite(TFT_BLACK):
-// in mask mode clearing the coverage mask is the whole "clear" (core 0 memsets
-// the uncovered pixels at push time); otherwise the previous fill behavior.
-// Mask mode only covers frames where the engine rasterized the 3D world: game
-// art drawn through plain sprite calls (racing variants' pushToSprite and
-// drawFastHLine, mode7/road drawing) cannot claim coverage, so the gap fill
-// would black it out.
-void beginWorld3DFill3D(DISPLAY_T* display) {
-  if (!display || !display->created()) return;
-  barrierWorld3DFill3D();
-  // Strip mode: the per-strip BG fill is the frame clear; no fb/mask state.
-  if (stripMode3D) return;
-  if (w3d3DFrameActive3D && display->frameBufferId() && w3dPipelineReady3D()
-      && ensureMask3D(display->width(), display->height())) {
-    memset(w3dMask3D[display->frameBufferId() - 1], 0,
-           (size_t)w3dMaskWords3D * w3dMaskRows3D * 4);
-    w3dMaskDisplay3D = display;
-    w3dMaskFrameId3D = display->frameBufferId();
-    w3dMaskActive3D = true;
-    w3dDrawMask3D = w3dMask3D[display->frameBufferId() - 1];
-    return;
-  }
-  w3dMaskActive3D = false;
-  w3dDrawMask3D = nullptr;
-  if (w3dFillWait3D && w3dFillBuf3D == (uint16_t*)display->getPointer()) return;
-  display->fillSprite(TFT_BLACK);
-}
-
-// 2D writers must claim BEFORE drawing: the region's uncovered pixels are
-// blacked now and the region marked covered, so the pending gap fill can
-// neither leave stale pixels there nor erase what is about to be painted.
-void claimFramebufferRect3D(DISPLAY_T* display, int16_t x, int16_t y, int16_t w, int16_t h) {
-  uint32_t* mask = currentDrawMask3D(display);
-  if (!mask || w <= 0 || h <= 0) return;
-  int32_t x0 = x, y0 = y, x1 = (int32_t)x + w, y1 = (int32_t)y + h;
-  if (x0 < 0) x0 = 0;
-  if (y0 < 0) y0 = 0;
-  if (x1 > (int32_t)w3dMaskWidth3D) x1 = w3dMaskWidth3D;
-  if (y1 > (int32_t)w3dMaskRows3D) y1 = w3dMaskRows3D;
-  if (x0 >= x1 || y0 >= y1) return;
-  uint16_t* fb = (uint16_t*)display->getPointer();
-  int32_t w0 = x0 >> 5, w1 = (x1 - 1) >> 5;
-  for (int32_t row = y0; row < y1; row++) {
-    uint32_t* mrow = mask + row * w3dMaskWords3D;
-    uint16_t* fbRow = fb + row * (int32_t)w3dMaskWidth3D;
-    for (int32_t wi = w0; wi <= w1; wi++) {
-      uint32_t valid = (wi + 1 == w3dMaskWords3D) ? w3dMaskTail3D : 0xFFFFFFFFu;
-      int32_t lo = x0 - (wi << 5); if (lo < 0) lo = 0;
-      int32_t hi = x1 - 1 - (wi << 5); if (hi > 31) hi = 31;
-      uint32_t bits = valid & maskRange3D(lo, hi);
-      uint32_t uncovered = bits & ~mrow[wi];
-      if (uncovered) gapFillWord3D(fbRow + (wi << 5), uncovered);
-      mrow[wi] |= bits;
-    }
-  }
-}
-
-// FillSprite for a mask-mode framebuffer: black just clears the mask (the gap
-// fill blacks untouched pixels at push time); other colors paint the buffer
-// and mark it fully covered. False means the caller must fill itself.
-bool fillFramebufferMasked3D(DISPLAY_T* display, uint16_t color) {
-  uint32_t* mask = currentDrawMask3D(display);
-  if (!mask) return false;
-  if (color == TFT_BLACK) {
-    memset(mask, 0, (size_t)w3dMaskWords3D * w3dMaskRows3D * 4);
-    return true;
-  }
-  display->fillScreen(color);
-  memset(mask, 0xFF, (size_t)w3dMaskWords3D * w3dMaskRows3D * 4);
-  return true;
-}
-
-// Claim the box a drawString/print at (x, y) can paint, honoring the text
-// datum; over-claiming only costs memset.
-void claimTextRect3D(DISPLAY_T* display, const char* text, int16_t x, int16_t y) {
-  if (!world3DMaskMode3D(display)) return;
-  int32_t tw = display->textWidth(text);
-  if (tw <= 0) tw = (int32_t)strlen(text) * (display->textsize * 6 + 1);
-  int32_t th = display->fontHeight();
-  if (th <= 0) th = 8 * display->textsize;
-  uint8_t datum = display->getTextDatum();
-  int32_t hx = datum % 3, vy = datum / 3;
-  int32_t x0 = x - hx * (tw + 1) / 2;
-  int32_t x1 = x + (2 - hx) * (tw + 1) / 2;
-  int32_t y0 = y - vy * (th + 1) / 2;
-  int32_t y1 = y + (2 - vy) * (th + 1) / 2;
-  claimFramebufferRect3D(display, (int16_t)x0, (int16_t)y0,
-                         (int16_t)(x1 - x0 + 2), (int16_t)(y1 - y0 + 2));
-}
-
-void setWorld3DI80Push3D(bool enabled) {
-  w3dI80Push3D = enabled;
-}
-
-// Pipelined while the display sprite is double-buffered, synchronous push
-// otherwise. TFT_eSPI pushImage/pushImageFast hold a bus mutex, so a
-// synchronous push from another context cannot interleave with an in-flight
-// pipelined push.
+// Per-strip panel push (spec 4.7 hook target); the strip compositor routes
+// every band through it.
 void presentStrip3D(int32_t y, int32_t h, const uint16_t* pixels) {
   gfx2d::gfxBackendPresentStrip(0, y, 320, h, pixels);
 }
 
-void blitWorld3DFrame3D(DISPLAY_T* display) {
-  if (!display || !display->created()) return;
-  // Strip mode: a deferred recorder frame (RenderWorld marked it) runs the 3D
-  // strip loop; otherwise this is a 2D-only frame, strip-presented from the
-  // recorder. The pipelined full-frame push below is retired for strip mode.
-  if (stripMode3D) {
-    quiesceWorld3DBlit3D();
-    if (w3dFrameDeferred3D) {
-      // Deferred recorder frame: run the strip loop now — every 2D op
-      // (UNDER + OVER) is recorded, and each strip presents with all layers
-      // composited (spec 4.1).
-      w3dFrameDeferred3D = false;
-      int64_t perfT0 = perf3DEnabled ? esp_timer_get_time() : 0;
-      drawWorld3D(display);
-      if (perf3DEnabled) reportWorld3DFrame3D((int32_t)(esp_timer_get_time() - perfT0));
-      return;
-    }
-    // No deferred 3D frame: 2D-only frame. Recorder-only present: strip-present
-    // the recorded ops (no full framebuffer). A frame without RenderWorld is
-    // single-layer, so the single record-order pass inside is the painter's order.
-    gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+void blitWorld3DFrame3D() {
+  // A deferred recorder frame (RenderWorld marked it) runs the 3D strip
+  // loop; otherwise this is a 2D-only frame, strip-presented from the
+  // recorder.
+  if (w3dFrameDeferred3D) {
+    // Deferred recorder frame: run the strip loop now — every 2D op
+    // (UNDER + OVER) is recorded, and each strip presents with all layers
+    // composited (spec 4.1).
+    w3dFrameDeferred3D = false;
     int64_t perfT0 = perf3DEnabled ? esp_timer_get_time() : 0;
-    if (rec.pool && rec.cmdCount > 0) {
-      presentRecordedFrame3D();
-    } else if (display->created()) {
-      // Transitional: nothing recorded — an unmigrated context still draws direct
-      // on spr; present it until it records. Removed with the legacy path.
-      display->pushSpriteFast(0, 0);
-    }
+    drawWorld3D();
     if (perf3DEnabled) reportWorld3DFrame3D((int32_t)(esp_timer_get_time() - perfT0));
     return;
   }
+  // No deferred 3D frame: 2D-only frame. Recorder-only present: strip-present
+  // the recorded ops (no full framebuffer). A frame without RenderWorld is
+  // single-layer, so the single record-order pass inside is the painter's order.
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   int64_t perfT0 = perf3DEnabled ? esp_timer_get_time() : 0;
-  bool pipelined = false;
-  int8_t drawn = display->frameBufferId();
-  if (drawn && w3dPipelineReady3D()) {
-    if (w3dPushPending3D) {
-      // The displayed buffer must be fully pushed before it is redrawn, and
-      // the task must have consumed the previous hand-off before we rewrite it.
-      xSemaphoreTake(w3dPushDone3D, portMAX_DELAY);
-      xSemaphoreTake(w3dWorkDone3D, portMAX_DELAY);
-    }
-    w3dPushNew3D = (uint16_t*)display->frameBuffer(drawn);
-    display->frameBuffer(drawn == 2 ? 1 : 2); // next frame draws into the other buffer
-    // Only a mask-armed frame hands over a gap fill: a gap hand-off left over
-    // from an earlier frame names a buffer that display may have freed since.
-    w3dGapBuf3D = nullptr;
-    w3dGapMask3D = nullptr;
-    if (w3dMaskActive3D && display == w3dMaskDisplay3D
-        && display->width() == w3dMaskWidth3D && display->height() == w3dMaskRows3D
-        && w3dMaskFrameId3D == drawn) {
-      w3dGapBuf3D = w3dPushNew3D; // blank the untouched pixels of the buffer
-      w3dGapMask3D = w3dMask3D[drawn - 1]; // we are about to display, on core 0
-      w3dFillBuf3D = nullptr;
-      w3dFillWait3D = false;
-    } else if (w3d3DFrameActive3D) {
-      w3dFillBuf3D = (uint16_t*)display->getPointer();
-      w3dFillBytes3D = (uint32_t)display->width() * (uint32_t)display->height() * 2;
-      w3dFillWait3D = true;
-    } else {
-      w3dFillBuf3D = nullptr;
-      w3dFillWait3D = false;
-    }
-    w3dPushW3D = display->width();
-    w3dPushH3D = display->height();
-    w3dPushPending3D = true;
-    xSemaphoreGive(w3dPushReady3D);
-    pipelined = true;
-    w3dBlitMode3D = "full";
-  } else {
-    quiesceWorld3DBlit3D();
-    display->pushSpriteFast(0, 0);
-    w3dBlitMode3D = "sync";
+  if (rec.pool && rec.cmdCount > 0) {
+    presentRecordedFrame3D();
   }
-  if (perf3DEnabled) {
-    reportWorld3DFrame3D(pipelined ? w3dPushUs3D : (int32_t)(esp_timer_get_time() - perfT0));
-  }
+  if (perf3DEnabled) reportWorld3DFrame3D((int32_t)(esp_timer_get_time() - perfT0));
 }
 
 /*
@@ -3902,17 +3544,13 @@ void setWorld3DSplitXf3D(bool enabled) {
   w3dSplitXf3D = enabled;
 }
 
-void updateWorld3D(DISPLAY_T* display) {
+void updateWorld3D() {
   if (!ensureWorld3D()) return;
   int64_t perfT0 = perf3DEnabled ? esp_timer_get_time() : 0;
   int64_t perfSub3D = perfT0;
   drawCount3D = 0;
   w3dUpdateSeq3D++;
   gridUsed3D = false;
-  if (!display || !display->created()) {
-    Serial.println("engine3d: updateWorld called with an invalid display!");
-    return;
-  }
   int16_t camEnt = -1;
   for (int16_t i = 0; i < ENTITY3D_LIMIT; i++) {
     if (entities3D[i].inUse && !entities3D[i].hidden &&
@@ -3926,8 +3564,8 @@ void updateWorld3D(DISPLAY_T* display) {
   if (cam->nearPlane < 0.01f) cam->nearPlane = 0.01f;
   if (cam->farPlane <= cam->nearPlane) cam->farPlane = cam->nearPlane + 100.0f;
   if (cam->zoom < 0.01f) cam->zoom = 0.01f;
-  resolveViewport3D(display->width(), display->height());
-  float screenH = (float)display->height();
+  resolveViewport3D(SCREEN_WIDTH, SCREEN_HEIGHT);
+  float screenH = (float)SCREEN_HEIGHT;
   // Projection scale stays tied to the full display height, so a viewport of
   // unchanged size just shifts the image; the frustum window is the viewport's
   // angular extent at this scale.
@@ -4563,10 +4201,6 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
       perf3D.spans++;
       perf3D.pixels += (uint32_t)(px1 - px0 + 1);
     }
-    /* A keyed span cannot claim the whole span: only the runs it actually writes
-     * are marked, so the gap fill still owns the keyed pixels instead of keeping
-     * whatever was there before. */
-    if (w3dDrawMask3D && !keyed) markSpanMask3D(sy, px0, px1);
 
     switch (mode) {
       case 0: {
@@ -4645,7 +4279,6 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
         float dW = lower ? stepDnW : stepUpW;
         float distF = (float)dist * 0.00390625f;
         curUw += dUw * distF; curVw += dVw * distF; curW += dW * distF;
-        int32_t runStart = -1;
         for (int32_t x = px0; x <= px1; x++) {
           float f = (curW > 1e-12f) ? fastRecip3D(curW) : 0.0f;
           if (zTest3D && !zPass3D(zrow, x, f, zWrite3D)) {
@@ -4655,11 +4288,9 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
           uint32_t smp = sampleTexel3D(texPix, texW, texH, texMask, (int32_t)(curUw * f), (int32_t)(curVw * f));
           if (keyed) {
             if (smp == key) {
-              if (runStart >= 0) { markSpanMask3D(sy, runStart, x - 1); runStart = -1; }
               curUw += dUw; curVw += dVw; curW += dW;
               continue;
             }
-            if (w3dDrawMask3D && runStart < 0) runStart = x;
           }
           uint32_t r5 = (((smp >> 11) & 31) * (uint32_t)lightR5) >> 5;
           uint32_t g6 = (((smp >> 5) & 63) * (uint32_t)lightG6) >> 6;
@@ -4667,7 +4298,6 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
           row[x] = __builtin_bswap16((uint16_t)((r5 << 11) | (g6 << 5) | b5)); OVERDRAW_COUNT(row, x);
           curUw += dUw; curVw += dVw; curW += dW;
         }
-        if (keyed && runStart >= 0) markSpanMask3D(sy, runStart, px1);
         break;
       }
        case 4: { // texture modulated by Gouraud-interpolated directional light sums x per-pixel normal
@@ -4704,7 +4334,6 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
           }
         const uint16_t* nPix = normCache3D;
         int32_t ambR = t->hybAmb[0], ambG = t->hybAmb[1], ambB = t->hybAmb[2];
-        int32_t runStart = -1;
         for (int32_t x = px0; x <= px1; x++) {
           float f = (curW > 1e-12f) ? fastRecip3D(curW) : 0.0f;
           if (zTest3D && !zPass3D(zrow, x, f, zWrite3D)) {
@@ -4724,7 +4353,6 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
           uint32_t smp = __builtin_bswap16(texPix[idx]);
           if (keyed) {
             if (smp == key) {
-              if (runStart >= 0) { markSpanMask3D(sy, runStart, x - 1); runStart = -1; }
               curUw += dUw; curVw += dVw; curW += dW;
               for (int ch = 0; ch < 3; ch++) for (int kk = 0; kk < 3; kk++) {
                 errHY[ch][kk] += dHYi[ch][kk];
@@ -4733,7 +4361,6 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
               }
               continue;
             }
-            if (w3dDrawMask3D && runStart < 0) runStart = x;
           }
           int32_t nx, ny, nz;
           if (nPix) {
@@ -4759,7 +4386,6 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
             errHY[ch][kk] &= 255;
           }
         }
-        if (keyed && runStart >= 0) markSpanMask3D(sy, runStart, px1);
         break;
       }
 
@@ -4784,7 +4410,6 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
         curUw += dUw * distF; curVw += dVw * distF; curW += dW * distF;
         curXw += dXw * distF; curYw += dYw * distF;
         const uint16_t* nPix = normCache3D;
-        int32_t runStart = -1;
         for (int32_t x = px0; x <= px1; x++) {
           float f = (curW > 1e-12f) ? fastRecip3D(curW) : 0.0f;
           if (zTest3D && !zPass3D(zrow, x, f, zWrite3D)) {
@@ -4800,12 +4425,10 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
           uint32_t smp = __builtin_bswap16(texPix[idx]);
           if (keyed) {
             if (smp == key) {
-              if (runStart >= 0) { markSpanMask3D(sy, runStart, x - 1); runStart = -1; }
               curUw += dUw; curVw += dVw; curW += dW;
               curXw += dXw; curYw += dYw;
               continue;
             }
-            if (w3dDrawMask3D && runStart < 0) runStart = x;
           }
           int32_t xQ5 = clamp3DI((int32_t)(curXw * f * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
           int32_t yQ5 = clamp3DI((int32_t)(curYw * f * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
@@ -4876,7 +4499,6 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
           curUw += dUw; curVw += dVw; curW += dW;
           curXw += dXw; curYw += dYw;
         }
-        if (keyed && runStart >= 0) markSpanMask3D(sy, runStart, px1);
         break;
       }
       case 6: { // texture modulated by bilinear-blended screen-grid light samples
@@ -5040,7 +4662,6 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
           break;
         }
 #endif  // ENGINE3D_SIMD_GRID
-        int32_t runStart = -1;
         for (int32_t x = px0; x <= px1; x++) {
           float f = (curW > 1e-12f) ? fastRecip3D(curW) : 0.0f;
           if (zTest3D && !zPass3D(zrow, x, f, zWrite3D)) {
@@ -5056,12 +4677,10 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
           uint32_t smp = __builtin_bswap16(texPix[idx]);
           if (keyed) {
             if (smp == key) {
-              if (runStart >= 0) { markSpanMask3D(sy, runStart, x - 1); runStart = -1; }
               curUw += dUw; curVw += dVw; curW += dW;
               if (++xc >= gstep) { xc = 0; if (c0g < cMax - 1) c0g++; }
               continue;
             }
-            if (w3dDrawMask3D && runStart < 0) runStart = x;
           }
           int32_t lr, lg, lb;
           if (gridOk) {
@@ -5105,7 +4724,6 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
           curUw += dUw; curVw += dVw; curW += dW;
           if (++xc >= gstep) { xc = 0; if (c0g < cMax - 1) c0g++; }
         }
-        if (keyed && runStart >= 0) markSpanMask3D(sy, runStart, px1);
         break;
       }
 
@@ -5131,7 +4749,6 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
         int32_t curG = (bIsLeft ? agB : agA) + ((dG * dist) >> 8);
         int32_t curB = (bIsLeft ? abB : abA) + ((dB * dist) >> 8);
         curUw += dUw * distF; curVw += dVw * distF; curW += dW * distF;
-        int32_t runStart = -1;
         for (int32_t x = px0; x <= px1; x++) {
           int32_t r8 = curR >> 8;
           int32_t g8 = curG >> 8;
@@ -5148,12 +4765,10 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
           uint32_t smp = sampleTexel3D(texPix, texW, texH, texMask, (int32_t)(curUw * f), (int32_t)(curVw * f));
           if (keyed) {
             if (smp == key) {
-              if (runStart >= 0) { markSpanMask3D(sy, runStart, x - 1); runStart = -1; }
               curR += dR; curG += dG; curB += dB;
               curUw += dUw; curVw += dVw; curW += dW;
               continue;
             }
-            if (w3dDrawMask3D && runStart < 0) runStart = x;
           }
           uint32_t r5 = (((smp >> 11) & 31) * (uint32_t)(r8 >> 3)) >> 5;
           uint32_t g6 = (((smp >> 5) & 63) * (uint32_t)(g8 >> 2)) >> 6;
@@ -5164,7 +4779,6 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
           curB += dB;
           curUw += dUw; curVw += dVw; curW += dW;
         }
-        if (keyed && runStart >= 0) markSpanMask3D(sy, runStart, px1);
         break;
       }
     }
@@ -5237,13 +4851,15 @@ static bool ensureStripBufs3D(int32_t w) {
  * bucket walk clipped to the band, present the strip. No full framebuffer, no
  * coverage mask/gap fill — the BG fill makes every strip pixel valid. 2D
  * UNDER/OVER replay hooks land with the recorder wiring (Phase 4). */
-static void drawWorld3DStrip3D(DISPLAY_T* display) {
+static void drawWorld3DStrip3D() {
   int64_t perfT0 = perf3DEnabled ? esp_timer_get_time() : 0;
-  int32_t w = display->width();
-  int32_t h = display->height();
+  // Fixed panel geometry (presentStrip3D assumes width 320 too); the host tft
+  // is never rotated to panel orientation, so the constants are the geometry.
+  const int32_t w = SCREEN_WIDTH;
+  const int32_t h = SCREEN_HEIGHT;
   if (!ensureStripBufs3D(w)) return;
   resolveViewport3D(w, h);  // projection + clip stay full-frame
-  w3d3DFrameActive3D = true;
+  fbH3D = h;
   zTest3D = zBufEnabled3D && stripZBuf3D != nullptr;
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   const bool recFrame = rec.pool && rec.cmdCount > 0;
@@ -5259,7 +4875,6 @@ static void drawWorld3DStrip3D(DISPLAY_T* display) {
     fbW3D = w;
     bandY03D = y0;
     bandY13D = y1;
-    w3dDrawMask3D = nullptr;  // mask retired in strip mode
     rasterBuckets3D();
     // Phase 4 (spec 4.1 step 6): 2D above the world composites into the band
     // before present; the deferred frame guarantees OVER ops are recorded.
@@ -5308,38 +4923,12 @@ void setWorld3DZBuffer3D(bool enabled) {
   zBufEnabled3D = enabled;
 }
 
-void drawWorld3D(DISPLAY_T* display) {
+void drawWorld3D() {
   if (!ensureWorld3D()) return;
-  if (!display || !display->created()) {
-    Serial.println("engine3d: drawWorld called with an invalid display!");
-    return;
-  }
-  if (stripMode3D) {
-    drawWorld3DStrip3D(display);
-    return;
-  }
-  int64_t perfT0 = perf3DEnabled ? esp_timer_get_time() : 0;
-  fb3D = (uint16_t*)display->getPointer();
-  fbW3D = display->width();
-  fbH3D = display->height();
-  if (!fb3D || fbW3D < 1 || fbH3D < 1) {
-    Serial.println("engine3d: display sprite has no pixel buffer!");
-    return;
-  }
-  resolveViewport3D(fbW3D, fbH3D); // raster clip must match the update's projection
-  w3dDrawMask3D = currentDrawMask3D(display);
-  barrierWorld3DFill3D(); // rasterizer is the first writer of this frame's buffer
 #if ENGINE3D_OVERDRAW_STATS
-  if (overdrawBuf3D) memset(overdrawBuf3D, 0, (size_t)fbW3D * fbH3D);
+  if (overdrawBuf3D) memset(overdrawBuf3D, 0, (size_t)320 * 240);
 #endif
-  w3d3DFrameActive3D = true;
-  rasterBuckets3D();
-  if (perf3DEnabled) perf3D.drawUs += (int32_t)(esp_timer_get_time() - perfT0);
-}
-
-void renderWorld3D(DISPLAY_T* display) {
-  updateWorld3D(display);
-  drawWorld3D(display);
+  drawWorld3DStrip3D();
 }
 
 void initWorld3D() {

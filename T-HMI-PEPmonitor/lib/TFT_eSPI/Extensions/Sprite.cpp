@@ -118,9 +118,6 @@ void* TFT_eSprite::createSprite(int16_t w, int16_t h, uint8_t frames)
 void* TFT_eSprite::getPointer(void)
 {
   if (!_created) return nullptr;
-  // Multi-frame sprites swap the active buffer (_img8/_img) with
-  // frameBuffer()/pushSpriteFast(); direct pixel access must follow the
-  // active buffer or writes land in a buffer that is not being pushed.
   return _img8;
 }
 
@@ -282,38 +279,6 @@ void TFT_eSprite::createPalette(const uint16_t colorMap[], uint8_t colors)
   }
 }
 
-
-/***************************************************************************************
-** Function name:           frameBuffer
-** Description:             For 1 bpp Sprites, select the frame used for graphics
-***************************************************************************************/
-// Frames are numbered 1 and 2
-void* TFT_eSprite::frameBuffer(int8_t f)
-{
-  if (!_created) return nullptr;
-
-  if ( f == 2 ) _img8 = _img8_2;
-  else          _img8 = _img8_1;
-
-  if (_bpp == 16) _img = (uint16_t*)_img8;
-
-  //if (_bpp == 8) _img8 = _img8;
-
-  if (_bpp == 4) _img4 = _img8;
-
-  return _img8;
-}
-
-/***************************************************************************************
-** Function name:           frameBufferId
-** Description:             Which frame buffer is receiving drawing right now:
-                            1 or 2, or 0 when the sprite is not double buffered
-***************************************************************************************/
-int8_t TFT_eSprite::frameBufferId(void)
-{
-  if (!_created || _img8_2 == _img8_1) return 0;
-  return _img8 == _img8_2 ? 2 : 1;
-}
 
 /***************************************************************************************
 ** Function name:           setPsram
@@ -705,35 +670,6 @@ void TFT_eSprite::pushSprite(int32_t x, int32_t y)
   }
   else _tft->pushImage(x, y, _dwidth, _dheight, _img8, (bool)(_bpp == 8));
 }
-
-void TFT_eSprite::pushSpriteFast(int32_t x, int32_t y)
-{
-  if (!_created) return;
-  uint16_t transp = 0x4444;
-  if (_bpp == 16)
-  {
-    uint16_t* backBuffer   = _img == (uint16_t*)_img8_1 ? (uint16_t*)_img8_2 : (uint16_t*)_img8_1;
-    uint8_t   backBufferId = _img == (uint16_t*)_img8_1 ? 2 : 1;
-    bool oldSwapBytes = _tft->getSwapBytes();
-    _tft->setSwapBytes(false);
-    _tft->pushImageFast(x, y, _dwidth, _dheight, _img, backBuffer);
-    _tft->setSwapBytes(oldSwapBytes);
-    frameBuffer(backBufferId);
-  }
-  else if (_bpp == 8)
-  {
-    uint8_t* backBuffer    = _img8 == _img8_1 ? _img8_2 : _img8_1;
-    uint8_t  backBufferId  = _img8 == _img8_1 ? 2 : 1;
-    _tft->pushImageFast(x, y, _dwidth, _dheight, _img8, backBuffer, (bool)true);
-    frameBuffer(backBufferId);
-  }
-  else if (_bpp == 4)
-  {
-    _tft->pushImage(x, y, _dwidth, _dheight, _img4, (uint8_t)(transp & 0x0F), false, _colorMap);
-  }
-  else _tft->pushImage(x, y, _dwidth, _dheight, _img8, 0, (bool)false);
-}
-
 
 /***************************************************************************************
 ** Function name:           pushSprite

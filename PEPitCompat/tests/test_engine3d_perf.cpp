@@ -90,9 +90,8 @@ TEST_CASE("engine3d perf: 3ddemo scene phase timings", "[perf][.disabled]") {
     int16_t spot = createLight3D(255, 100, 70, -30, 170, -60, 600, LIGHT3D_TYPE_SPOT);
     setLightDirection3D(spot, 0.15, -1, 0.3);
 
-    TFT_eSprite disp = TFT_eSprite(&tft);
-    disp.setColorDepth(16);
-    disp.createSprite(320, 240, 2); // double buffered, as on device: enables the blit pipeline
+    initSDLBuffer();
+    REQUIRE(sdl_tft_buffer != nullptr);
 
     const int FRAMES = 40;
     setWorld3DDebug3D(true);
@@ -101,42 +100,22 @@ TEST_CASE("engine3d perf: 3ddemo scene phase timings", "[perf][.disabled]") {
     int lit = 0;
     for (int f = 0; f < FRAMES; f++) {
         turnEntity3D(car, 0, 3.0f, 0);
-        beginWorld3DFill3D(&disp); // production frame start: skips the fill once the pipeline blank is armed
         auto t0 = std::chrono::steady_clock::now();
-        updateWorld3D(&disp);
+        updateWorld3D();
         auto t1 = std::chrono::steady_clock::now();
-        drawWorld3D(&disp);
+        drawWorld3D();
         auto t2 = std::chrono::steady_clock::now();
         updateMs += std::chrono::duration<double, std::milli>(t1 - t0).count();
         drawMs += std::chrono::duration<double, std::milli>(t2 - t1).count();
-        // blit exercises the production frame-end path: on device it pipelines
-        // the push to the core 0 task; on host the shim runs it on a thread.
-        const uint16_t* fb = (const uint16_t*)disp.getPointer();
-        blitWorld3DFrame3D(&disp);
-        quiesceWorld3DBlit3D(); // host: wait for the task so the fb read sees the gap fill
+        // blit exercises the production frame-end path: strip-present + the
+        // frame-timing sample the perf report consumes.
+        blitWorld3DFrame3D();
         lit = 0;
-        for (int i = 0; i < 320 * 240; i++) if (fb[i]) lit++;
+        for (int i = 0; i < 320 * 240; i++) if (sdl_tft_buffer[i]) lit++;
     }
 
     World3DPerf3D perf;
     getWorld3DPerf3D(&perf);
-    // Blank-slate guarantee in mask mode: there is no fill-ahead of the next
-    // buffer anymore, blanking happens inside each buffer right before it is
-    // pushed. So an empty frame that reuses a buffer still full of scene
-    // pixels must push a fully black screen.
-    setWorld3DDebug3D(false);
-    const uint16_t* reused = (const uint16_t*)disp.getPointer();
-    bool sceneLeft = false;
-    for (int i = 0; !sceneLeft && i < 320 * 240; i++) if (reused[i]) sceneLeft = true;
-    CHECK(sceneLeft); // sanity: the reused buffer really is dirty
-    beginWorld3DFill3D(&disp);
-    blitWorld3DFrame3D(&disp);
-    quiesceWorld3DBlit3D();
-    const uint16_t* pushed = (const uint16_t*)disp.frameBuffer(disp.frameBufferId() == 1 ? 2 : 1);
-    bool blanked = pushed != nullptr;
-    for (int i = 0; blanked && i < 320 * 240; i++) if (pushed[i]) blanked = false;
-    CHECK(blanked);
-    disp.deleteSprite();
     resetWorld3DPerf3D();
 
     double frames = (double)FRAMES;
@@ -155,7 +134,7 @@ TEST_CASE("engine3d perf: 3ddemo scene phase timings", "[perf][.disabled]") {
 
     CHECK(lit > 3000);
     CHECK(perf.frames == (uint32_t)FRAMES);
-    CHECK(perf.pushUs > 0);                    // the pipelined push task measured its runs
+    CHECK(perf.pushUs > 0);                    // the frame-end present measured its runs
     CHECK(perf.frameUs > 0);                   // frame-to-frame wall time sampled at the blit
     CHECK(perf.frameUs + 2 * (int64_t)perf.updateUs / FRAMES >= (int64_t)perf.updateUs + perf.drawUs);
     int64_t partsUs = (int64_t)perf.xfUs + perf.faceUs + perf.bucketUs;

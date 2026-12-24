@@ -44,22 +44,18 @@ constexpr double kProjScaleD = 240.0 * 0.8660254;  // zoom 1, display height 240
 class Display3D {
 public:
     Display3D() {
-        disp.setColorDepth(16);
-        disp.createSprite(320, 240);
+        initSDLBuffer();
     }
-    ~Display3D() { disp.deleteSprite(); }
     void render() {
-        disp.fillSprite(0);
-        updateWorld3D(&disp);
-        drawWorld3D(&disp);
+        updateWorld3D();
+        drawWorld3D();
     }
     uint16_t pixel(int x, int y) {
-        return __builtin_bswap16(reinterpret_cast<uint16_t*>(disp.getPointer())[y * 320 + x]);
+        return __builtin_bswap16(sdl_tft_buffer[y * 320 + x]);
     }
     int litPixels() {
-        const uint16_t* fb = reinterpret_cast<const uint16_t*>(disp.getPointer());
         int n = 0;
-        for (int i = 0; i < 320 * 240; i++) if (fb[i]) n++;
+        for (int i = 0; i < 320 * 240; i++) if (sdl_tft_buffer[i]) n++;
         return n;
     }
     std::vector<uint16_t> snapshot() {
@@ -69,8 +65,6 @@ public:
             for (int x = 0; x < 320; x++) fb.push_back(pixel(x, y));
         return fb;
     }
-private:
-    TFT_eSprite disp = TFT_eSprite(&tft);
 };
 
 std::string makeBmp24(int w, int h, void (*color)(int, int, uint8_t*, uint8_t*, uint8_t*)) {

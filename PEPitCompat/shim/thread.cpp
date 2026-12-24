@@ -32,14 +32,14 @@ static std::vector<TaskInfo*> g_tasks;
 // Names already refused, so the per-frame creation retries report once.
 static std::set<std::string> g_refusedReported;
 
-// The engine3d helper tasks exist to overlap work with the device's second core.
-// A host gains nothing from that hand-off, and the SDL renderer belongs to the
-// thread that created it, so creation is refused here and engine3d takes its
-// single-core paths. PEPIT_COMPAT_ALLOW_3D_TASKS restores the threads for runs
-// that must exercise the pipelined protocol.
+// The engine3d split-xf helper task exists to overlap work with the device's
+// second core. A host gains nothing from that hand-off, and the SDL renderer
+// belongs to the thread that created it, so creation is refused here and
+// engine3d takes its single-core paths. PEPIT_COMPAT_ALLOW_3D_TASKS restores
+// the threads for runs that must exercise the split protocol.
 static bool compatRefusesTask(const char* name) {
     if (getenv("PEPIT_COMPAT_ALLOW_3D_TASKS")) return false;
-    return name && (strcmp(name, "w3dblit") == 0 || strcmp(name, "w3dxf") == 0);
+    return name && strcmp(name, "w3dxf") == 0;
 }
 
 /**

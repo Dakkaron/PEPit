@@ -32,13 +32,12 @@
 
 namespace {
 
-World3DOverdrawStats3D renderTwoFrames(TFT_eSprite* disp) {
+World3DOverdrawStats3D renderTwoFrames() {
     // Static scene: two consecutive frames must produce identical counts.
     World3DOverdrawStats3D first, s;
     for (int frame = 0; frame < 2; frame++) {
-        beginWorld3DFill3D(disp);
-        updateWorld3D(disp);
-        drawWorld3D(disp);
+        updateWorld3D();
+        drawWorld3D();
         getWorld3DOverdrawStats3D(frame == 0 ? &first : &s);
     }
     REQUIRE(first.shadedWrites == s.shadedWrites);
@@ -69,12 +68,9 @@ TEST_CASE("engine3d overdraw: dragon frame-0 scene", "[overdraw][.disabled]") {
     dragon_scene::seedSd("engine3d_overdraw");
     dragon_scene::buildDragonScene(false);
 
-    TFT_eSprite disp = TFT_eSprite(&tft);
-    disp.setColorDepth(16);
-    disp.createSprite(320, 240, 2);
-    World3DOverdrawStats3D s = renderTwoFrames(&disp);
+    initSDLBuffer();
+    World3DOverdrawStats3D s = renderTwoFrames();
     report("dragon frame-0", s);
-    disp.deleteSprite();
 #else
     SKIP("built without ENGINE3D_OVERDRAW_STATS");
 #endif
@@ -86,17 +82,14 @@ TEST_CASE("engine3d overdraw: dragon + props (busy-frame upper bound)", "[overdr
     dragon_scene::buildDragonScene(true);
 
     setWorld3DDebug3D(true);
-    TFT_eSprite disp = TFT_eSprite(&tft);
-    disp.setColorDepth(16);
-    disp.createSprite(320, 240, 2);
-    World3DOverdrawStats3D s = renderTwoFrames(&disp);
+    initSDLBuffer();
+    World3DOverdrawStats3D s = renderTwoFrames();
     setWorld3DDebug3D(false);
     report("dragon + props", s);
     World3DPerf3D pf;
     getWorld3DPerf3D(&pf);
     std::cout << "  perf: trisSubmitted=" << pf.trisSubmitted << " trisClipped=" << pf.trisClipped
               << " spans=" << pf.spans << " pixels=" << pf.pixels << std::endl;
-    disp.deleteSprite();
 #else
     SKIP("built without ENGINE3D_OVERDRAW_STATS");
 #endif

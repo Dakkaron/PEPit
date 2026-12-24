@@ -1,12 +1,13 @@
 /*
- * PEPitCompat — Phase 3 gates: strip-streamed 3D == full-frame 3D.
+ * PEPitCompat — Phase 3 gates: strip-streamed 3D early-Z identity.
  *
- * Renders the dragon frame-0 scene from one bucket state: legacy full-frame
- * rasterization into the display framebuffer, the strip compositor with
- * early-Z OFF (painter walk), and with early-Z ON (near->far opaque +
- * read-only keyed pass). Spec 4.5 identity gate: early-Z only skips pixels
- * the painter would overwrite, so every state must be byte-identical —
+ * Renders the dragon frame-0 scene from one bucket state twice: the strip
+ * compositor with early-Z OFF (painter walk) and with early-Z ON (near->far
+ * opaque + read-only keyed pass). Spec 4.5 identity gate: early-Z only skips
+ * pixels the painter would overwrite, so both states must be byte-identical —
  * including the 0xCD primer (every strip pixel is BG-filled + presented).
+ * (The legacy full-frame rasterization reference went with the removed
+ * double-buffered pipeline; drawWorld3D is strip-only now.)
  *
  * Second case: ground-only scene (single depth layer). Third: z-fighting
  * probe — a second coplanar ground quad (equal depth; the painter resolves
@@ -27,26 +28,15 @@
 
 namespace {
 
-std::vector<uint16_t> captureLegacy(TFT_eSprite& disp) {
-    disp.fillSprite(0x0000);
-    updateWorld3D(&disp);
-    drawWorld3D(&disp);
-    std::vector<uint16_t> fb((size_t)320 * 240);
-    memcpy(fb.data(), disp.getPointer(), fb.size() * sizeof(uint16_t));
-    return fb;
-}
-
-// Bucket state comes from the preceding legacy pass; drawWorld3D only needs
-// the display for its width/height probe in strip mode.
-std::vector<uint16_t> captureStrip(TFT_eSprite& disp, bool zbuf) {
+std::vector<uint16_t> captureStrip(bool zbuf) {
     initSDLBuffer();
     REQUIRE(sdl_tft_buffer != nullptr);
     memset(sdl_tft_buffer, 0xCD, (size_t)320 * 240 * sizeof(uint16_t));
     setWorld3DStrip3D(true);
     setWorld3DBG3D(0x0000);
     setWorld3DZBuffer3D(zbuf);
-    disp.fillSprite(0x0000);
-    drawWorld3D(&disp);
+    updateWorld3D();
+    drawWorld3D();
     setWorld3DZBuffer3D(false);
     setWorld3DStrip3D(false);
     std::vector<uint16_t> fb((size_t)320 * 240);
@@ -82,18 +72,9 @@ TEST_CASE("engine3d strip stream: dragon parity, early-Z off and on", "[strip3d]
     dragon_scene::seedSd("engine3d_strip_parity");
     dragon_scene::buildDragonScene(false);
 
-    TFT_eSprite disp = TFT_eSprite(&tft);
-    disp.setColorDepth(16);
-    REQUIRE(disp.createSprite(320, 240, 1) != nullptr);
-
-    std::vector<uint16_t> legacy = captureLegacy(disp);
-    std::vector<uint16_t> painter = captureStrip(disp, false);
-    compare(legacy, painter, "painter vs legacy");
-
-    std::vector<uint16_t> earlyZ = captureStrip(disp, true);
-    compare(legacy, earlyZ, "early-Z vs legacy");
+    std::vector<uint16_t> painter = captureStrip(false);
+    std::vector<uint16_t> earlyZ = captureStrip(true);
     compare(painter, earlyZ, "early-Z vs painter");
-    disp.deleteSprite();
 }
 
 TEST_CASE("engine3d strip stream: ground-only parity (single depth layer)", "[strip3d][parity]") {
@@ -114,14 +95,9 @@ TEST_CASE("engine3d strip stream: ground-only parity (single depth layer)", "[st
     rotateCamera3D(cam, -34, 0, 0);
     ambientLight3D(12, 14, 22);
 
-    TFT_eSprite disp = TFT_eSprite(&tft);
-    disp.setColorDepth(16);
-    REQUIRE(disp.createSprite(320, 240, 1) != nullptr);
-
-    std::vector<uint16_t> legacy = captureLegacy(disp);
-    std::vector<uint16_t> earlyZ = captureStrip(disp, true);
-    compare(legacy, earlyZ, "ground-only early-Z vs legacy");
-    disp.deleteSprite();
+    std::vector<uint16_t> painter = captureStrip(false);
+    std::vector<uint16_t> earlyZ = captureStrip(true);
+    compare(painter, earlyZ, "ground-only early-Z vs painter");
 }
 
 TEST_CASE("engine3d strip stream: z-fighting probe (coplanar ground quads)", "[strip3d][parity]") {
@@ -136,12 +112,7 @@ TEST_CASE("engine3d strip stream: z-fighting probe (coplanar ground quads)", "[s
     scaleEntity3D(ground2, 64, 1, 64);
     positionEntity3D(ground2, 0, 0, 0);
 
-    TFT_eSprite disp = TFT_eSprite(&tft);
-    disp.setColorDepth(16);
-    REQUIRE(disp.createSprite(320, 240, 1) != nullptr);
-
-    std::vector<uint16_t> legacy = captureLegacy(disp);
-    std::vector<uint16_t> earlyZ = captureStrip(disp, true);
-    compare(legacy, earlyZ, "z-fight early-Z vs legacy");
-    disp.deleteSprite();
+    std::vector<uint16_t> painter = captureStrip(false);
+    std::vector<uint16_t> earlyZ = captureStrip(true);
+    compare(painter, earlyZ, "z-fight early-Z vs painter");
 }

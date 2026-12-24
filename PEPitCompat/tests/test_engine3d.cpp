@@ -33,29 +33,26 @@ namespace {
 /*
  * The engine lazily allocates all pools in PSRAM (heap_caps_malloc — malloc
  * under the shim). initWorld3D() is idempotent; resetWorld3D() is safe either
- * way. Test display: a sprite of the panel's exact size, same as the game
- * display the Lua wrappers pass to update/drawWorld3D.
+ * way. Test display: the strip-presented panel buffer — drawWorld3D is the
+ * strip loop, so every render BG-fills + presents the whole panel into
+ * sdl_tft_buffer (same raw byte order the sprite buffers carried).
  */
 class Display3D {
 public:
     Display3D() {
-        disp.setColorDepth(16);
-        disp.createSprite(320, 240);
+        initSDLBuffer();
     }
-    ~Display3D() { disp.deleteSprite(); }
     void render() {
-        disp.fillSprite(0);
-        updateWorld3D(&disp);
-        drawWorld3D(&disp);
+        updateWorld3D();
+        drawWorld3D();
     }
     uint16_t pixel(int x, int y) {
-        // Sprite buffers hold byteswapped RGB565 — return the native color value
-        return __builtin_bswap16(reinterpret_cast<uint16_t*>(disp.getPointer())[y * 320 + x]);
+        // Panel-order pixels are byteswapped RGB565 — return the native color value
+        return __builtin_bswap16(sdl_tft_buffer[y * 320 + x]);
     }
     int litPixels() {
-        const uint16_t* fb = reinterpret_cast<const uint16_t*>(disp.getPointer());
         int n = 0;
-        for (int i = 0; i < 320 * 240; i++) if (fb[i]) n++;
+        for (int i = 0; i < 320 * 240; i++) if (sdl_tft_buffer[i]) n++;
         return n;
     }
     std::vector<uint16_t> snapshot() {
@@ -70,8 +67,6 @@ public:
         g = ((c >> 5) & 63) * 255 / 63;
         b = (c & 31) * 255 / 31;
     }
-private:
-    TFT_eSprite disp = TFT_eSprite(&tft);
 };
 
 // 24-bit uncompressed BMP, bottom-up rows — same format the device loads.
@@ -212,13 +207,11 @@ void runView(const char* label, float yaw) {
     int16_t cube = createEntity3D(mesh);
     rotateEntity3D(cube, 0, yaw, 0);
 
-    TFT_eSprite disp = TFT_eSprite(&tft);
-    disp.setColorDepth(16);
-    disp.createSprite(320, 240);
-    disp.fillSprite(0);
-    updateWorld3D(&disp);
-    drawWorld3D(&disp);
-    const uint16_t* fb = (const uint16_t*)disp.getPointer();
+    initSDLBuffer();
+    REQUIRE(sdl_tft_buffer != nullptr);
+    updateWorld3D();
+    drawWorld3D();
+    const uint16_t* fb = sdl_tft_buffer;
 
     long sx = 0, sy = 0; int n = 0, nblue = 0;
     long lx0 = 9999, lx1 = -1, ly0 = 9999, ly1 = -1;
@@ -242,7 +235,6 @@ void runView(const char* label, float yaw) {
                cx < mx ? "LEFT" : "RIGHT", cy < my ? "TOP" : "BOTTOM");
     }
     fflush(stdout);
-    disp.deleteSprite();
 }
 
 void stripeColor(int x, int y, uint8_t* r, uint8_t* g, uint8_t* b) {
@@ -331,13 +323,11 @@ TEST_CASE("engine3d: created camera replaces the implicit default", "[engine3d]"
     int16_t ent = createEntity3D(mesh);
     REQUIRE(ent >= 0);
 
-    TFT_eSprite disp = TFT_eSprite(&tft);
-    disp.setColorDepth(16);
-    disp.createSprite(320, 240);
-    disp.fillSprite(0);
-    updateWorld3D(&disp);
-    drawWorld3D(&disp);
-    const uint16_t* fb = (const uint16_t*)disp.getPointer();
+    initSDLBuffer();
+    REQUIRE(sdl_tft_buffer != nullptr);
+    updateWorld3D();
+    drawWorld3D();
+    const uint16_t* fb = sdl_tft_buffer;
     int defaultLit = 0;
     for (int i = 0; i < 320 * 240; i++) if (fb[i]) defaultLit++;
     CHECK(defaultLit > 1000);  // implicit camera at (0,0,-100) frames the cube
@@ -345,15 +335,13 @@ TEST_CASE("engine3d: created camera replaces the implicit default", "[engine3d]"
     int16_t cam = createCamera3D();
     REQUIRE(cam >= 0);
     positionCamera3D(cam, 0, 0, -25);  // inside the cube's near field
-    disp.fillSprite(0);
-    updateWorld3D(&disp);
-    drawWorld3D(&disp);
+    updateWorld3D();
+    drawWorld3D();
     int createdLit = 0;
     for (int i = 0; i < 320 * 240; i++) if (fb[i]) createdLit++;
     INFO("default " << defaultLit << " vs created-camera " << createdLit);
     CHECK(createdLit != defaultLit);  // the new camera must be the active one
 
-    disp.deleteSprite();
     resetWorld3D();
 }
 
@@ -422,21 +410,18 @@ TEST_CASE("engine3d: procedural racecar model loads fully textured", "[engine3d]
     }
     positionCamera3D(0, 0, 12, -46);
 
-    TFT_eSprite disp = TFT_eSprite(&tft);
-    disp.setColorDepth(16);
-    disp.createSprite(320, 240);
+    initSDLBuffer();
+    REQUIRE(sdl_tft_buffer != nullptr);
     for (int yaw : {90, -90}) {
         rotateEntity3D(ent, 0, (float)yaw, 0);
-        disp.fillSprite(0);
-        updateWorld3D(&disp);
-        drawWorld3D(&disp);
-        const uint16_t* fb = (const uint16_t*)disp.getPointer();
+        updateWorld3D();
+        drawWorld3D();
+        const uint16_t* fb = sdl_tft_buffer;
         int lit = 0;
         for (int i = 0; i < 320 * 240; i++) if (fb[i]) lit++;
         INFO("yaw " << yaw << ": lit pixels " << lit);
         CHECK(lit > 4000);
     }
-    disp.deleteSprite();
     resetWorld3D();
 }
 
@@ -464,27 +449,23 @@ TEST_CASE("engine3d: wheel entities roll and steer when rotated", "[engine3d]") 
     positionCamera3D(0, 0, 0, -35);
     cameraRange3D(0, 1.0f, 4000.0f);
 
-    TFT_eSprite disp = TFT_eSprite(&tft);
-    disp.setColorDepth(16);
-    disp.createSprite(320, 240);
+    initSDLBuffer();
+    REQUIRE(sdl_tft_buffer != nullptr);
 
     int16_t w0 = createEntity3D(wf);
     REQUIRE(w0 >= 0);
     rotateEntity3D(w0, 0, 90, 0);  // yaw so the hub disc faces the camera
-    disp.fillSprite(0);
-    updateWorld3D(&disp);
-    drawWorld3D(&disp);
-    std::vector<uint16_t> base((const uint16_t*)disp.getPointer(),
-                               (const uint16_t*)disp.getPointer() + 320 * 240);
+    updateWorld3D();
+    drawWorld3D();
+    std::vector<uint16_t> base(sdl_tft_buffer, sdl_tft_buffer + 320 * 240);
     int lit = 0;
     for (auto p : base) if (p) lit++;
     CHECK(lit > 1500);
 
     rotateEntity3D(w0, 40, 90, 0);  // roll 40 degrees about the axle
-    disp.fillSprite(0);
-    updateWorld3D(&disp);
-    drawWorld3D(&disp);
-    const uint16_t* fb = (const uint16_t*)disp.getPointer();
+    updateWorld3D();
+    drawWorld3D();
+    const uint16_t* fb = sdl_tft_buffer;
     int diff = 0;
     for (int i = 0; i < 320 * 240; i++) if (fb[i] != base[i]) diff++;
     INFO("roll diff " << diff);
@@ -492,16 +473,14 @@ TEST_CASE("engine3d: wheel entities roll and steer when rotated", "[engine3d]") 
     std::vector<uint16_t> rolled(fb, fb + 320 * 240);
 
     rotateEntity3D(w0, 40, 115, 0);  // same roll, add 25 degrees of steering
-    disp.fillSprite(0);
-    updateWorld3D(&disp);
-    drawWorld3D(&disp);
-    fb = (const uint16_t*)disp.getPointer();
+    updateWorld3D();
+    drawWorld3D();
+    fb = sdl_tft_buffer;
     diff = 0;
     for (int i = 0; i < 320 * 240; i++) if (fb[i] != rolled[i]) diff++;
     INFO("steer diff " << diff);
     CHECK(diff > 500);
 
-    disp.deleteSprite();
     resetWorld3D();
 }
 
@@ -724,77 +703,6 @@ TEST_CASE("engine3d: default 50% ambient shades an untextured cube to mid-grey",
     CHECK(d.litPixels() > 10000);
     CHECK(r > 100); CHECK(r < 160);
     CHECK(g > 100); CHECK(b > 100);
-    resetWorld3D();
-}
-
-TEST_CASE("engine3d: draws into the active buffer of a double-buffered display", "[engine3d]") {
-    resetWorld3D();
-    int16_t mesh = createMesh3DCube();
-    createEntity3D(mesh);
-
-    TFT_eSprite disp = TFT_eSprite(&tft);
-    disp.setColorDepth(16);
-    disp.createSprite(320, 240, 2);  // frames=2, like the firmware display sprite
-
-    const uint16_t* prevFb = nullptr;
-    for (int frame = 0; frame < 4; frame++) {
-        disp.fillSprite(0);
-        updateWorld3D(&disp);
-        drawWorld3D(&disp);
-        const uint16_t* fb = (const uint16_t*)disp.getPointer();
-        if (frame > 0)
-            CHECK(fb != prevFb);  // pushSpriteFast flipped the active buffer
-        int lit = 0;
-        for (int i = 0; i < 320 * 240; i++)
-            if (fb[i]) lit++;
-        CHECK(lit > 5000);  // the buffer about to be pushed holds this frame's scene
-        prevFb = fb;
-        disp.pushSpriteFast(0, 0);
-    }
-    disp.deleteSprite();
-    resetWorld3D();
-}
-
-TEST_CASE("engine3d: progress bar overdraw beyond 100% survives the gap fill", "[engine3d]") {
-    // The compat shim refuses the engine3d helper tasks so drawing stays
-    // single-threaded; this case asserts the pipelined gap fill, so it opts in.
-    setenv("PEPIT_COMPAT_ALLOW_3D_TASKS", "1", 1);
-    resetWorld3D();
-    int16_t mesh = createMesh3DCube();
-    createEntity3D(mesh);
-
-    TFT_eSprite disp = TFT_eSprite(&tft);
-    disp.setColorDepth(16);
-    disp.createSprite(320, 240, 2);
-    disp.frameBuffer(1);
-
-    // mask mode only arms after the engine rasterized a 3D frame on the display
-    beginWorld3DFill3D(&disp);
-    updateWorld3D(&disp);
-    drawWorld3D(&disp);
-    blitWorld3DFrame3D(&disp);
-
-    beginWorld3DFill3D(&disp);
-    REQUIRE(world3DMaskMode3D(&disp));
-
-    // percent > 100 (overshoot): the fill must paint past the bar's frame box.
-    // drawProgressBar records (always-on), so the fork bar's direct draw +
-    // claim is replicated here verbatim: percent 150 => fillWidth 270 > w 180,
-    // percentOffset 50 => red; the claim covers the fill's actual width.
-    claimFramebufferRect3D(&disp, 0, 189, 272, 12);
-    disp.drawRect(1, 190, 180, 10, TFT_WHITE);
-    disp.fillRect(2, 191, 268, 8, TFT_RED);
-
-    blitWorld3DFrame3D(&disp);  // core 0 gap-fills the drawn buffer, then pushes it
-    quiesceWorld3DBlit3D();
-
-    int8_t drawnId = disp.frameBufferId() == 1 ? 2 : 1;
-    const uint16_t* pushed = (const uint16_t*)disp.frameBuffer(drawnId);
-    int overshoot = 0;
-    for (int x = 190; x < 260; x++)
-        if (pushed[195 * 320 + x]) overshoot++;
-    CHECK(overshoot > 60);  // unclaimed pixels would have been blacked by the gap fill
-    disp.deleteSprite();
     resetWorld3D();
 }
 
@@ -1485,61 +1393,6 @@ TEST_CASE("engine3d: a keyed billboard draws after opaque geometry so its key le
     resetWorld3D();
 }
 
-TEST_CASE("engine3d: keyed texels stay unclaimed so the gap fill owns them", "[engine3d]") {
-    std::filesystem::path root = makeSdRoot("engine3d_billboard_mask");
-    writeSdFile(root, "models/keyhalf.bmp", makeBmp24(16, 16, billHalfKeyColor));
-    // The compat shim refuses the engine3d helper tasks so drawing stays
-    // single-threaded; this case asserts the pipelined gap fill, so it opts in.
-    setenv("PEPIT_COMPAT_ALLOW_3D_TASKS", "1", 1);
-    resetWorld3D();
-    ambientLight3D(255, 255, 255);
-
-    int16_t tex = loadTexture3D(String("/models/keyhalf.bmp"));
-    REQUIRE(tex >= 0);
-    int16_t bill = createBillboard3D(tex, 0xF81F, false);
-    REQUIRE(bill >= 0);
-    scaleBillboard3D(bill, 100, 100);
-
-    TFT_eSprite disp = TFT_eSprite(&tft);
-    disp.setColorDepth(16);
-    disp.createSprite(320, 240, 2);
-    disp.frameBuffer(1);
-
-    beginWorld3DFill3D(&disp);
-    updateWorld3D(&disp);
-    drawWorld3D(&disp);
-    blitWorld3DFrame3D(&disp);
-    quiesceWorld3DBlit3D();
-
-    beginWorld3DFill3D(&disp);
-    REQUIRE(world3DMaskMode3D(&disp));
-
-    // A color the billboard cannot produce, planted inside the quad's key half:
-    // if the keyed span claimed the whole row the gap fill would leave it there.
-    int8_t target = disp.frameBufferId();
-    uint16_t* buf = (uint16_t*)disp.frameBuffer(target);
-    for (int y = 110; y < 130; y++)
-        for (int x = 110; x < 130; x++) buf[y * 320 + x] = __builtin_bswap16(0x001F);
-
-    updateWorld3D(&disp);
-    drawWorld3D(&disp);
-    blitWorld3DFrame3D(&disp);
-    quiesceWorld3DBlit3D();
-
-    int8_t drawnId = disp.frameBufferId() == target ? target : (target == 1 ? 2 : 1);
-    const uint16_t* pushed = (const uint16_t*)disp.frameBuffer(drawnId);
-    auto pushedPixel = [pushed](int x, int y) {
-        return __builtin_bswap16(pushed[y * 320 + x]);
-    };
-    int r, g, b;
-    Display3D::rgb(pushedPixel(120, 120), r, g, b);
-    CHECK(r == 0); CHECK(g == 0); CHECK(b == 0);          // gap-filled, not the sentinel
-    Display3D::rgb(pushedPixel(210, 120), r, g, b);
-    CHECK(r > 200); CHECK(g > 200); CHECK(b > 200);       // the drawn half claims its pixels
-    disp.deleteSprite();
-    resetWorld3D();
-}
-
 TEST_CASE("engine3d: CreatePlane builds an infinite LOD ground and culls it from the back", "[engine3d]") {
     resetWorld3D();
     int16_t plane = createPlane3D(-1, -1, false, 48);   // untextured, unlit: ambient only
@@ -1761,63 +1614,6 @@ TEST_CASE("engine3d: a keyed plane masks its key color and paints after opaque g
     CHECK(r > 120); CHECK(g < 80); CHECK(b < 80);
     Display3D::rgb(d.pixel(110, 120), r, g, b);   // the plane paints over the cube where it is keyed in
     CHECK(r > 200); CHECK(g > 200); CHECK(b > 200);
-    resetWorld3D();
-}
-
-TEST_CASE("engine3d: plane key texels stay unclaimed so the gap fill owns them", "[engine3d]") {
-    std::filesystem::path root = makeSdRoot("engine3d_plane_mask");
-    writeSdFile(root, "models/keyhalf.bmp", makeBmp24(16, 16, billHalfKeyColor));
-    // The compat shim refuses the engine3d helper tasks so drawing stays
-    // single-threaded; this case asserts the pipelined gap fill, so it opts in.
-    setenv("PEPIT_COMPAT_ALLOW_3D_TASKS", "1", 1);
-    resetWorld3D();
-    ambientLight3D(255, 255, 255);
-
-    int16_t tex = loadTexture3D(String("/models/keyhalf.bmp"));
-    REQUIRE(tex >= 0);
-    int16_t plane = createPlane3D(tex, 0xF81F, true, 64);
-    REQUIRE(plane >= 0);
-    positionEntity3D(plane, 0, 0, -40);
-    rotateEntity3D(plane, 90, 0, 0);
-    scaleEntity3D(plane, 400, 1, 400);
-
-    TFT_eSprite disp = TFT_eSprite(&tft);
-    disp.setColorDepth(16);
-    disp.createSprite(320, 240, 2);
-    disp.frameBuffer(1);
-
-    beginWorld3DFill3D(&disp);
-    updateWorld3D(&disp);
-    drawWorld3D(&disp);
-    blitWorld3DFrame3D(&disp);
-    quiesceWorld3DBlit3D();
-
-    beginWorld3DFill3D(&disp);
-    REQUIRE(world3DMaskMode3D(&disp));
-
-    // A color the plane cannot produce, planted inside its key half: if the keyed
-    // span claimed the whole row the gap fill would leave it there.
-    int8_t target = disp.frameBufferId();
-    uint16_t* buf = (uint16_t*)disp.frameBuffer(target);
-    for (int y = 110; y < 130; y++)
-        for (int x = 200; x < 220; x++) buf[y * 320 + x] = __builtin_bswap16(0x001F);
-
-    updateWorld3D(&disp);
-    drawWorld3D(&disp);
-    blitWorld3DFrame3D(&disp);
-    quiesceWorld3DBlit3D();
-
-    int8_t drawnId = disp.frameBufferId() == target ? target : (target == 1 ? 2 : 1);
-    const uint16_t* pushed = (const uint16_t*)disp.frameBuffer(drawnId);
-    auto pushedPixel = [pushed](int x, int y) {
-        return __builtin_bswap16(pushed[y * 320 + x]);
-    };
-    int r, g, b;
-    Display3D::rgb(pushedPixel(210, 120), r, g, b);
-    CHECK(r == 0); CHECK(g == 0); CHECK(b == 0);          // gap-filled, not the sentinel
-    Display3D::rgb(pushedPixel(110, 120), r, g, b);
-    CHECK(r > 200); CHECK(g > 200); CHECK(b > 200);       // the drawn half claims its pixels
-    disp.deleteSprite();
     resetWorld3D();
 }
 

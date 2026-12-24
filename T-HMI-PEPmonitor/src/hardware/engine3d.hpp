@@ -163,21 +163,20 @@ int16_t createPlane3D(int16_t textureHandle, int32_t keyColor, bool lit, int32_t
 void setPlaneNormalTexture3D(int16_t planeHandle, int16_t textureHandle);
 
 /*
- * renderWorld3D is the frame: the sorted draw list updateWorld3D builds is a
- * snapshot of the camera/viewport that only drawWorld3D can consume, so callers
- * get the pair as one command. The passes stay separate for the perf counters
- * and the host tests, which measure and drive them apart.
+ * updateWorld3D builds the sorted draw list; drawWorld3D strip-presents it
+ * (the render path since the double-buffered blit pipeline was removed). The
+ * passes stay separate for the perf counters and the host tests, which
+ * measure and drive them apart.
  */
-void updateWorld3D(DISPLAY_T* display);
-void drawWorld3D(DISPLAY_T* display);
-void renderWorld3D(DISPLAY_T* display);
+void updateWorld3D();
+void drawWorld3D();
 
 typedef struct {
   int32_t updateUs;
   int32_t drawUs;
   int32_t pushUs;
   int32_t sensorUs;
-  int32_t frameUs;       // wall time between end-of-frame blits (pipelined: overlaps update+draw)
+  int32_t frameUs;       // wall time between end-of-frame blits
   int32_t xfUs;          // updateUs breakdown: vertex transform + lighting
   int32_t faceUs;        // updateUs breakdown: face cull/clip/draw-list submit
   int32_t bucketUs;      // updateUs breakdown: depth bucket sort
@@ -212,9 +211,9 @@ void getWorld3DOverdrawStats3D(World3DOverdrawStats3D* out);
 // Call once per rendered frame with the time the display push took, in microseconds.
 void reportWorld3DFrame3D(int32_t pushUs);
 
-// quiesce waits out an in-flight pipelined push before code that writes the TFT directly.
-void blitWorld3DFrame3D(DISPLAY_T* display);
-void quiesceWorld3DBlit3D();
+// Frame-end present: runs the deferred 3D strip loop when RenderWorld marked
+// a frame pending, else strip-presents the recorded 2D ops.
+void blitWorld3DFrame3D();
 // Per-strip present hook (spec 4.7): the strip compositor (Phase 3) routes
 // every strip through gfxBackendPresentStrip via this hook.
 void presentStrip3D(int32_t y, int32_t h, const uint16_t* pixels);
@@ -225,8 +224,7 @@ void presentRecordedFrame3D();
 // Phase 3 strip streaming (spec 4.1): render the 3D world as horizontal
 // strips (BG fill + band-clipped raster + present) — no full framebuffer,
 // no coverage mask/gap fill. setWorld3DBG3D is the FillSprite→BG color
-// (logical RGB565); begin/blit/claim APIs stay frozen and degrade to
-// no-ops-or-drain while strip mode is on.
+// (logical RGB565).
 void setWorld3DStrip3D(bool enabled);
 // Recorder-mode deferred frame: mark the 3D frame pending; the strip loop
 // runs at the next blitWorld3DFrame3D so OVER ops recorded after the
@@ -237,21 +235,7 @@ void setWorld3DBG3D(uint32_t color);
 // default ON (re-armed by resetWorld3D). Strip mode only; the legacy
 // full-frame path always paints back-to-front.
 void setWorld3DZBuffer3D(bool enabled);
-void setWorld3DI80Push3D(bool enabled);
 void setWorld3DSplitXf3D(bool enabled);
-// Frame start in place of fillSprite(TFT_BLACK); in mask mode this only clears
-// the coverage mask and the core 0 blit task gap-fills the uncovered pixels at
-// push time. Mask mode only applies once the 3D world has been drawn.
-void beginWorld3DFill3D(DISPLAY_T* display);
-// Writers that do not go through begin/barrier (HUD code, Lua draw wrappers)
-// call this before touching the frame buffer so the gap fill neither leaves
-// stale pixels in the region nor erases their content.
-void barrierWorld3DFill3D();
-void claimFramebufferRect3D(DISPLAY_T* display, int16_t x, int16_t y, int16_t w, int16_t h);
-void claimTextRect3D(DISPLAY_T* display, const char* text, int16_t x, int16_t y);
-// False when the display is not mask-mode and the caller must fill the sprite itself.
-bool fillFramebufferMasked3D(DISPLAY_T* display, uint16_t color);
-bool world3DMaskMode3D(DISPLAY_T* display);
 // Projection scale stays tied to the full display height, so the viewport only
 // crops/shifts the image; default is the whole display.
 void setWorld3DViewport3D(int16_t x, int16_t y, int16_t w, int16_t h);

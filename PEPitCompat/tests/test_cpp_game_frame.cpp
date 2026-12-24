@@ -110,21 +110,22 @@ std::string makeBlockBmp(int w, int h, uint8_t r, uint8_t g, uint8_t b) {
   return s;
 }
 
-struct SprGuard {
-  SprGuard() {
-    spr.setColorDepth(16);
-    spr.createSprite(320, 240, 2);
-    spr.frameBuffer(1);
-    spr.fillSprite(TFT_BLACK);
-    spr.setFreeFont(&Font5x7Fixed);
-    spr.setTextColor(TFT_WHITE);
-    spr.setTextSize(1);
-    // createSprite does not reset the text datum; normalize to the production
-    // steady state (drawSystemStats pins TL_DATUM every frame) so a previous
+// forkText carries the production text state (initGfxHandler's white/size-1/
+// TL datum + the free font); save/restore keeps one test's state from leaking
+// into the next.
+struct ForkTextGuard {
+  ForkTextGuard() : saved(forkText) {
+    forkText.setTextColor(TFT_WHITE);
+    forkText.setTextSize(1);
+    // drawSystemStats pins TL_DATUM every frame; normalize so a previous
     // test's leftover datum can't shift drawString placement.
-    spr.setTextDatum(TL_DATUM);
+    forkText.setTextDatum(TL_DATUM);
+    forkText.setCursor(0, 0);
+    forkText.setFreeFont(&Font5x7Fixed);
   }
-  ~SprGuard() { spr.deleteSprite(); }
+  ~ForkTextGuard() { forkText = saved; }
+private:
+  ForkTextState saved;
 };
 
 // A REQUIRE failure mid-frame must not leak strip mode into later tests
@@ -231,22 +232,15 @@ bool blinkWindowOk(uint32_t m0, uint32_t m1) {
          ((m0 >> 12) & 1) == ((m1 >> 12) & 1);
 }
 
-std::vector<uint16_t> grabSpr() {
-  std::vector<uint16_t> ref((size_t)kW * kH);
-  REQUIRE(spr.getPointer() != nullptr);
-  std::memcpy(ref.data(), spr.getPointer(), ref.size() * sizeof(uint16_t));
-  return ref;
-}
-
-// Pass B body: sentinel-fill spr, run the production display fn, verify the
-// panel came from the recorder strip present. Returns false when the blink
-// window flipped between the passes (caller retries).
+// Pass B body: 0xCD-primer the panel, run the production display fn, verify
+// the recorder strip present covered every pixel. Returns false when the
+// blink window flipped between the passes (caller retries).
 bool recordedPass(void (*drawFn)(), uint32_t m0, uint32_t m1,
                   const std::vector<uint16_t>& ref, const char* what) {
   if (!blinkWindowOk(m0, m1)) return false;
   int sentinelPixels = 0;
   for (size_t i = 0; i < (size_t)kW * kH; i++) {
-    if (sdl_tft_buffer[i] == 0x1234) sentinelPixels++;
+    if (sdl_tft_buffer[i] == 0xCD) sentinelPixels++;
   }
   INFO("sentinel pixels: " << sentinelPixels);
   REQUIRE(sentinelPixels == 0);
@@ -256,20 +250,19 @@ bool recordedPass(void (*drawFn)(), uint32_t m0, uint32_t m1,
 }
 
 void beginRecordedPass() {
-  spr.fillSprite(0x1234);
   std::memset(sdl_tft_buffer, 0xCD, (size_t)kW * kH * sizeof(uint16_t));
 }
 
 // Shared PEP-display HUD op sequence (drawPEPDisplayRecorded's HUD section):
 // the helpers record their ops into the app recorder.
 void recordPepHud(BlowData* bd) {
-  drawProgressBar(&spr, bd->currentlyBlowing ? (100 * (bd->ms - bd->blowStartMs) / bd->targetDurationMs) : 0, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y + 25, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
-  drawProgressBar(&spr, bd->pressure, 10, PRESSURE_BAR_X, PRESSURE_BAR_Y, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
-  spr.setTextSize(2);
-  spr.setCursor(PRESSURE_BAR_X + 40, PRESSURE_BAR_Y - 14);
-  printShaded(&spr, String(bd->blowCount));
-  spr.setCursor(PRESSURE_BAR_X + 80, PRESSURE_BAR_Y - 14);
-  printShaded(&spr, String(bd->taskNumber) + "/" + String(bd->cycleNumber));
+  drawProgressBar(&forkText, bd->currentlyBlowing ? (100 * (bd->ms - bd->blowStartMs) / bd->targetDurationMs) : 0, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y + 25, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
+  drawProgressBar(&forkText, bd->pressure, 10, PRESSURE_BAR_X, PRESSURE_BAR_Y, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
+  forkText.setTextSize(2);
+  forkText.setCursor(PRESSURE_BAR_X + 40, PRESSURE_BAR_Y - 14);
+  printShaded(&forkText, String(bd->blowCount));
+  forkText.setCursor(PRESSURE_BAR_X + 80, PRESSURE_BAR_Y - 14);
+  printShaded(&forkText, String(bd->taskNumber) + "/" + String(bd->cycleNumber));
 }
 
 // The recorded frame replayed full-frame into ref — the reference for the
@@ -286,7 +279,7 @@ TEST_CASE("drawPEPDisplay recorded frame (race game, long blows) == full-frame r
           "[cpp-game][race][pep][parity]") {
   auto root = pepit_test::makeSdRoot("cpp_game_race");
   seedRaceFixtures(root);
-  SprGuard g;
+  ForkTextGuard g;
   LuaRecGuard recGuard;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
@@ -319,10 +312,9 @@ TEST_CASE("drawPEPDisplay recorded frame (race game, long blows) == full-frame r
   // turn saturation on every drawRace call. Warm it up with uncaptured calls
   // until it saturates, so both passes see the identical road.
   {
-    spr.fillSprite(TFT_BLACK);
     String gameErr;
     for (int i = 0; i < 40; i++) {
-      drawLongBlowGame(&spr, &blowData, &gameErr);
+      drawLongBlowGame(&forkText, &blowData, &gameErr);
       REQUIRE(gameErr.isEmpty());
     }
   }
@@ -331,7 +323,7 @@ TEST_CASE("drawPEPDisplay recorded frame (race game, long blows) == full-frame r
   for (int attempt = 0; attempt < 64 && !compared; attempt++) {
     gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
     String gameErr;
-    drawLongBlowGame(&spr, &blowData, &gameErr);
+    drawLongBlowGame(&forkText, &blowData, &gameErr);
     REQUIRE(gameErr.isEmpty());
     recordPepHud(&blowData);
     const uint32_t m0 = millis();
@@ -355,7 +347,7 @@ TEST_CASE("drawPEPDisplay recorded frame (race game, short blows) == full-frame 
           "[cpp-game][race][pep-short][parity]") {
   auto root = pepit_test::makeSdRoot("cpp_game_race_short");
   seedRaceFixtures(root);
-  SprGuard g;
+  ForkTextGuard g;
   LuaRecGuard recGuard;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
@@ -387,7 +379,7 @@ TEST_CASE("drawPEPDisplay recorded frame (race game, short blows) == full-frame 
   for (int attempt = 0; attempt < 64 && !compared; attempt++) {
     gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
     String gameErr;
-    drawShortBlowGame(&spr, &blowData, &gameErr);
+    drawShortBlowGame(&forkText, &blowData, &gameErr);
     REQUIRE(gameErr.isEmpty());
     recordPepHud(&blowData);
     const uint32_t m0 = millis();
@@ -411,7 +403,7 @@ TEST_CASE("drawTrampolineDisplay recorded frame (race game) == full-frame replay
           "[cpp-game][race][trampoline][parity]") {
   auto root = pepit_test::makeSdRoot("cpp_game_race_tramp");
   seedRaceFixtures(root);
-  SprGuard g;
+  ForkTextGuard g;
   LuaRecGuard recGuard;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
@@ -433,33 +425,58 @@ TEST_CASE("drawTrampolineDisplay recorded frame (race game) == full-frame replay
 
   bool compared = false;
   for (int attempt = 0; attempt < 64 && !compared; attempt++) {
-    spr.fillSprite(TFT_BLACK);
     gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
     String gameErr;
-    drawTrampolineGame(&spr, &jumpData, &gameErr);
+    drawTrampolineGame(&forkText, &jumpData, &gameErr);
     REQUIRE(gameErr.isEmpty());
-    drawProgressBar(&spr, (100L * (jumpData.totalTime - jumpData.msLeft)) / jumpData.totalTime, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
+    drawProgressBar(&forkText, (100L * (jumpData.totalTime - jumpData.msLeft)) / jumpData.totalTime, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
     const uint32_t m0 = millis();
     doSystemTasks();
-    // Replay the recorded game + bar + chrome full-frame into the sprite,
-    // then the count label + timer as the fork's raw primitives: the display
-    // records them as single L_BASELINE text ops, and the sequential print
-    // pieces must match those ops pixel-for-pixel.
+    // Replay the recorded game + bar + chrome full-frame, then the count
+    // label + timer as direct primitives: the display records them as single
+    // L_BASELINE text ops, and the sequential print pieces must match those
+    // ops pixel-for-pixel.
+    std::vector<uint16_t> ref((size_t)kW * kH, 0);
     gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
-    gfx2d::Target refTarget = gfx2d::makeTarget((uint16_t*)spr.getPointer(), (int16_t)kW, (int16_t)kH);
+    gfx2d::Target refTarget = gfx2d::makeTarget(ref.data(), (int16_t)kW, (int16_t)kH);
     gfx2d::gfxReplay(rec, refTarget, gfx2d::GFX2D_PASS_UNDER | gfx2d::GFX2D_PASS_OVER, 0);
-    spr.setTextSize(2);
-    spr.drawString(String(jumpData.jumpCount) + "/" + String(jumpData.highscore), PRESSURE_BAR_X + 20, PRESSURE_BAR_Y - 14);
-    spr.setCursor(100, 5);
-    spr.setTextSize(3);
-    int32_t secondsLeft = _max(0, jumpData.msLeft / 1000);
-    spr.print(secondsLeft / 60);
-    spr.print(":");
-    if ((secondsLeft % 60) < 10) {
-      spr.print("0");
+    forkText.setTextSize(2);
+    {
+      gfx2d::TextStyle st;
+      st.color = forkText.textcolor;
+      st.bgColor = st.color;
+      st.size = forkText.textsize;
+      st.datum = forkText.textdatum;
+      String countLabel = String(jumpData.jumpCount) + "/" + String(jumpData.highscore);
+      gfx2d::gfxDrawString(refTarget, countLabel.c_str(),
+                           PRESSURE_BAR_X + 20, PRESSURE_BAR_Y - 14, st);
     }
-    spr.print(secondsLeft % 60);
-    const std::vector<uint16_t> ref = grabSpr();
+    forkText.setCursor(100, 5);
+    forkText.setTextSize(3);
+    int32_t secondsLeft = _max(0, jumpData.msLeft / 1000);
+    // print() draws at the raw cursor ignoring datum and advances it by each
+    // glyph's xAdvance (write()'s GFXFF branch — not textWidth's last-char
+    // measure); L_BASELINE pieces at the advancing x mirror that.
+    int32_t pieceX = 100;
+    auto printPiece = [&](const char* s) {
+      gfx2d::TextStyle st;
+      st.color = forkText.textcolor;
+      st.bgColor = st.color;
+      st.size = 3;
+      st.datum = L_BASELINE;
+      gfx2d::gfxDrawString(refTarget, s, pieceX, 5, st);
+      int32_t adv = 0;
+      for (const char* p = s; *p; ++p) {
+        adv += Font5x7Fixed.glyph[(uint8_t)*p - Font5x7Fixed.first].xAdvance;
+      }
+      pieceX += adv * 3;
+    };
+    printPiece(String(secondsLeft / 60).c_str());
+    printPiece(":");
+    if ((secondsLeft % 60) < 10) {
+      printPiece("0");
+    }
+    printPiece(String(secondsLeft % 60).c_str());
 
     beginRecordedPass();
     drawTrampolineDisplay();
