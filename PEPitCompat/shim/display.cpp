@@ -1,8 +1,8 @@
 /*
  * PEPitCompat — Display Shim (SDL2 window management)
  * 
- * The real TFT_eSPI library handles all drawing. Our custom processor (TFT_eSDL)
- * writes to a shared pixel buffer. This file manages the SDL2 window/renderer/texture.
+ * The host panel driver (shim/sdl_panel.cpp) owns the shared pixel buffer
+ * and the present. This file manages the SDL2 window/renderer/texture.
  */
 
 #include <SDL2/SDL.h>
@@ -17,7 +17,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-// Forward declarations — these are implemented in our custom processor (TFT_eSDL.c)
+// Forward declarations — these are implemented in the host panel driver (shim/sdl_panel.cpp)
 extern "C" {
     void setSDLWindow(SDL_Window* window, SDL_Renderer* renderer);
     void updateSDL(void);
@@ -61,7 +61,7 @@ void displayRefresh() {
 // Screenshot capture (for MCP server / headless testing)
 // ============================================================
 
-// Framebuffer buffer (RGB565) owned by our custom processor (TFT_eSDL.cpp)
+// Framebuffer buffer (RGB565) owned by the host panel driver (shim/sdl_panel.cpp)
 extern uint16_t* sdl_tft_buffer;
 
 // System state getter from the original source (systemStateHandler)

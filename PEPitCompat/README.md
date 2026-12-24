@@ -19,7 +19,6 @@ cd PEPitCompat/third_party
 git clone https://github.com/bblanchon/ArduinoJson.git
 git clone https://github.com/luc-github/EspLuaEngine.git EspLuaEngine
 git clone https://github.com/Densaugeo/base64_arduino.git base64_arduino
-git clone https://github.com/Bodmer/TFT_eSPI.git
 
 # 4. Create the symlink to original source (requires sibling repo)
 cd ../..
@@ -83,7 +82,7 @@ CI runs this on every push/PR that touches `T-HMI-PEPmonitor/` or `PEPitCompat/`
 
 | Feature | Implementation |
 |---|---|
-| Display (TFT_eSPI) | SDL2 window with 320x240 pixel buffer |
+| Display (panel) | SDL2 window with 320x240 pixel buffer (shim/sdl_panel.cpp) |
 | Touch (XPT2046) | SDL mouse events → touch coordinates |
 | Pressure sensor (HX711) | Keyboard-driven simulation (configurable keys) |
 | Joystick (I2C) | Keyboard-driven (arrow keys/WASD + Space/Enter) |
@@ -105,12 +104,12 @@ PEPitCompat/
 ├── CMakeLists.txt          # Build configuration
 ├── compat/                 # Header-only shims (intercept ESP32 includes)
 │   ├── Arduino.h           # Arduino core API + ESP-IDF stubs
-│   ├── TFT_eSPI.h          # Display → SDL2 renderer
 │   ├── SD_MMC.h            # SD card → POSIX filesystem
 │   └── ...                 # WiFi, BLE, NVS, I2C stubs
 ├── shim/                   # Implementation source files (.cpp)
 │   ├── main.cpp            # Entry point: CLI, SDL init, setup()/loop()
 │   ├── display.cpp         # SDL2 window + pixel buffer
+│   ├── sdl_panel.cpp       # Host panel driver (pixel buffer + present)
 │   ├── filesystem.cpp      # POSIX file operations
 │   └── ...                 # Touch, sensor, joystick, prefs, etc.
 ├── src/                    # → symlink to ../T-HMI-PEPmonitor/src/
@@ -118,7 +117,7 @@ PEPitCompat/
 │   ├── ArduinoJson/        # JSON parsing for prefs
 │   ├── EspLuaEngine/       # Lua scripting (includes Lua 5.4.7)
 │   ├── base64_arduino/     # Base64 encoding for prefs dump
-│   └── TFT_eSPI/           # Display library (custom SDL2 processor)
+│   └── gfx2d/              # → symlink to ../T-HMI-PEPmonitor/lib/gfx2d
 ├── data/                   # Default SD card contents for testing
 │   ├── profiles.ini        # Test profile definitions
 │   ├── systemConfig.ini    # System config (simulation enabled)
@@ -133,9 +132,6 @@ PEPitCompat/
 - **`src/` is a symlink** to `../T-HMI-PEPmonitor/src/`. You must clone the sibling
   `T-HMI-PEPmonitor` repo in the same parent directory, or adjust the symlink target.
 - **No `.gitmodules`** — third-party libraries must be cloned manually (see Quick Start above).
-- **TFT_eSPI** requires a custom `Processors/TFT_eSDL.cpp` file provided by this project.
-  After cloning Bodmer's upstream repo, copy `third_party/TFT_eSPI/Processors/TFT_eSDL.cpp`
-  and `TFT_eSDL.h` from this project into the cloned repo, or use the pre-configured copy.
 - The `data/` directory is committed with default config files for immediate testing.
 
 ## System Dependencies

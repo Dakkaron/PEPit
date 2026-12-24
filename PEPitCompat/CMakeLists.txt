@@ -27,17 +27,7 @@ set(SHIM_LIB_SOURCES
     shim/thread.cpp
     shim/instances.cpp
     shim/appinit.cpp
-)
-
-# ============================================================
-# Real TFT_eSPI library sources (with our custom SDL2 processor)
-# ============================================================
-
-# TFT_eSPI.cpp #include-s its own extensions (Sprite.cpp, Button.cpp, Touch.cpp, etc.)
-# so they must NOT be listed here — only the main .cpp and our custom processor.
-set(TFT_ESPI_SOURCES
-    third_party/TFT_eSPI/TFT_eSPI.cpp
-    third_party/TFT_eSPI/Processors/TFT_eSDL.cpp
+    shim/sdl_panel.cpp
 )
 
 # ============================================================
@@ -123,14 +113,13 @@ set(GFX2D_SOURCES
 )
 
 # ============================================================
-# Shared core library: shims + real TFT_eSPI + original sources + Lua
+# Shared core library: shims + original sources + Lua
 #
 # Linked by both the app executable and the test executable.
 # ============================================================
 
 add_library(pepit_core STATIC
     ${SHIM_LIB_SOURCES}
-    ${TFT_ESPI_SOURCES}
     ${GFX2D_SOURCES}
     ${ORIGINAL_SOURCES}
     ${LUA_SOURCES}
@@ -140,8 +129,7 @@ add_library(pepit_core STATIC
 target_include_directories(pepit_core PUBLIC
     ${CMAKE_SOURCE_DIR}/compat                                    # 1. Shims (highest priority — intercept ESP32 headers)
     ${CMAKE_SOURCE_DIR}/shim                                      # 2. Shim implementation headers (internal)
-    ${CMAKE_SOURCE_DIR}/third_party/TFT_eSPI                     # 3. Real TFT_eSPI lib root (User_Setup_Select.h, Processors/, etc.)
-    ${CMAKE_SOURCE_DIR}/third_party/gfx2d                        # 3b. gfx2d unified 2D engine
+    ${CMAKE_SOURCE_DIR}/third_party/gfx2d                        # 3. gfx2d unified 2D engine
     ${CMAKE_SOURCE_DIR}/third_party/ArduinoJson                   # 4. ArduinoJson root (provides <ArduinoJson.h>)
     ${CMAKE_SOURCE_DIR}/third_party/ArduinoJson/src               # 5. ArduinoJson internals (<ArduinoJson/Array/...>)
     ${CMAKE_SOURCE_DIR}/third_party/EspLuaEngine/src             # 6. EspLuaEngine + Lua (provides lua-5.4.7/src/lua.hpp)
@@ -156,7 +144,6 @@ target_compile_definitions(pepit_core PUBLIC
     PEPIT_COMPAT                         # We are the Linux compat build (gates compat-only firmware code)
     LUA_USE_C89                          # Required by EspLuaEngine for C89-compatible Lua
     VERBOSE                              # Enable log_v (used by EspLuaEngine)
-    PROCESSOR_INCLUDE="Processors/TFT_eSDL.h"  # Tell TFT_eSPI to use our SDL2 processor
     DISABLE_ALL_LIBRARY_WARNINGS         # Suppress hardware-specific warnings
     ENGINE3D_OVERDRAW_STATS=1           # Host measurement build: raster write-count histogram (strip-streaming Phase 0 gate)
     GFX_BACKEND_SDL=1                   # gfx2d strip backend: sdl_tft_buffer + dirty-rect SDL present
@@ -177,25 +164,6 @@ add_executable(pepit_compat
 )
 
 target_link_libraries(pepit_compat PRIVATE pepit_core)
-
-# ============================================================
-# gfx2d golden capture (Phase 1 parity gate tooling)
-# Renders tests/golden_scenes.hpp through the fork -> tests/golden/*.rgb565
-# ============================================================
-
-add_executable(gfx2d_golden_capture
-    tools/gfx2d_golden_capture.cpp
-)
-
-target_include_directories(gfx2d_golden_capture PRIVATE
-    ${CMAKE_SOURCE_DIR}/tests
-)
-
-target_compile_definitions(gfx2d_golden_capture PRIVATE
-    GFX2D_FIXTURE_DIR="${CMAKE_SOURCE_DIR}/../SDCardContent/games/dragon/gfx"
-)
-
-target_link_libraries(gfx2d_golden_capture PRIVATE pepit_core)
 
 # NOTE: the app's setup()/loop() call graph references every module, so all
 # objects (and their global constructors) are pulled in from the archive.

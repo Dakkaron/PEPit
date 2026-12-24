@@ -33,9 +33,8 @@ bool gfxBackendOverlayRect(int32_t x, int32_t y, int32_t w, int32_t h,
 
 #include <cstring>
 
-// Host shim (Processors/TFT_eSDL.cpp): pixel buffer + full-frame present.
-extern uint16_t* sdl_tft_buffer;
-extern "C" void flushSDL(void);
+// Host panel driver (shim/sdl_panel.cpp): pixel buffer + full-frame present.
+#include "sdl_panel.hpp"
 
 namespace gfx2d {
 

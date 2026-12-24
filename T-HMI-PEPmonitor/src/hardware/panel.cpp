@@ -556,8 +556,8 @@ void panelInit() {
 
 #include <cstring>
 
-extern uint16_t* sdl_tft_buffer;  // Processors/TFT_eSDL.cpp
-extern bool sdl_invert;           // Processors/TFT_eSDL.h
+extern uint16_t* sdl_tft_buffer;  // shim/sdl_panel.hpp (host panel driver)
+extern bool sdl_invert;
 
 extern "C" bool panelPresentRectI80(int32_t x, int32_t y, int32_t w, int32_t h,
                                     const uint16_t* pixels) {

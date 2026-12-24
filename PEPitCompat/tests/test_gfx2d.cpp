@@ -2,8 +2,8 @@
  * PEPitCompat — gfx2d primitive parity gate (strip-streaming Phase 1)
  *
  * Renders tests/golden_scenes.hpp through gfx2d and memcmp's every frame
- * against the golden captured from the current TFT_eSPI fork
- * (tools/gfx2d_golden_capture). Byte-identical or fail.
+ * against the frozen golden frames in tests/golden (captured with the
+ * display fork before its removal). Byte-identical or fail.
  */
 
 #include "catch_amalgamated.hpp"
@@ -21,7 +21,7 @@
 #include "gfx_backend.h"
 #include "SD_MMC.h"
 #include "sdHandler.h"
-#include "TFT_eSPI.h"
+#include "sdl_panel.hpp"
 #include "engine3d.hpp"
 #include "hardware/MyFont.h"  // Font5x7Fixed (const => internal linkage per TU)
 #include "golden_scenes.hpp"
@@ -129,7 +129,7 @@ std::vector<uint16_t> loadGolden(const std::string& name) {
   std::string path = std::string(GFX2D_GOLDEN_DIR) + "/" + name + ".rgb565";
   FILE* f = fopen(path.c_str(), "rb");
   if (!f) {
-    FAIL("golden file missing: " + path + " — run tools/gfx2d_golden_capture");
+    FAIL("golden file missing: " + path + " — frozen goldens are committed in tests/golden");
   }
   std::vector<uint16_t> buf((size_t)320 * 240);
   size_t got = fread(buf.data(), 2, buf.size(), f);

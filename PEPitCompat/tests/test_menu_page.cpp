@@ -23,7 +23,7 @@
 #include "games/games.h"
 #include "constants.h"
 #include "hardware/MyFont.h"
-#include "TFT_eSPI.h"
+#include "sdl_panel.hpp"
 #include "engine3d.hpp"
 #include "updateHandler.h"
 #include "systemconfig.h"

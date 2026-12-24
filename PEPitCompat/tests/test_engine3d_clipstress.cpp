@@ -4,7 +4,7 @@
 #include "catch_amalgamated.hpp"
 
 #include "Arduino.h"
-#include "TFT_eSPI.h"
+#include "sdl_panel.hpp"
 #include "engine3d.hpp"
 #include "test_helpers.h"
 

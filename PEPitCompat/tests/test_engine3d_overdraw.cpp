@@ -26,7 +26,7 @@
 #include <string>
 
 #include "Arduino.h"
-#include "TFT_eSPI.h"
+#include "sdl_panel.hpp"
 #include "engine3d.hpp"
 #include "dragon_scene.hpp"
 

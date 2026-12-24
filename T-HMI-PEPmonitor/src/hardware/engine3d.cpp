@@ -1134,7 +1134,7 @@ int16_t loadTexture3D(String path) {
   for (int16_t i = 0; i < TEXTURE3D_LIMIT; i++) {
     if (textures3D[i].inUse) continue;
     // gfx2d parses the BMP into an internal-RAM-preferred buffer (no
-    // TFT_eSprite); mask 0x0000 matches the fork loadBmpAnim TFT_BLACK default.
+    // fork sprite); mask 0x0000 matches the fork loadBmpAnim TFT_BLACK default.
     uint16_t* pixels = nullptr;
     int16_t w = 0, h = 0;
     if (!gfx2d::gfxLoadBmpPixels(path.c_str(), 0, 0x0000, allocTexturePixels,

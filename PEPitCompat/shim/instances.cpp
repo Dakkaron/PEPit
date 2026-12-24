@@ -6,7 +6,6 @@
  */
 
 #include "Arduino.h"
-#include "TFT_eSPI.h"
 #include "WiFi.h"
 #include "SPI.h"
 #include "SD.h"
@@ -25,7 +24,6 @@ NuSerialClass NuSerial;
 UpdateClass Update;
 TwoWire Wire;
 ESPClass ESP;
-TFT_eSPI tft = TFT_eSPI();
 
 // ESP32-targz FS stub instance
 FS tarGzFS;

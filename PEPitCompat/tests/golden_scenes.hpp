@@ -10,8 +10,8 @@
 
 // Scene ops are interpreted identically by two runners — this is the parity
 // gate (spec §7 Phase 1):
-//   tools/gfx2d_golden_capture.cpp  renders via the TFT_eSPI fork  -> golden
-//   tests/test_gfx2d.cpp            renders via gfx2d              -> memcmp
+//   tests/golden/*.rgb565   frozen frames captured with the display fork
+//   tests/test_gfx2d.cpp    renders via gfx2d              -> memcmp
 // Scenes start with a white fillScreen so any unwritten pixel is detectable.
 
 enum GfxOpKind : uint8_t {

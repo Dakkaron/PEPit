@@ -31,7 +31,7 @@
 #include "gfx_backend.h"
 #include "games/games.h"
 #include "games/gameLua.h"
-#include "TFT_eSPI.h"
+#include "sdl_panel.hpp"
 #include "engine3d.hpp"
 #include "hardware/gfxHandler.hpp"
 #include "hardware/MyFont.h"  // Font5x7Fixed (const => internal linkage per TU)

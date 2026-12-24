@@ -19,7 +19,7 @@ static String racerGamePath;
 static String racerGameIniPath;
 
 // gfx2d sprite slots for the race assets — the only sprite storage (the fork
-// TFT_eSprite mirrors are gone). Slots are allocated once per game load and
+// sprite mirrors are gone). Slots are allocated once per game load and
 // kept for the process lifetime; the load sites reload them in place
 // (gfxSpriteLoad* frees the old pixels first). The gfx2d pool has no
 // per-game ownership, so a finished game's slots stay claimed until it loads
@@ -43,7 +43,7 @@ static void allocRaceGfxSlots() {
   for (int16_t i = 0; i < 5; i++) nitroEffectGfxSlot[i] = run >= 0 ? run + i : -1;
 }
 
-// Sprite dimensions: the fork read width()/height() off its TFT_eSprite; the
+// Sprite dimensions: the fork read width()/height() off its sprites; the
 // slot carries the same w/h (the two loaders are golden-proven identical).
 // gfxSpriteAt resolves out-of-range handles to an empty record, so a failed
 // claim reads 0 — the fork's uncreated-sprite value.

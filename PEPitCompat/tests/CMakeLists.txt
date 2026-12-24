@@ -28,10 +28,7 @@ add_executable(pepit_tests
     test_engine3d_overdraw.cpp
     test_engine3d_strip.cpp
     test_gfx2d.cpp
-    test_native_ops_parity.cpp
-    test_sprite_load_parity.cpp
     test_system_stats.cpp
-    test_groundtruth.cpp
     test_engine3d_clipstress.cpp
     test_lua_recorder.cpp
     test_lua_game_frame.cpp
