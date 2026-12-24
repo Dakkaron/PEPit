@@ -50,15 +50,12 @@ extern ForkTextState forkText;
 #define HIDDEN_GAME_ID -2
 
 void initGfxHandler();
-bool getBmpDimensions(String filename, int16_t* w, int16_t* h);
 bool loadBmp(DISPLAY_T* display, String filename);
 bool loadBmp(DISPLAY_T* display, String filename, uint8_t options);
 bool loadBmp(DISPLAY_T* display, String filename, uint8_t options, uint16_t maskingColor);
 bool loadBmpAnim(DISPLAY_T** display, String filename, uint8_t animFrames);
 bool loadBmpAnim(DISPLAY_T** display, String filename, uint8_t animFrames, uint8_t options);
 bool loadBmpAnim(DISPLAY_T** displays, String filename, uint8_t animFrames, uint8_t options, uint16_t maskingColor);
-void fillTriangle(DISPLAY_T* display, int32_t x0, int32_t y0, int32_t x1, int32_t y1, int32_t x2, int32_t y2, uint16_t color);
-void fillQuad(DISPLAY_T* display, int32_t x0, int32_t y0, int32_t x1, int32_t y1, int32_t x2, int32_t y2, int32_t x3, int32_t y3, uint16_t color);
 void drawSprite(DISPLAY_T* display, TFT_eSprite* sprite, int32_t dstX, int32_t dstY, int32_t maskingColor, float alpha, int32_t srcX=0, int32_t srcY=0, int32_t srcW=-1, int32_t srcH=-1, int32_t flags=0);
 void drawSpriteScaled(DISPLAY_T* display, TFT_eSprite* sprite, Vector2D* position, Vector2D* scale, uint32_t flags, uint16_t maskColor, int16_t frameWidth, int16_t frameHeight, int16_t frameNr, float alpha);
 void drawSpriteScaled(DISPLAY_T* display, TFT_eSprite* sprite, Vector2D* position, Vector2D* scale, uint32_t flags, uint16_t maskColor);
@@ -78,7 +75,6 @@ void printShaded(ForkTextState* display, String text);
 void recordTextLines(const String& message, int32_t x, int32_t y, uint32_t color,
                      uint8_t size, uint8_t layer);
 void drawSystemStats();
-bool checkButton(int16_t x, int16_t y, int16_t w, int16_t h);
 int16_t displayProfileSelection(ForkTextState* display, uint16_t nr, String* errorMessage);
 int16_t displayGameSelection(ForkTextState* display, uint16_t nr, uint32_t requiredTaskTypes, String* errorMessage);
 bool displayGameDescription(ForkTextState* display, String gamePath);

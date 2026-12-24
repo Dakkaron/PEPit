@@ -281,7 +281,6 @@ static int32_t fbW3D = 0, fbH3D = 0;
  * points fb3D at the strip buffer and writes band-local rows; triangles
  * reject against the band via the syStart/syEnd clamp in rasterTriPart3D. */
 static int32_t bandY03D = 0, bandY13D = 0x7FFFFFFF;
-static bool stripMode3D = false;
 // Recorder-mode deferred frame: RenderWorld updated only; the strip loop
 // runs at frame end (blitWorld3DFrame3D) so OVER ops recorded after the
 // RenderWorld call composite into the strips too (spec 4.1 steps 3-7).
@@ -342,8 +341,6 @@ static World3DPerf3D perf3D = {};
 static World3DPerf3D perf3DReportBase3D = {};
 static uint32_t perf3DReportMs3D = 0;
 static int64_t w3dPerfFrameT3D = 0;
-
-static const char* w3dBlitMode3D = "sync";
 
 static void setupDefaultCamera3D() {
   memset(cameras3D, 0, sizeof(cameras3D));
@@ -1948,7 +1945,6 @@ void resetWorld3D() {
   memset(planes3D, 0, sizeof(planes3D));
   ambient3D[0] = 0.5f; ambient3D[1] = 0.5f; ambient3D[2] = 0.5f;
   drawCount3D = 0;
-  stripMode3D = false;  // strip streaming is a per-game setting, like the viewport
   zBufEnabled3D = true;  // spec 4.5: early-Z defaults ON, re-armed per world reset
   setWorld3DViewport3D(0, 0, 0, 0); // viewport is a per-game setting
   setupDefaultCamera3D();
@@ -2125,11 +2121,11 @@ void reportWorld3DFrame3D(int32_t pushUs) {
   // "other" is the part of the frame loop the engine timers do not cover:
   // Lua VM, HUD drawing, sprite fill, sensor reads, doSystemTasks delay.
   double otherMs = frameMs - d.updateUs / 1000.0 / f - d.drawUs / 1000.0 / f;
-  if (strcmp(w3dBlitMode3D, "sync") == 0) otherMs -= d.pushUs / 1000.0 / f;
-  Serial.printf("engine3d perf: %.1f fps  update=%.2fms  draw=%.2fms  blit=%.2fms(%s)"
+  otherMs -= d.pushUs / 1000.0 / f;
+  Serial.printf("engine3d perf: %.1f fps  update=%.2fms  draw=%.2fms  blit=%.2fms(sync)"
                 "  other=%.2fms  gap=%.2fms  update parts: xf=%.2f face=%.2f bucket=%.2f grid=%.2f\n",
                 f / windowMs, d.updateUs / 1000.0 / f, d.drawUs / 1000.0 / f, d.pushUs / 1000.0 / f,
-                w3dBlitMode3D, otherMs, d.gapUs / 1000.0 / f,
+                otherMs, d.gapUs / 1000.0 / f,
                 d.xfUs / 1000.0 / f, d.faceUs / 1000.0 / f, d.bucketUs / 1000.0 / f, d.gridUs / 1000.0 / f);
   Serial.printf("engine3d perf: verts=%.0f  tris=%.0f  clipped=%.0f  spans=%.0f  px=%.0f  gridcells=%.0f  gappx=%.0f  sensor=%.2fms (per frame)\n",
                 d.vertsTransformed / f, d.trisSubmitted / f, d.trisClipped / f, d.spans / f, d.pixels / f,
@@ -4849,11 +4845,25 @@ static bool ensureStripBufs3D(int32_t w) {
   return true;
 }
 
+// Recorder overflow drops ops silently (a visible glitch with no trace);
+// surface the per-frame drop count, throttled to once per second.
+static void warnRecorderDrops3D() {
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  if (!rec.pool || rec.dropped == 0) return;
+  static uint32_t lastWarnMs3D = 0;
+  uint32_t now = millis();
+  if (lastWarnMs3D != 0 && now - lastWarnMs3D < 1000) return;
+  lastWarnMs3D = now;
+  Serial.printf("engine3d: dropped %lu recorder ops this frame (budget/pool exceeded)\n",
+                (unsigned long)rec.dropped);
+}
+
 /* Phase 3 strip compositor: per band, fill BG (FillSprite→BG), rasterize the
  * bucket walk clipped to the band, present the strip. No full framebuffer, no
  * coverage mask/gap fill — the BG fill makes every strip pixel valid. 2D
  * UNDER/OVER replay hooks land with the recorder wiring (Phase 4). */
 static void drawWorld3DStrip3D() {
+  warnRecorderDrops3D();
   int64_t perfT0 = perf3DEnabled ? esp_timer_get_time() : 0;
   // Fixed panel geometry (presentStrip3D assumes width 320 too); the host tft
   // is never rotated to panel orientation, so the constants are the geometry.
@@ -4897,6 +4907,7 @@ static void drawWorld3DStrip3D() {
 void presentRecordedFrame3D() {
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   if (!rec.pool || rec.cmdCount == 0) return;
+  warnRecorderDrops3D();
   const int32_t w = 320, h = 240;  // fixed panel; presentStrip3D assumes width 320
   if (!ensureStripBufs3D(w)) return;
   const uint32_t allLayers = gfx2d::GFX2D_PASS_UNDER | gfx2d::GFX2D_PASS_OVER;
@@ -4907,10 +4918,6 @@ void presentRecordedFrame3D() {
     gfx2d::gfxReplay(rec, t, allLayers, y0);
     presentStrip3D(y0, y1 - y0, stripBuf3D);
   }
-}
-
-void setWorld3DStrip3D(bool enabled) {
-  stripMode3D = enabled;
 }
 
 void deferWorld3DFrame3D() {

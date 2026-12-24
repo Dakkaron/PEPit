@@ -226,7 +226,6 @@ All colors are 16-bit RGB565 values (same as ESP32):
 | `drawLine(x0,y0,x1,y1,color)` | Bresenham line algorithm | Arbitrary line drawing — ✅ DONE |
 | `drawCircle(x,y,r,color)` | Midpoint circle algorithm | Circle outline only — ✅ DONE |
 | `pushImage(x,y,w,h,buf,mask)` | Blit pixel buffer with transparency | maskColor = transparent color — ✅ DONE |
-| `pushSpriteFast(x,y)` | Copy sprite buffer to screen | Fast path, no transparency — ✅ DONE |
 | `setTextSize(n)` | Record text size multiplier | 1 = normal, 2 = double height — ✅ DONE |
 | `setCursor(x,y)` | Record cursor position | For print/println — ✅ DONE |
 | `print(val)` | Render text at cursor | Supports String, int, const char* — ✅ DONE |
@@ -250,7 +249,6 @@ All colors are 16-bit RGB565 values (same as ESP32):
 | `width()`, `height()` | Return buffer dimensions | Used for transform calculations — ✅ DONE |
 | `fillSprite(color)` | Fill entire sprite buffer | Like fillScreen but for sprite — ✅ DONE |
 | `pushSprite(x,y)` | Blit to parent display | With cursor-based positioning — ✅ DONE |
-| `pushSpriteFast(x,y)` | Fast blit to parent display | Direct memcpy, no transparency — ✅ DONE |
 | `pushToSprite(target,x,y,mask)` | Blit to another sprite with transparency | For compositing sprites — ✅ DONE |
 | `pushToSprite(target,x,y)` | Blit to another sprite (no mask) | Default mask=0 — ✅ DONE |
 | `pushToSprite(target,dx,dy,sx,sy,w,h,mask)` | Blit region with transparency | Source rect + mask — ✅ DONE |

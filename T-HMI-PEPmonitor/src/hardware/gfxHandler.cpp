@@ -34,13 +34,6 @@
 #define SELECTION_MODE_GAME 2
 #define SELECTION_MODE_DONE 3
 
-#define swap(x, y) do \
-  { unsigned char swap_temp[sizeof(x) == sizeof(y) ? (signed)sizeof(x) : -1]; \
-    memcpy(swap_temp, &y, sizeof(x)); \
-    memcpy(&y, &x, sizeof(x)); \
-    memcpy(&x, swap_temp, sizeof(x)); \
-  } while(0)
-
 TFT_eSPI tft = TFT_eSPI();
 ForkTextState forkText;
 #define SYSTEM_STATS_SPRITE_COUNT 6
@@ -158,35 +151,6 @@ static void parseBitmapLine(File* bmpFS, uint8_t* lineBuffer, uint16_t bytesPerP
   if (padding) {
     bmpFS->read((uint8_t*)tptr, padding);
   }
-}
-
-bool getBmpDimensions(String filename, int16_t* w, int16_t* h) {
-  File bmpFS;
-  bmpFS = SD_MMC.open(filename);
-
-  if (!bmpFS)
-  {
-    Serial.print("File not found: ");
-    Serial.println(filename);
-    Serial.println("#");
-    return false;
-  }
-  uint16_t headerBytes = read16(bmpFS);
-  if (headerBytes == 0x4D42) {
-    read32(bmpFS);
-    read32(bmpFS);
-    read32(bmpFS);
-    read32(bmpFS);
-    *w = read32(bmpFS);
-    *h = read32(bmpFS);
-  } else {
-    Serial.print("Wrong file format: ");
-    Serial.println(headerBytes);
-    bmpFS.close();
-    return false;
-  }
-  bmpFS.close();
-  return true;
 }
 
 bool loadBmp(DISPLAY_T* display, String filename) {
@@ -320,41 +284,6 @@ bool loadBmpAnim(DISPLAY_T** displays, String filename, uint8_t animFrames, uint
   }
   bmpFS.close();
   return true;
-}
-
-void fillTriangle(DISPLAY_T* display, int32_t x0, int32_t y0, int32_t x1, int32_t y1, int32_t x2, int32_t y2, uint16_t color) {
-  fillQuad(display, x0, y0, x1, y1, x2, y2, x2, y2, color);
-}
-
-void fillQuad(DISPLAY_T* display, int32_t x0, int32_t y0, int32_t x1, int32_t y1, int32_t x2, int32_t y2, int32_t x3, int32_t y3, uint16_t color) {
-  if (y0 < y1) { swap(y0, y1); swap(x0, x1); }
-  if (y2 < y3) { swap(y2, y3); swap(x2, x3); }
-  if (y0 < y2) { swap(y0, y2); swap(x0, x2); }
-  if (y1 < y2) { swap(y1, y2); swap(x1, x2); }
-  int32_t x4 = x0 + (x2 - x0) * (y1 - y0) / (y2 - y0);
-  int32_t x5 = x1 + (x3 - x1) * (y2 - y1) / (y3 - y1);
-  if ((x5 > x2) == (x4 > x1)) {
-    swap(x2, x5);
-  }
-  int32_t y, a, b;
-  for (y = y0; y <= y1; y++) {
-    a = x0 + (x4 - x0) * (y - y0) / (y1 - y0);
-    b = x0 + (x1 - x0) * (y - y0) / (y1 - y0);
-    if (a > b) swap(a, b);
-    display->drawFastHLine(a, y, b-a, color);
-  }
-  for (; y <= y2; y++) {
-    a = x4 + (x2 - x4) * (y - y1) / (y2 - y1);
-    b = x1 + (x5 - x1) * (y - y1) / (y2 - y1);
-    if (a > b) swap(a, b);
-    display->drawFastHLine(a, y, b-a, color);
-  }
-  for (; y <= y3; y++) {
-    a = x2 + (x3 - x2) * (y - y2) / (y3 - y2);
-    b = x5 + (x3 - x5) * (y - y2) / (y3 - y2);
-    if (a > b) swap(a, b);
-    display->drawFastHLine(a, y, b-a, color);
-  }
 }
 
 void drawSprite(DISPLAY_T* display, TFT_eSprite* sprite, int32_t dstX, int32_t dstY, int32_t maskingColor, float alpha, int32_t srcX, int32_t srcY, int32_t frameW, int32_t frameH, int32_t flags) {
@@ -1506,10 +1435,6 @@ void drawSystemStats() {
     }
   }
   g_statsState.lastMs = ms;
-}
-
-bool checkButton(int16_t x, int16_t y, int16_t w, int16_t h) {
-  return isTouchInZone(x, y, w, h);
 }
 
 

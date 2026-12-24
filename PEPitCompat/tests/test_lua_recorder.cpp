@@ -108,9 +108,8 @@ TEST_CASE("lua recorder: direct draw vs band-clipped record/replay parity",
   RefFrame A;
   ForkTextGuard g;
 
-  // Strip mode on for both passes: RenderWorld renders the (empty) world to
-  // strips presented to the host SDL buffer — symmetric, frame untouched.
-  setWorld3DStrip3D(true);
+  // RenderWorld renders the (empty) world to strips presented to the host
+  // SDL buffer — symmetric, frame untouched.
 
   // Pass A: direct primitive draws mirroring kScript op-for-op. The wrappers
   // record unconditionally now, so the text state changes mirror onto forkText
@@ -172,7 +171,6 @@ TEST_CASE("lua recorder: direct draw vs band-clipped record/replay parity",
           std::vector<uint16_t>(sdl_tft_buffer, sdl_tft_buffer + (size_t)kW * kH),
           "direct vs deferred strip composite");
 
-  setWorld3DStrip3D(false);
 }
 
 TEST_CASE("lua recorder: Print/Println record a TEXT op at the cursor",
@@ -271,7 +269,6 @@ TEST_CASE("lua recorder: sprite blit parity (plain/scaled/xform + offscreen targ
   }
 
   RefFrame A;
-  setWorld3DStrip3D(true);
 
   const char* script =
       "FillSprite(0x0000)\n"
@@ -320,7 +317,6 @@ TEST_CASE("lua recorder: sprite blit parity (plain/scaled/xform + offscreen targ
           std::vector<uint16_t>(sdl_tft_buffer, sdl_tft_buffer + (size_t)kW * kH),
           "sprite blits: full-frame replay vs strip-present");
 
-  setWorld3DStrip3D(false);
 }
 
 TEST_CASE("lua recorder: native Mode7/Race op parity (full-frame + band-clipped)",
@@ -336,7 +332,6 @@ TEST_CASE("lua recorder: native Mode7/Race op parity (full-frame + band-clipped)
   }
 
   RefFrame A, C;
-  setWorld3DStrip3D(true);
 
   const char* script =
       "FillSprite(0x0000)\n"
@@ -390,5 +385,4 @@ TEST_CASE("lua recorder: native Mode7/Race op parity (full-frame + band-clipped)
   compare(A.px, C.px,
           "native ops: full-frame replay vs band-clipped replay");
 
-  setWorld3DStrip3D(false);
 }

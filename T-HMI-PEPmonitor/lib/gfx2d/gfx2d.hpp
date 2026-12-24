@@ -179,7 +179,7 @@ enum Gfx2DOp : uint8_t {
   GFX2D_OP_BLIT_XFORM,
   GFX2D_OP_TEXT,
   GFX2D_OP_SHADED_TEXT = 13,  // shadow grid + main text (fork printShaded)
-  GFX2D_OP_MODE7 = 16,  // reserved: Phase 4 native ports (Q4)
+  GFX2D_OP_MODE7 = 16,  // Phase 4 native ports (Q4)
   GFX2D_OP_RACE_OUTDOOR,
   GFX2D_OP_RACE_TUNNEL,
 };
@@ -194,11 +194,6 @@ struct Gfx2DRecorder {
   uint32_t cmdCount = 0;
   uint32_t strUsed = 0;
   uint32_t dropped = 0;  // commands dropped on overflow
-  // OVER-layer bbox, tracked at record time: the strip presenter re-presents
-  // only bands intersecting it. overFull = an OVER BG widens it to the frame.
-  bool overAny = false;
-  bool overFull = false;
-  int32_t ox0 = 0, oy0 = 0, ox1 = 0, oy1 = 0;
 };
 
 bool gfxRecorderInit(Gfx2DRecorder& r, uint32_t cmdBytes, uint32_t strBytes);
@@ -293,12 +288,6 @@ void gfxReplay(const Gfx2DRecorder& r, Target& t, uint32_t layerMask,
 Gfx2DRecorder& gfx2dAppRecorder();
 bool gfx2dAppRecorderAttach(uint32_t cmdBytes, uint32_t strBytes);
 void gfx2dAppRecorderRelease();
-
-// Conservative bounding box of the OVER-layer commands in the list (full
-// target coordinates). Returns false when no OVER command exists. Text gets
-// a generous box from the 5x7 font metrics; unknown ops widen to full frame.
-bool gfx2dOverBBox(const Gfx2DRecorder& r, int32_t w, int32_t h,
-                   int32_t& x0, int32_t& y0, int32_t& x1, int32_t& y1);
 
 }  // namespace gfx2d
 

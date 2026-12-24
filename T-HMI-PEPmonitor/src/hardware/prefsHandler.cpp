@@ -341,7 +341,12 @@ bool restorePrefsBackup() {
   initChunkedLineReader(&reader, &file);
 
   char* buffer = (char*)heap_caps_malloc(PREFS_BUFFER_LENGTH, MALLOC_CAP_SPIRAM);
-  
+  if (buffer == nullptr) {
+    Serial.println("Could not allocate prefs restore buffer.");
+    file.close();
+    return false;
+  }
+
   while (true) {
     int32_t readBytes = readUntil(&reader, '~', buffer, PREFS_BUFFER_LENGTH-1);
     if (readBytes <= 0) {
@@ -399,11 +404,15 @@ bool restorePrefsBackup() {
         break;
       case NVS_TYPE_STR: {
         char* strBuffer = (char*)heap_caps_malloc(bufferSize, MALLOC_CAP_SPIRAM);
-        int32_t strLen = decode_base64((unsigned char*)buffer, (unsigned char*)strBuffer);
-        strBuffer[strLen] = 0;
-        prefs.putString(key, String(strBuffer));
-        free(strBuffer);
-        Serial.print(prefs.getString(key));
+        if (strBuffer) {
+          int32_t strLen = decode_base64((unsigned char*)buffer, (unsigned char*)strBuffer);
+          strBuffer[strLen] = 0;
+          prefs.putString(key, String(strBuffer));
+          free(strBuffer);
+          Serial.print(prefs.getString(key));
+        } else {
+          Serial.print("(string allocation failed)");
+        }
         break;
       }
       case NVS_TYPE_BLOB: {

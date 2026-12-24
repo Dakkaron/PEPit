@@ -296,7 +296,6 @@ void drawManometerModeDisplay() {
 // the per-strip BG fill, so no separate frame fill happens here.
 static void drawInhalationDisplayRecorded() {
   gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
-  setWorld3DStrip3D(true);
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   gfx2d::gfxRecorderReset(rec);
   String errorMessage;
@@ -326,7 +325,6 @@ static void drawInhalationDisplayRecorded() {
   doSystemTasks();
   blitWorld3DFrame3D();
   gfx2d::gfxRecorderReset(rec);
-  setWorld3DStrip3D(false);
 }
 
 void drawInhalationDisplay() {
@@ -366,7 +364,6 @@ static void drawInhaleExhaleIconsRecorded(BlowData* blowData) {
 // snapshots equal what the legacy drawString/print would have used.
 static void drawPEPDisplayRecorded() {
   gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
-  setWorld3DStrip3D(true);
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   gfx2d::gfxRecorderReset(rec);
   String errorMessage;
@@ -408,7 +405,6 @@ static void drawPEPDisplayRecorded() {
   doSystemTasks();
   blitWorld3DFrame3D();
   gfx2d::gfxRecorderReset(rec);
-  setWorld3DStrip3D(false);
 }
 
 void drawPEPDisplay() {
@@ -420,7 +416,6 @@ void drawPEPDisplay() {
 // (L_BASELINE placement, proven pixel-identical by the manometer migration).
 static void drawTrampolineDisplayRecorded() {
   gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
-  setWorld3DStrip3D(true);
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   gfx2d::gfxRecorderReset(rec);
   String errorMessage;
@@ -445,7 +440,6 @@ static void drawTrampolineDisplayRecorded() {
   doSystemTasks();
   blitWorld3DFrame3D();
   gfx2d::gfxRecorderReset(rec);
-  setWorld3DStrip3D(false);
 }
 
 void drawTrampolineDisplay() {

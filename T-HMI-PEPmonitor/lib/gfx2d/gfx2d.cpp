@@ -301,9 +301,13 @@ void fillTriangle(Target& t, int32_t x0, int32_t y0, int32_t x1, int32_t y1,
 
 namespace {
 Sprite g_sprites[GFX2D_SPRITE_LIMIT];
+// Out-of-range handles resolve here instead of OOB memory: blits no-op on
+// null pixels and frees are no-ops, so a bad recorded slot degrades silently.
+Sprite g_emptySprite;
 }
 
 Sprite& gfxSpriteAt(int16_t handle) {
+  if (handle < 0 || handle >= GFX2D_SPRITE_LIMIT) return g_emptySprite;
   return g_sprites[handle];
 }
 
@@ -1060,7 +1064,6 @@ void gfxDrawString(Target& t, const char* string, int32_t poX, int32_t poY, cons
   uint16_t n = 0;
   while (n < len) {
     uint16_t uniCode = gfxDecodeUTF8(string, &n, len - n);
-    if (!uniCode) break;
     sumX += gfxDrawChar(t, uniCode, poX + sumX, poY, style);
   }
 }

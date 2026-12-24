@@ -224,8 +224,7 @@ void presentRecordedFrame3D();
 // Phase 3 strip streaming (spec 4.1): render the 3D world as horizontal
 // strips (BG fill + band-clipped raster + present) — no full framebuffer,
 // no coverage mask/gap fill. setWorld3DBG3D is the FillSprite→BG color
-// (logical RGB565).
-void setWorld3DStrip3D(bool enabled);
+// (logical RGB565). Strip mode is the only render path.
 // Recorder-mode deferred frame: mark the 3D frame pending; the strip loop
 // runs at the next blitWorld3DFrame3D so OVER ops recorded after the
 // RenderWorld call composite into the strips too (spec 4.1).

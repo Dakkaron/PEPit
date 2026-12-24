@@ -153,11 +153,11 @@ SDL2 renders to window (320x240 or 640x480 with --scale 2)
 **What the original code uses:**
 - TFT_eSPI: constructor, init(), fillScreen, setRotation, setSwapBytes, writecommand,
   fillRect, drawRect, drawFastHLine, drawLine, drawCircle, pushImage (with/without mask),
-  pushSprite/pushSpriteFast, text rendering (setTextSize, setCursor, print/println,
+  pushSprite, text rendering (setTextSize, setCursor, print/println,
   drawString with datum alignment), setTextColor, setTextDatum, getTextDatum, setFreeFont,
   invertDisplay, width/height, getBuffer
 - TFT_eSprite: constructor(TFT_eSPI*), setColorDepth, createSprite (with/without options),
-  deleteSprite, created, width/height, fillSprite, pushSprite/pushSpriteFast,
+  deleteSprite, created, width/height, fillSprite, pushSprite,
   pushToSprite (with mask), getPointer/get16BitBuffer, frameBuffer, setSwapBytes,
   all drawing primitives (fillRect, drawLine, etc.), text rendering
 

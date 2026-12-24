@@ -32,13 +32,11 @@ std::vector<uint16_t> captureStrip(bool zbuf) {
     initSDLBuffer();
     REQUIRE(sdl_tft_buffer != nullptr);
     memset(sdl_tft_buffer, 0xCD, (size_t)320 * 240 * sizeof(uint16_t));
-    setWorld3DStrip3D(true);
     setWorld3DBG3D(0x0000);
     setWorld3DZBuffer3D(zbuf);
     updateWorld3D();
     drawWorld3D();
     setWorld3DZBuffer3D(false);
-    setWorld3DStrip3D(false);
     std::vector<uint16_t> fb((size_t)320 * 240);
     memcpy(fb.data(), sdl_tft_buffer, fb.size() * sizeof(uint16_t));
     return fb;

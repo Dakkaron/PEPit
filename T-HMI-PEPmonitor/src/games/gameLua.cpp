@@ -507,6 +507,7 @@ static int lua_wrapper_drawSprite(lua_State* luaState) {
     } else {
       int32_t sw = spriteMetadata[handle].frameW;
       int32_t sh = spriteMetadata[handle].frameH;
+      if (sw <= 0 || sh <= 0) return 0;
       int32_t cols = gfx2d::gfxSpriteAt(handle).w / sw;
       int32_t col = frame % cols;
       int32_t row = frame / cols;
@@ -548,6 +549,7 @@ static int lua_wrapper_drawSprite(lua_State* luaState) {
   } else {
     int32_t sw = spriteMetadata[handle].frameW;
     int32_t sh = spriteMetadata[handle].frameH;
+    if (sw <= 0 || sh <= 0) return 0;
     int32_t cols = spr.w / sw;
     int32_t col = frame % cols;
     int32_t row = frame / cols;
@@ -1530,7 +1532,6 @@ static int lua_wrapper_renderWorld(lua_State* luaState) {
   // Recorder mode: update now, defer the strip loop to frame end
   // (blitWorld3DFrame3D) so OVER ops recorded after this call also
   // composite into the strips (spec 4.1).
-  setWorld3DStrip3D(true);  // re-arm after any resetWorld3D
   updateWorld3D();
   deferWorld3DFrame3D();
   return 0;

@@ -363,6 +363,25 @@ TEST_CASE("gfx2d recorder overflow drops commands and counts them", "[gfx2d][rec
   gfx2d::gfxRecorderFree(rec);
 }
 
+TEST_CASE("gfx2d text keeps drawing past a decoded code point 0 (fork parity)",
+          "[gfx2d][text]") {
+  gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
+  std::vector<uint16_t> a((size_t)320 * 240, 0), b((size_t)320 * 240, 0);
+  gfx2d::Target ta = gfx2d::makeTarget(a.data(), 320, 240);
+  gfx2d::Target tb = gfx2d::makeTarget(b.data(), 320, 240);
+  gfx2d::TextStyle style;
+  style.color = 0xFFFF;
+  style.bgColor = style.color;
+  style.size = 1;
+  style.datum = TL_DATUM;
+  // 0xC0 0x80 is an overlong encoding that decodes to code point 0; the
+  // fork's drawString draws nothing for it and continues with the rest.
+  // (Adjacent literals keep the hex escape from swallowing the "B".)
+  gfx2d::gfxDrawString(ta, "A\xC0\x80" "B", 10, 10, style);
+  gfx2d::gfxDrawString(tb, "AB", 10, 10, style);
+  REQUIRE(diffPixels(a, b) == 0);
+}
+
 TEST_CASE("gfx2d backend presents strips and overlays into the SDL buffer",
           "[gfx2d][backend]") {
   initSDLBuffer();

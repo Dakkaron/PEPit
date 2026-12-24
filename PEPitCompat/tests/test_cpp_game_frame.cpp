@@ -128,14 +128,6 @@ private:
   ForkTextState saved;
 };
 
-// A REQUIRE failure mid-frame must not leak strip mode into later tests
-// (same guard as test_lua_game_frame).
-struct LuaRecGuard {
-  ~LuaRecGuard() {
-    setWorld3DStrip3D(false);
-  }
-};
-
 void seedChromeFixtures(const std::filesystem::path& root) {
   const std::string icon = makeBlockBmp(16, 16, 255, 0, 0);
   for (const char* p : {"gfx/battery_low.bmp", "gfx/battery_half.bmp",
@@ -280,7 +272,6 @@ TEST_CASE("drawPEPDisplay recorded frame (race game, long blows) == full-frame r
   auto root = pepit_test::makeSdRoot("cpp_game_race");
   seedRaceFixtures(root);
   ForkTextGuard g;
-  LuaRecGuard recGuard;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
   String err;
@@ -348,7 +339,6 @@ TEST_CASE("drawPEPDisplay recorded frame (race game, short blows) == full-frame 
   auto root = pepit_test::makeSdRoot("cpp_game_race_short");
   seedRaceFixtures(root);
   ForkTextGuard g;
-  LuaRecGuard recGuard;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
   String err;
@@ -404,7 +394,6 @@ TEST_CASE("drawTrampolineDisplay recorded frame (race game) == full-frame replay
   auto root = pepit_test::makeSdRoot("cpp_game_race_tramp");
   seedRaceFixtures(root);
   ForkTextGuard g;
-  LuaRecGuard recGuard;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
   String err;

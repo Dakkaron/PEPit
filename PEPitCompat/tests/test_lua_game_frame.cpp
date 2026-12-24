@@ -108,13 +108,6 @@ private:
   ForkTextState saved;
 };
 
-// A REQUIRE failure mid-frame must not leak strip mode into later tests.
-struct LuaRecGuard {
-  ~LuaRecGuard() {
-    setWorld3DStrip3D(false);
-  }
-};
-
 // The game script: clears, shapes UNDER RenderWorld, text UNDER, then text
 // OVER; it sets its own text state and leaves a non-default datum behind.
 const char* kGameScript =
@@ -280,7 +273,6 @@ TEST_CASE("drawPEPDisplay recorded frame (Lua game) == full-frame replay",
   auto root = pepit_test::makeSdRoot("lua_game_pep");
   seedFixtures(root);
   ForkTextGuard g;
-  LuaRecGuard recGuard;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   // Earlier tests may have left luaDisplay bound to a since-destroyed sprite;
   // bind it to the fork text state (drawXXXGame_lua only binds when null).
@@ -391,7 +383,6 @@ TEST_CASE("drawTrampolineDisplay recorded frame (Lua game) == full-frame replay"
   auto root = pepit_test::makeSdRoot("lua_game_tramp");
   seedFixtures(root);
   ForkTextGuard g;
-  LuaRecGuard recGuard;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   luaDisplay = &forkText;
   luaFramebuffer = &forkText;
@@ -504,7 +495,6 @@ TEST_CASE("drawInhalationDisplay recorded frame (Lua game) == full-frame replay"
   auto root = pepit_test::makeSdRoot("lua_game_inhalation");
   seedFixtures(root);
   ForkTextGuard g;
-  LuaRecGuard recGuard;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   luaDisplay = &forkText;
   luaFramebuffer = &forkText;
@@ -584,7 +574,6 @@ TEST_CASE("displayProgressionMenu recorded frame (Lua game) == full-frame replay
   auto root = pepit_test::makeSdRoot("lua_game_progmenu");
   seedProgMenuFixtures(root);
   ForkTextGuard g;
-  LuaRecGuard recGuard;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   // Bind the Lua text state before initGames (the progression-menu dispatcher
   // only binds luaDisplay when it is null, and an earlier test may have left
@@ -657,7 +646,6 @@ TEST_CASE("displayWinScreen recorded frame (Lua game) == full-frame replay",
   auto root = pepit_test::makeSdRoot("lua_game_winscreen");
   seedWinScreenFixtures(root);
   ForkTextGuard g;
-  LuaRecGuard recGuard;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   luaDisplay = &forkText;
   luaFramebuffer = &forkText;
