@@ -183,16 +183,11 @@ void setup() {
   tft.fillScreen(TFT_BLACK);
 
   initGfxHandler();
-  const bool splashRecorded = gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+  gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
   tft.setTextSize(2);
   if (!isSkipSplashScreen()) {
-    if (splashRecorded) {
-      recordSplashGreetingFrame();
-      presentRecordedFrame3D();
-    } else {
-      tft.drawString("Nicht", 10, 10);
-      tft.drawString("blasen!", 10, 25);
-    }
+    recordSplashGreetingFrame();
+    presentRecordedFrame3D();
   }
   String errorMessage;
   initPressureSensor(&errorMessage);
@@ -216,20 +211,15 @@ void setup() {
   int bmpSlot = -1;
   uint16_t* bmpPixels = nullptr;
   if (!isSkipSplashScreen()) {
-    if (splashRecorded) {
-      bmpSlot = loadSplashBmpSprite("/gfx/splash.bmp");
-      if (bmpSlot >= 0) {
-        // The sprite stays alive through the version frame: every present
-        // overwrites the whole panel, so frame 3 must re-blit the BMP to keep
-        // it on screen (strict parity — legacy never cleared it before the
-        // final black).
-        bmpPixels = gfx2d::gfxSpriteAt(bmpSlot).pixels;
-        recordSplashBmpFrame(bmpSlot);
-        presentRecordedFrame3D();
-      }
-    } else {
-      loadBmp(&spr, "/gfx/splash.bmp");
-      spr.pushSpriteFast(0,0);
+    bmpSlot = loadSplashBmpSprite("/gfx/splash.bmp");
+    if (bmpSlot >= 0) {
+      // The sprite stays alive through the version frame: every present
+      // overwrites the whole panel, so frame 3 must re-blit the BMP to keep
+      // it on screen (strict parity — legacy never cleared it before the
+      // final black).
+      bmpPixels = gfx2d::gfxSpriteAt(bmpSlot).pixels;
+      recordSplashBmpFrame(bmpSlot);
+      presentRecordedFrame3D();
     }
   }
   checkForPrefsReset();
@@ -241,17 +231,13 @@ void setup() {
   tft.setTextColor(TFT_BLACK);
   tft.setTextDatum(TR_DATUM);
   if (!isSkipSplashScreen()) {
-    if (splashRecorded) {
-      // Black-on-black == the legacy invisible version text (pre-existing
-      // bug); migrated as-is for parity.
-      recordSplashVersionFrame("Version " + String(VERSION), TFT_BLACK, bmpSlot);
-      presentRecordedFrame3D();
-      if (bmpSlot >= 0) {
-        gfx2d::gfxSpriteFree(gfx2d::gfxSpriteAt(bmpSlot));  // owned == false: clears the record only
-        free(bmpPixels);
-      }
-    } else {
-      tft.drawString("Version "+String(VERSION), 320, 2);
+    // Black-on-black == the legacy invisible version text (pre-existing
+    // bug); migrated as-is for parity.
+    recordSplashVersionFrame("Version " + String(VERSION), TFT_BLACK, bmpSlot);
+    presentRecordedFrame3D();
+    if (bmpSlot >= 0) {
+      gfx2d::gfxSpriteFree(gfx2d::gfxSpriteAt(bmpSlot));  // owned == false: clears the record only
+      free(bmpPixels);
     }
     tft.setTextDatum(defaultTextDatum);
     Serial.println(F("done"));
@@ -262,10 +248,8 @@ void setup() {
   Serial.print(VERSION);
   Serial.println("' initialized");
 
-  if (splashRecorded) {
-    recordSplashClearFrame();
-    presentRecordedFrame3D();
-  }
+  recordSplashClearFrame();
+  presentRecordedFrame3D();
   tft.fillScreen(TFT_BLACK);
   spr.frameBuffer(0);
   spr.fillSprite(TFT_BLACK);

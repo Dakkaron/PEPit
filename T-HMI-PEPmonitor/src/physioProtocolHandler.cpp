@@ -19,9 +19,6 @@
 #define INHALE_ICON_PATH "/gfx/inhale.bmp"
 #define EXHALE_ICON_PATH "/gfx/exhale.bmp"
 
-static TFT_eSprite inhaleIcon(&tft);
-static TFT_eSprite exhaleIcon(&tft);
-
 ProfileData profileData{};
 uint32_t currentTask;
 uint32_t currentCycle;
@@ -83,28 +80,20 @@ uint32_t runProfileSelection() {
       // Recorder-only progression menu: the Lua script records its frame via
       // the Phase-4 wrappers (displayProgressionMenu_lua resets the recorder
       // per frame through luaFrameStart), chrome records OVER, and the frame
-      // strip-presents. Recorder-pool OOM falls back to the legacy spr path.
-      const bool recordedFrame = gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+      // strip-presents.
+      gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
       const bool savedChromeFlag = gfxChromeRecord3D;
-      if (recordedFrame) {
-        gfxChromeRecord3D = true;
-      }
+      gfxChromeRecord3D = true;
       struct ProgMenuGuard {
         bool savedChrome;
         ~ProgMenuGuard() { gfxChromeRecord3D = savedChrome; }
       } progMenuGuard{savedChromeFlag};
-      if (!recordedFrame) spr.fillSprite(TFT_BLACK);
       while (displayProgressionMenu(&spr, &errorMessage)) {
         checkFailWithMessage(errorMessage);
         lastMs = ms;
         ms = millis();
         doSystemTasks();
-        if (recordedFrame) {
-          presentRecordedFrame3D();
-        } else {
-          spr.pushSpriteFast(0,0);
-          spr.fillSprite(TFT_BLACK);
-        }
+        presentRecordedFrame3D();
         handleSerial();
         vTaskDelay(1); // watchdog
       }
@@ -115,10 +104,10 @@ uint32_t runProfileSelection() {
       continue;
     } else if (selectedProfileId == EXECUTION_LIST_SELECTION_ID) {
       // The execution list owns its whole frame (content + chrome + present) —
-      // record it while the recorder attaches; OOM falls back to the fork path.
-      const bool recordedFrame = gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+      // record it while the recorder attaches.
+      gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
       const bool savedChromeFlag = gfxChromeRecord3D;
-      if (recordedFrame) gfxChromeRecord3D = true;
+      gfxChromeRecord3D = true;
       struct ExecListFlagGuard {
         bool saved;
         ~ExecListFlagGuard() { gfxChromeRecord3D = saved; }
@@ -139,12 +128,7 @@ uint32_t runProfileSelection() {
         lastMs = ms;
         ms = millis();
         doSystemTasks();
-        if (gfxChromeRecord3D) {
-          presentRecordedFrame3D();
-        } else {
-          spr.pushSpriteFast(0,0);
-          spr.fillSprite(TFT_BLACK);
-        }
+        presentRecordedFrame3D();
         handleSerial();
         vTaskDelay(1); // watchdog
       }
@@ -322,48 +306,13 @@ void drawManometerModeDisplay() {
   gfxChromeRecord3D = savedChromeFlag;
 }
 
-static void drawInhalationDisplayLegacy() {
-  quiesceWorld3DBlit3D(); // pending 3D-frame pipeline work would race with these direct writes
-  spr.fillSprite(TFT_BLACK);
-  String errorMessage;
-  drawInhalationGame(&spr, &blowData, &errorMessage);
-  drawProgressBar(&spr, blowData.currentlyBlowing ? (100 * (blowData.ms - blowData.blowStartMs) / blowData.targetDurationMs) : 0, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y+25, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
-  checkFailWithMessage(errorMessage);
-  
-  drawProgressBar(&spr, blowData.pressure, 10, PRESSURE_BAR_X, PRESSURE_BAR_Y, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
-  spr.setTextSize(2);
-  spr.setCursor(PRESSURE_BAR_X + 40, PRESSURE_BAR_Y - 14);
-  printShaded(&spr, String(blowData.blowCount));
-  
-  spr.setCursor(PRESSURE_BAR_X + 80, PRESSURE_BAR_Y - 14);
-  if (blowData.totalTaskNumber>1 && blowData.totalCycleNumber>1) {
-    printShaded(&spr, String(blowData.taskNumber) + "/" + String(blowData.cycleNumber));
-  } else if (blowData.totalTaskNumber>1) {
-    printShaded(&spr, String(blowData.taskNumber));
-  } else if (blowData.totalCycleNumber>1) {
-    printShaded(&spr, String(blowData.cycleNumber));
-  }
-  
-  if (blowData.blowCount >= blowData.totalBlowCount) {
-    spr.fillRect(240, 210, 80, 30, TFT_BLUE);
-    spr.drawString("Fertig", 255, 220);
-  }
-
-  doSystemTasks();
-  spr.pushSpriteFast(0, 0);
-}
-
 // Whole-frame recorder path: the game records its 2D ops (Lua games via the
 // Phase-4 wrappers, C++ templates via their dual-mode renderers; RenderWorld
 // defers the 3D strip loop), the HUD + chrome record OVER, and
 // blitWorld3DFrame3D composites + presents every strip. The frame clear is
-// the per-strip BG fill, so no spr fill happens here. The ...Legacy bodies
-// below survive only as the recorder-pool OOM fallback.
+// the per-strip BG fill, so no spr fill happens here.
 static void drawInhalationDisplayRecorded() {
-  if (!gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024)) {
-    drawInhalationDisplayLegacy(); // pool OOM: legacy frame beats a HUD-less strip frame
-    return;
-  }
+  gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
   setWorld3DStrip3D(true);
   bool savedChromeFlag = gfxChromeRecord3D;
   gfxChromeRecord3D = true;
@@ -404,24 +353,10 @@ void drawInhalationDisplay() {
   drawInhalationDisplayRecorded();
 }
 
-static void drawInhaleExhaleIcons(BlowData* blowData) {
-  if (!inhaleIcon.created()) {
-    loadBmp(&inhaleIcon, INHALE_ICON_PATH);
-    loadBmp(&exhaleIcon, EXHALE_ICON_PATH);
-  }
-  if (blowData->negativePressure) {
-    claimFramebufferRect3D(&spr, PRESSURE_BAR_X + PRESSURE_BAR_WIDTH - 33, PRESSURE_BAR_Y - 33, 34, 34);
-    inhaleIcon.pushToSprite(&spr, PRESSURE_BAR_X + PRESSURE_BAR_WIDTH - 32, PRESSURE_BAR_Y - 32, 0xf81f);
-  } else {
-    claimFramebufferRect3D(&spr, PRESSURE_BAR_X + PRESSURE_BAR_WIDTH - 33, PRESSURE_BAR_Y - 33, 34, 34);
-    exhaleIcon.pushToSprite(&spr, PRESSURE_BAR_X + PRESSURE_BAR_WIDTH - 32, PRESSURE_BAR_Y - 32, 0xf81f);
-  }
-}
-
-// gfx2d sprite mirror of drawInhaleExhaleIcons: raw-loaded (the fork's 2-arg
-// loadBmp == options 0 / mask TFT_BLACK), the 0xf81f transparency key applied
-// at blit time (== the fork's pushToSprite transp variant). The claim is
-// skipped — the coverage mask is inert in strip mode.
+// gfx2d sprite mirror of the inhale/exhale icon overlay: raw-loaded (the
+// fork's 2-arg loadBmp == options 0 / mask TFT_BLACK), the 0xf81f
+// transparency key applied at blit time (== the fork's pushToSprite transp
+// variant). The claim is skipped — the coverage mask is inert in strip mode.
 static void drawInhaleExhaleIconsRecorded(BlowData* blowData) {
   static int32_t inhaleSlot = -1;
   static int32_t exhaleSlot = -1;
@@ -444,60 +379,13 @@ static void drawInhaleExhaleIconsRecorded(BlowData* blowData) {
                     0xf81f, 1.0f, 0, 0, -1, -1, TRANSP_MASK);
 }
 
-static void drawPEPDisplayLegacy() {
-  beginWorld3DFill3D(&spr);
-  String errorMessage;
-  switch (blowData.taskType) {
-    case PROFILE_TASK_TYPE_LONGBLOWS:
-      drawLongBlowGame(&spr, &blowData, &errorMessage);break;
-    case PROFILE_TASK_TYPE_EQUALBLOWS:
-      drawEqualBlowGame(&spr, &blowData, &errorMessage);break;
-    case PROFILE_TASK_TYPE_SHORTBLOWS:
-      drawShortBlowGame(&spr, &blowData, &errorMessage);break;
-    case PROFILE_TASK_TYPE_INHALATIONPEP:
-      drawInhalationBlowGame(&spr, &blowData, &errorMessage);break;
-  }
-  barrierWorld3DFill3D(); // HUD writes below target the same buffer
-  drawProgressBar(&spr, blowData.currentlyBlowing ? (100 * (blowData.ms - blowData.blowStartMs) / blowData.targetDurationMs) : 0, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y+25, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
-  checkFailWithMessage(errorMessage);
-  
-  drawProgressBar(&spr, blowData.pressure, 10, PRESSURE_BAR_X, PRESSURE_BAR_Y, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
-  spr.setTextSize(2);
-  spr.setCursor(PRESSURE_BAR_X + 40, PRESSURE_BAR_Y - 14);
-  printShaded(&spr, String(blowData.blowCount));
-  
-  spr.setCursor(PRESSURE_BAR_X + 80, PRESSURE_BAR_Y - 14);
-  if (blowData.totalTaskNumber>1 && blowData.totalCycleNumber>1) {
-    printShaded(&spr, String(blowData.taskNumber) + "/" + String(blowData.cycleNumber));
-  } else if (blowData.totalTaskNumber>1) {
-    printShaded(&spr, String(blowData.taskNumber));
-  } else if (blowData.totalCycleNumber>1) {
-    printShaded(&spr, String(blowData.cycleNumber));
-  }
-  
-  if (blowData.taskType == PROFILE_TASK_TYPE_INHALATIONPEP) {
-    drawInhaleExhaleIcons(&blowData);
-    if (blowData.blowCount >= blowData.totalBlowCount) {
-      claimFramebufferRect3D(&spr, 239, 209, 82, 32);
-      spr.fillRect(240, 210, 80, 30, TFT_BLUE);
-      spr.drawString("Fertig", 255, 220);
-    }
-  }
-
-  doSystemTasks();
-  blitWorld3DFrame3D(&spr);
-}
-
 // Whole-frame recorder path — see drawInhalationDisplayRecorded for the
 // contract. The HUD text ops snapshot the live fork text state (size/color/
 // datum): the display code's own setTextSize/setCursor/setTextColor calls run
 // in both paths, and printShaded's recorded variant mutates no state, so the
 // snapshots equal what the legacy drawString/print would have used.
 static void drawPEPDisplayRecorded() {
-  if (!gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024)) {
-    drawPEPDisplayLegacy(); // pool OOM: legacy frame beats a HUD-less strip frame
-    return;
-  }
+  gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
   setWorld3DStrip3D(true);
   bool savedChromeFlag = gfxChromeRecord3D;
   gfxChromeRecord3D = true;
@@ -552,40 +440,11 @@ void drawPEPDisplay() {
   drawPEPDisplayRecorded();
 }
 
-static void drawTrampolineDisplayLegacy() {
-  beginWorld3DFill3D(&spr);
-  String errorMessage;
-  drawTrampolineGame(&spr, &jumpData, &errorMessage);
-  checkFailWithMessage(errorMessage);
-  barrierWorld3DFill3D(); // HUD writes below target the same buffer
-  if (jumpData.msLeft > 0) {
-    claimFramebufferRect3D(&spr, PRESSURE_BAR_X - 1, PRESSURE_BAR_Y - 15, PRESSURE_BAR_WIDTH + 2, 15); // count text above the bar
-    drawProgressBar(&spr, (100L*(jumpData.totalTime-jumpData.msLeft))/jumpData.totalTime, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
-    spr.setTextSize(2);
-    spr.drawString(String(jumpData.jumpCount) + "/" + String(jumpData.highscore), PRESSURE_BAR_X + 20, PRESSURE_BAR_Y - 14);
-    spr.setCursor(100, 5);
-    spr.setTextSize(3);
-    int32_t secondsLeft = _max(0, jumpData.msLeft/1000);
-    claimFramebufferRect3D(&spr, 99, 4, 102, 26); // mm:ss timer at top center
-    spr.print(secondsLeft / 60);
-    spr.print(":");
-    if ((secondsLeft % 60) < 10) {
-      spr.print("0");
-    }
-    spr.print(secondsLeft % 60);
-  }
-  doSystemTasks();
-  blitWorld3DFrame3D(&spr);
-}
-
 // Whole-frame recorder path — see drawInhalationDisplayRecorded. The mm:ss
 // timer's sequential print() pieces collapse to one string at the raw cursor
 // (L_BASELINE placement, proven pixel-identical by the manometer migration).
 static void drawTrampolineDisplayRecorded() {
-  if (!gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024)) {
-    drawTrampolineDisplayLegacy(); // pool OOM: legacy frame beats a HUD-less strip frame
-    return;
-  }
+  gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
   setWorld3DStrip3D(true);
   bool savedChromeFlag = gfxChromeRecord3D;
   gfxChromeRecord3D = true;
@@ -694,15 +553,12 @@ static void drawFinished() {
     Serial.println(millis());
     {
       // Recorder-only win-screen loop (mirrors the progression menu): the
-      // script records UNDER, chrome records OVER, frame strip-presents;
-      // pool OOM falls back to spr. Chrome is drawn before the present (the
-      // original presented it a frame late; the static frame is unchanged).
-      // The win-screen image + update modal below stay legacy for now.
-      const bool recordedFrame = gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+      // script records UNDER, chrome records OVER, frame strip-presents.
+      // Chrome is drawn before the present (the original presented it a frame
+      // late; the static frame is unchanged).
+      gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
       const bool savedChromeFlag = gfxChromeRecord3D;
-      if (recordedFrame) {
-        gfxChromeRecord3D = true;
-      }
+      gfxChromeRecord3D = true;
       struct WinScreenLoopGuard {
         bool savedChrome;
         ~WinScreenLoopGuard() { gfxChromeRecord3D = savedChrome; }
@@ -710,12 +566,7 @@ static void drawFinished() {
       while (displayWinScreen(&spr, &errorMessage) && millis() < winscreenTimeout) {
         checkFailWithMessage(errorMessage);
         doSystemTasks();
-        if (recordedFrame) {
-          presentRecordedFrame3D();
-        } else {
-          spr.pushSpriteFast(0,0);
-          spr.fillSprite(TFT_BLACK);
-        }
+        presentRecordedFrame3D();
         handleSerial();
         vTaskDelay(1); // watchdog
         if (isTouchInZone(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT)) {
@@ -745,9 +596,9 @@ static void drawFinished() {
     if (winImageSlot >= 0) gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(winImageSlot), winScreenPath.c_str(), 0, 0x0000);
     if (updateIconSlot >= 0) gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(updateIconSlot), "/gfx/systemupdate.bmp", 0, 0x0000);
 
-    const bool recordedFrame = gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+    gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
     const bool savedChromeFlag = gfxChromeRecord3D;
-    if (recordedFrame) gfxChromeRecord3D = true;
+    gfxChromeRecord3D = true;
     struct WinScreenTailGuard {
       bool savedChrome;
       ~WinScreenTailGuard() { gfxChromeRecord3D = savedChrome; }
@@ -761,48 +612,34 @@ static void drawFinished() {
       // Update modal appears SHOW_SYSTEM_UPDATE_ON_WINSCREEN_TIMEOUT after the
       // win screen starts; with no update the restart button shows immediately.
       const bool showModal = updateAvailable && ((int32_t)(millis() - modalShowMs) >= 0);
-      if (recordedFrame) {
-        gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
-        gfx2d::gfxRecorderReset(rec);
-        if (winImageSlot >= 0) {
-          gfx2d::gfxRecBlit(rec, gfx2d::GFX2D_LAYER_UNDER, winImageSlot, 0, 0, 0x0000, 1.0f, 0, 0, -1, -1, GFX2D_TRANSP_MASK);
-        }
-        if (showModal) {
-          gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 25, 25, 270, 190, 0x001F);
-          gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 30, 30, 260, 180, 0x94b2);
-          if (updateIconSlot >= 0) {
-            gfx2d::gfxRecBlit(rec, gfx2d::GFX2D_LAYER_OVER, updateIconSlot, 144, 35, 0x0000, 1.0f, 0, 0, -1, -1, GFX2D_TRANSP_MASK);
-          }
-          gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "Update verfügbar", 160, 80, 0xFFFF, 2, 1);
-          gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 60, 110, 200, 45, COLOR_BUTTON_PRIMARY);
-          gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "Update jetzt starten", 160, 125, 0xFFFF, 2, 1);
-          gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 60, 160, 200, 45, COLOR_BUTTON_PRIMARY);
-          gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "Neustart", 160, 175, 0xFFFF, 2, 1);
-        } else if (!updateAvailable) {
-          if (isJoystickPresent()) {
-            gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 55, 175, 210, 55, TFT_YELLOW);
-            gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 58, 178, 204, 49, COLOR_BUTTON_PRIMARY);
-          } else {
-            gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 55, 175, 210, 55, COLOR_BUTTON_PRIMARY_FRAME);
-            gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 60, 180, 200, 45, COLOR_BUTTON_PRIMARY);
-          }
-          gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "Neustart", 160, 195, COLOR_BUTTON_PRIMARY_TEXT, 2, 1);
-        }
-        doSystemTasks();
-        presentRecordedFrame3D();
-      } else {
-        // Recorder-pool OOM (dead in practice: the win-screen Lua loop above
-        // attaches the pool): win image + chrome direct on spr via gfx2d.
-        spr.fillSprite(TFT_BLACK);
-        if (winImageSlot >= 0 && winImageSlot < GFX2D_SPRITE_LIMIT) {
-          gfx2d::Target sprTarget = gfx2d::makeTarget((uint16_t*)spr.getPointer(), 320, 240);
-          gfx2d::gfxBlitSprite(sprTarget, gfx2d::gfxSpriteAt(winImageSlot), 0, 0, 0x0000, 1.0f, 0, 0, -1, -1,
-                               GFX2D_TRANSP_MASK);
-        }
-        doSystemTasks();
-        spr.pushSpriteFast(0,0);
-        spr.fillSprite(TFT_BLACK);
+      gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+      gfx2d::gfxRecorderReset(rec);
+      if (winImageSlot >= 0) {
+        gfx2d::gfxRecBlit(rec, gfx2d::GFX2D_LAYER_UNDER, winImageSlot, 0, 0, 0x0000, 1.0f, 0, 0, -1, -1, GFX2D_TRANSP_MASK);
       }
+      if (showModal) {
+        gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 25, 25, 270, 190, 0x001F);
+        gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 30, 30, 260, 180, 0x94b2);
+        if (updateIconSlot >= 0) {
+          gfx2d::gfxRecBlit(rec, gfx2d::GFX2D_LAYER_OVER, updateIconSlot, 144, 35, 0x0000, 1.0f, 0, 0, -1, -1, GFX2D_TRANSP_MASK);
+        }
+        gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "Update verfügbar", 160, 80, 0xFFFF, 2, 1);
+        gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 60, 110, 200, 45, COLOR_BUTTON_PRIMARY);
+        gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "Update jetzt starten", 160, 125, 0xFFFF, 2, 1);
+        gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 60, 160, 200, 45, COLOR_BUTTON_PRIMARY);
+        gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "Neustart", 160, 175, 0xFFFF, 2, 1);
+      } else if (!updateAvailable) {
+        if (isJoystickPresent()) {
+          gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 55, 175, 210, 55, TFT_YELLOW);
+          gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 58, 178, 204, 49, COLOR_BUTTON_PRIMARY);
+        } else {
+          gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 55, 175, 210, 55, COLOR_BUTTON_PRIMARY_FRAME);
+          gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 60, 180, 200, 45, COLOR_BUTTON_PRIMARY);
+        }
+        gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "Neustart", 160, 195, COLOR_BUTTON_PRIMARY_TEXT, 2, 1);
+      }
+      doSystemTasks();
+      presentRecordedFrame3D();
       if (showModal) {
         isUpdateStarted = isTouchInZone(60, 110, 200, 45);
         if (isTouchInZone(60, 160, 200, 45)) {
@@ -864,7 +701,7 @@ void recordRotateScreenFrame(uint32_t& displayOkButtonMs, bool& okButtonVisible,
 }
 
 void displayPhysioRotateScreen() {
-  quiesceWorld3DBlit3D(); // the OOM fallback below writes spr directly; a pipelined push may still be reading it
+  quiesceWorld3DBlit3D(); // pending 3D-frame pipeline work would race with these writes
   if (profileData.taskChangeImagePath[currentTask].isEmpty() && profileData.taskChangeMessage[currentTask].isEmpty()) {
     return;
   }
@@ -886,9 +723,9 @@ void displayPhysioRotateScreen() {
     }
   }
 
-  const bool recordedFrame = gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+  gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
   const bool savedChromeFlag = gfxChromeRecord3D;
-  if (recordedFrame) gfxChromeRecord3D = true;
+  gfxChromeRecord3D = true;
   struct RotateScreenGuard {
     bool savedChrome;
     ~RotateScreenGuard() { gfxChromeRecord3D = savedChrome; }
@@ -898,65 +735,26 @@ void displayPhysioRotateScreen() {
   boolean joystickLocked = getJoystickButton();
   bool okButtonVisible = false;
   const uint16_t textColor = spr.textcolor;
-  if (recordedFrame) {
-    // Present the first frame before the wait: legacy showed image+message
-    // before the loop, so a touch already in the OK zone at entry still sees
-    // the task-change frame (the loop body may never run).
-    recordRotateScreenFrame(displayOkButtonMs, okButtonVisible, millis(), rotateImageSlot, imageReady, changeMessage, textColor);
-    presentRecordedFrame3D();
-  } else {
-    // Recorder-pool OOM (dead in practice): image + message direct on spr via gfx2d.
-    spr.fillSprite(TFT_BLACK);
-    gfx2d::Target sprTarget = gfx2d::makeTarget((uint16_t*)spr.getPointer(), 320, 240);
-    if (imageReady) {
-      gfx2d::gfxBlitSprite(sprTarget, gfx2d::gfxSpriteAt(rotateImageSlot), 0, 0, 0x0000, 1.0f, 0, 0, -1, -1,
-                           GFX2D_TRANSP_MASK);
-    }
-    if (!changeMessage.isEmpty()) {
-      gfx2d::gfxDrawString(sprTarget, changeMessage.c_str(), 5, 5, gfx2d::TextStyle{textColor, textColor, 4, TL_DATUM});
-    }
-    doSystemTasks();
-    spr.pushSpriteFast(0, 0);
-  }
+  // Present the first frame before the wait: legacy showed image+message
+  // before the loop, so a touch already in the OK zone at entry still sees
+  // the task-change frame (the loop body may never run).
+  recordRotateScreenFrame(displayOkButtonMs, okButtonVisible, millis(), rotateImageSlot, imageReady, changeMessage, textColor);
+  presentRecordedFrame3D();
   while (!isTouchInZone(230, 170, 80, 60) && (joystickLocked || !getJoystickButton())) {
     if (joystickLocked && !getJoystickButton()) {
       joystickLocked = false;
     }
-    if (recordedFrame) {
-      recordRotateScreenFrame(displayOkButtonMs, okButtonVisible, millis(), rotateImageSlot, imageReady, changeMessage, textColor);
-      doSystemTasks();
-      presentRecordedFrame3D();
-    } else {
-      // spr retains pixels: the button is drawn + pushed once at the deadline.
-      const bool okButtonJustDue = (displayOkButtonMs != 0 && millis() > displayOkButtonMs);
-      if (okButtonJustDue) {
-        displayOkButtonMs = 0;
-        gfx2d::Target sprTarget = gfx2d::makeTarget((uint16_t*)spr.getPointer(), 320, 240);
-        if (isJoystickPresent()) {
-          gfx2d::fillRect(sprTarget, 230, 170, 80, 60, TFT_YELLOW);
-          gfx2d::fillRect(sprTarget, 233, 173, 74, 54, 0x18db);
-        } else {
-          gfx2d::fillRect(sprTarget, 230, 170, 80, 60, 0x18db);
-        }
-        gfx2d::gfxDrawString(sprTarget, "OK", 245, 185, gfx2d::TextStyle{textColor, textColor, 4, TL_DATUM});
-        spr.pushSpriteFast(0, 0);
-      }
-      doSystemTasks();
-    }
+    recordRotateScreenFrame(displayOkButtonMs, okButtonVisible, millis(), rotateImageSlot, imageReady, changeMessage, textColor);
+    doSystemTasks();
+    presentRecordedFrame3D();
     handleSerial();
     vTaskDelay(1); // watchdog
   }
 
-  if (recordedFrame) {
-    // An empty list presents nothing (presentRecordedFrame3D no-ops on
-    // cmdCount == 0); a recorded BG is the black present.
-    gfx2d::gfxRecBG(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
-    presentRecordedFrame3D();
-  } else {
-    tft.fillScreen(TFT_BLACK);
-    spr.fillScreen(TFT_BLACK);
-    spr.pushSpriteFast(0, 0);
-  }
+  // An empty list presents nothing (presentRecordedFrame3D no-ops on
+  // cmdCount == 0); a recorded BG is the black present.
+  gfx2d::gfxRecBG(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
+  presentRecordedFrame3D();
   delay(200);
   if (rotateImageSlot >= 0) {
     gfx2d::gfxSpriteFree(gfx2d::gfxSpriteAt(rotateImageSlot));

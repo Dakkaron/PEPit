@@ -1218,10 +1218,10 @@ int16_t displayGameSelection(DISPLAY_T* display, uint16_t nr, uint32_t requiredT
   initSelectionMetadata(nr, requiredTaskTypes, errorMessage);
 
   // The menu owns its whole frame (BG + page + chrome + present) — record it
-  // while the recorder attaches; OOM falls back to the fork path for the loop.
-  const bool recordedFrame = gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+  // while the recorder attaches.
+  gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
   const bool savedChromeFlag = gfxChromeRecord3D;
-  if (recordedFrame) gfxChromeRecord3D = true;
+  gfxChromeRecord3D = true;
   struct MenuFlagGuard {
     bool saved;
     ~MenuFlagGuard() { gfxChromeRecord3D = saved; }
@@ -1248,17 +1248,10 @@ int16_t displayGameSelection(DISPLAY_T* display, uint16_t nr, uint32_t requiredT
     if (selection != -1 && selection<nr) {
       return selection;
     }
-    if (gfxChromeRecord3D) {
-      gfx2d::gfxRecBG(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
-      drawGameSelectionPage(display, startNr, _min(nr - startNr, 8), startNr>0, (nr-startNr)>8, requiredTaskTypes, joystickSelection, errorMessage);
-      doSystemTasks();
-      presentRecordedFrame3D();
-    } else {
-      display->fillSprite(TFT_BLACK);
-      drawGameSelectionPage(display, startNr, _min(nr - startNr, 8), startNr>0, (nr-startNr)>8, requiredTaskTypes, joystickSelection, errorMessage);
-      doSystemTasks();
-      display->pushSpriteFast(0,0);
-    }
+    gfx2d::gfxRecBG(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
+    drawGameSelectionPage(display, startNr, _min(nr - startNr, 8), startNr>0, (nr-startNr)>8, requiredTaskTypes, joystickSelection, errorMessage);
+    doSystemTasks();
+    presentRecordedFrame3D();
     if (millis()>GAME_SELECTION_POWEROFF_TIMEOUT) {
       power_off();
     }
@@ -1534,10 +1527,10 @@ bool displayGameDescription(DISPLAY_T* display, String gamePath) {
   uint8_t textDatumBak = display->getTextDatum();
 
   // The screen owns its whole frame (BG + description + chrome + present) —
-  // record it while the recorder attaches; OOM falls back to the fork path.
-  const bool recordedFrame = gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+  // record it while the recorder attaches.
+  gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
   const bool savedChromeFlag = gfxChromeRecord3D;
-  if (recordedFrame) gfxChromeRecord3D = true;
+  gfxChromeRecord3D = true;
   struct MenuFlagGuard {
     bool saved;
     ~MenuFlagGuard() { gfxChromeRecord3D = saved; }
@@ -1605,11 +1598,7 @@ bool displayGameDescription(DISPLAY_T* display, String gamePath) {
 
     drawDescriptionFrame(display, scene, firstLine, focusedButton);
     doSystemTasks();
-    if (gfxChromeRecord3D) {
-      presentRecordedFrame3D();
-    } else {
-      display->pushSpriteFast(0, 0);
-    }
+    presentRecordedFrame3D();
     if (millis() > GAME_SELECTION_POWEROFF_TIMEOUT) {
       power_off();
     }
@@ -1664,10 +1653,10 @@ int16_t displayProfileSelection(DISPLAY_T* display, uint16_t nr, String* errorMe
   }
 
   // The menu owns its whole frame (BG + page + chrome + present) — record it
-  // while the recorder attaches; OOM falls back to the fork path for the loop.
-  const bool recordedFrame = gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+  // while the recorder attaches.
+  gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
   const bool savedChromeFlag = gfxChromeRecord3D;
-  if (recordedFrame) gfxChromeRecord3D = true;
+  gfxChromeRecord3D = true;
   struct MenuFlagGuard {
     bool saved;
     ~MenuFlagGuard() { gfxChromeRecord3D = saved; }
@@ -1692,20 +1681,12 @@ int16_t displayProfileSelection(DISPLAY_T* display, uint16_t nr, String* errorMe
       }
       // The fork draws the throbber, then the frame's fillSprite clears it —
       // recorded the same way: the ops land before gfxRecBG's frame clear.
-      // The recorded op carries size/datum explicitly; the fork path keeps
-      // its original state mutation (size 2 / BR left set afterwards).
-      if (gfxChromeRecord3D) {
-        gfx2d::gfxRecFillRect(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
-                              SCREEN_WIDTH - 15, SCREEN_HEIGHT - 19, 15, 19, TFT_BLACK);
-        gfx2d::gfxRecText(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
-                          throbber.c_str(), SCREEN_WIDTH - 2, SCREEN_HEIGHT - 2,
-                          display->textcolor, 2, BR_DATUM);
-      } else {
-        display->fillRect(SCREEN_WIDTH - 15, SCREEN_HEIGHT - 19, 15, 19, TFT_BLACK);
-        display->setTextSize(2);
-        display->setTextDatum(BR_DATUM);
-        display->drawString(throbber, SCREEN_WIDTH - 2, SCREEN_HEIGHT - 2);
-      }
+      // The recorded op carries size/datum explicitly.
+      gfx2d::gfxRecFillRect(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
+                            SCREEN_WIDTH - 15, SCREEN_HEIGHT - 19, 15, 19, TFT_BLACK);
+      gfx2d::gfxRecText(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
+                        throbber.c_str(), SCREEN_WIDTH - 2, SCREEN_HEIGHT - 2,
+                        display->textcolor, 2, BR_DATUM);
 
       systemupdateAvailableStatus = getSystemUpdateAvailableStatus();
     }
@@ -1722,17 +1703,10 @@ int16_t displayProfileSelection(DISPLAY_T* display, uint16_t nr, String* errorMe
     if (selection != -1 && (selection<nr || selection == PROGRESS_MENU_SELECTION_ID || selection == SYSTEM_UPDATE_SELECTION_ID || selection == EXECUTION_LIST_SELECTION_ID)) {
       return selection;
     }
-    if (gfxChromeRecord3D) {
-      gfx2d::gfxRecBG(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
-      drawProfileSelectionPage(display, startNr, _min(nr - startNr, 8), startNr>0, (nr-startNr)>8, systemupdateAvailableStatus, joystickSelection, errorMessage);
-      doSystemTasks();
-      presentRecordedFrame3D();
-    } else {
-      display->fillSprite(TFT_BLACK);
-      drawProfileSelectionPage(display, startNr, _min(nr - startNr, 8), startNr>0, (nr-startNr)>8, systemupdateAvailableStatus, joystickSelection, errorMessage);
-      doSystemTasks();
-      display->pushSpriteFast(0,0);
-    }
+    gfx2d::gfxRecBG(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
+    drawProfileSelectionPage(display, startNr, _min(nr - startNr, 8), startNr>0, (nr-startNr)>8, systemupdateAvailableStatus, joystickSelection, errorMessage);
+    doSystemTasks();
+    presentRecordedFrame3D();
     if (millis()>GAME_SELECTION_POWEROFF_TIMEOUT) {
       power_off();
     }
@@ -2107,26 +2081,13 @@ void checkKeyboard(DISPLAY_T* display, String* output, uint32_t maxCharacters, u
 }
 
 // Message/error frames own their whole panel frame (fill + text + chrome +
-// present), so they record unconditionally — the fork body stays as the
-// recorder-OOM fallback, never a message-less frame. print() draws at the raw
+// present), so they record unconditionally. print() draws at the raw
 // cursor ignoring datum; L_BASELINE nets gfxDrawString's free-font baseline
 // shift (the [shaded]-proven pattern), and println's '\n' advances textsize *
 // Font5x7Fixed.yAdvance (8) — the second line sits one advance below.
 void checkFailWithMessage(String message) {
   if (message.isEmpty()) return;
-  if (!gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024)) {
-    tft.fillScreen(TFT_BLACK);
-    while (true) {
-      spr.fillSprite(TFT_BLACK);
-      spr.setCursor(1, 32);
-      spr.setTextSize(1);
-      spr.println("FEHLER:");
-      spr.println(message);
-      doSystemTasks();
-      spr.pushSprite(0, 0);
-      handleSerial();
-    };
-  }
+  gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
   tft.fillScreen(TFT_BLACK);
   const bool savedChromeFlag = gfxChromeRecord3D;
   gfxChromeRecord3D = true;
@@ -2145,17 +2106,7 @@ void checkFailWithMessage(String message) {
 
 void checkSoftFailWithMessage(String message, uint8_t textSize) {
   if (message.isEmpty()) return;
-  if (!gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024)) {
-    tft.fillScreen(TFT_BLACK);
-    spr.fillSprite(TFT_BLACK);
-    spr.setCursor(1, 30);
-    spr.setTextSize(textSize);
-    spr.println("FEHLER:");
-    spr.println(message);
-    spr.pushSpriteFast(0, 0);
-    delay(5000);
-    return;
-  }
+  gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
   tft.fillScreen(TFT_BLACK);
   const bool savedChromeFlag = gfxChromeRecord3D;
   gfxChromeRecord3D = true;
@@ -2172,15 +2123,7 @@ void checkSoftFailWithMessage(String message, uint8_t textSize) {
 }
 
 void displayFullscreenMessage(String message, uint8_t textSize) {
-  if (!gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024)) {
-    spr.fillSprite(TFT_BLACK);
-    doSystemTasks();
-    spr.setCursor(1, 30);
-    spr.setTextSize(textSize);
-    spr.println(message);
-    spr.pushSpriteFast(0, 0);
-    return;
-  }
+  gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
   const bool savedChromeFlag = gfxChromeRecord3D;
   gfxChromeRecord3D = true;
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
@@ -2273,23 +2216,17 @@ void displayDateTimeSelection() {
     year = timeinfo.tm_year + 1900;
   }
   // The selector owns its whole frame (BG + selectors + labels + button +
-  // chrome + present) — record it while the recorder attaches; OOM falls back
-  // to the fork path for the loop.
-  const bool recordedFrame = gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+  // chrome + present) — record it while the recorder attaches.
+  gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
   const bool savedChromeFlag = gfxChromeRecord3D;
-  if (recordedFrame) gfxChromeRecord3D = true;
+  gfxChromeRecord3D = true;
   struct MenuFlagGuard {
     bool saved;
     ~MenuFlagGuard() { gfxChromeRecord3D = saved; }
   } menuFlagGuard{savedChromeFlag};
   while (true) {
-    if (gfxChromeRecord3D) {
-      gfx2d::gfxRecBG(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
-      doSystemTasks();
-    } else {
-      spr.fillSprite(TFT_BLACK);
-      doSystemTasks();
-    }
+    gfx2d::gfxRecBG(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
+    doSystemTasks();
     displayDigitSelector(&hour, 0, 23, 2, 10, 105);
     displayDigitSelector(&minute, 0, 59, 2, 65, 105);
 
@@ -2299,25 +2236,16 @@ void displayDateTimeSelection() {
 
     spr.setTextDatum(CC_DATUM);
     spr.setTextSize(2);
-    if (gfxChromeRecord3D) {
-      gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
-      gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "Uhrzeit", 60, 40,
-                        spr.textcolor, spr.textsize, spr.textdatum);
-      gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "Datum", 220, 40,
-                        spr.textcolor, spr.textsize, spr.textdatum);
-      spr.setTextColor(COLOR_BUTTON_PRIMARY_TEXT);
-      gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_UNDER, 120, 200, 80, 40, COLOR_BUTTON_PRIMARY_FRAME);
-      gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_UNDER, 125, 205, 70, 30, COLOR_BUTTON_PRIMARY);
-      gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "OK", 160, 212,
-                        spr.textcolor, spr.textsize, spr.textdatum);
-    } else {
-      spr.drawString("Uhrzeit", 60, 40);
-      spr.drawString("Datum", 220, 40);
-      spr.setTextColor(COLOR_BUTTON_PRIMARY_TEXT);
-      spr.fillRect(120, 200, 80, 40, COLOR_BUTTON_PRIMARY_FRAME);
-      spr.fillRect(125, 205, 70, 30, COLOR_BUTTON_PRIMARY);
-      spr.drawString("OK", 160, 212);
-    }
+    gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "Uhrzeit", 60, 40,
+                      spr.textcolor, spr.textsize, spr.textdatum);
+    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "Datum", 220, 40,
+                      spr.textcolor, spr.textsize, spr.textdatum);
+    spr.setTextColor(COLOR_BUTTON_PRIMARY_TEXT);
+    gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_UNDER, 120, 200, 80, 40, COLOR_BUTTON_PRIMARY_FRAME);
+    gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_UNDER, 125, 205, 70, 30, COLOR_BUTTON_PRIMARY);
+    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "OK", 160, 212,
+                      spr.textcolor, spr.textsize, spr.textdatum);
     
     if (isTouchInZone(120, 200, 80, 40)) {
       break;
@@ -2325,11 +2253,7 @@ void displayDateTimeSelection() {
       touchPressed = false;
     }
     
-    if (gfxChromeRecord3D) {
-      presentRecordedFrame3D();
-    } else {
-      spr.pushSpriteFast(0, 0);
-    }
+    presentRecordedFrame3D();
   }
 
   setTime(year, month, day, hour, minute, 0);

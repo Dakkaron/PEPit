@@ -4,6 +4,8 @@
 #include <cstdlib>
 #include <cstring>
 
+#include <esp_heap_caps.h>
+
 namespace gfx2d {
 
 // Command stream layout (host + Xtensa are both little-endian; words are
@@ -73,7 +75,7 @@ void noteOverFull(Gfx2DRecorder& r, uint8_t layer) {
 }  // namespace
 
 bool gfxRecorderInit(Gfx2DRecorder& r, uint32_t cmdBytes, uint32_t strBytes) {
-  r.pool = (uint8_t*)malloc(cmdBytes + strBytes);
+  r.pool = (uint8_t*)heap_caps_malloc(cmdBytes + strBytes, MALLOC_CAP_SPIRAM);
   if (!r.pool) return false;
   r.cmdCap = cmdBytes;
   r.strCap = strBytes;

@@ -265,7 +265,7 @@ void beginRecordedPass() {
   std::memset(sdl_tft_buffer, 0xCD, (size_t)kW * kH * sizeof(uint16_t));
 }
 
-// Shared PEP-display HUD replication (drawPEPDisplayLegacy's HUD section).
+// Shared PEP-display HUD replication (drawPEPDisplayRecorded's HUD section).
 void legacyPepHud(BlowData* bd) {
   drawProgressBar(&spr, bd->currentlyBlowing ? (100 * (bd->ms - bd->blowStartMs) / bd->targetDurationMs) : 0, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y + 25, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
   drawProgressBar(&spr, bd->pressure, 10, PRESSURE_BAR_X, PRESSURE_BAR_Y, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
