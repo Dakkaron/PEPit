@@ -80,6 +80,19 @@ void renderOps(gfx2d::Target& t, const GfxScene& scene, const GfxOp* ops, int co
         gfx2d::gfxDrawString(t, scene.strings + op.strIdx, op.p[0], op.p[1], style);
         break;
       }
+      case OP_SHADED_TEXT: {
+        // printShaded: shadow grid + main text; print() draws at the raw
+        // cursor, which L_BASELINE mirrors (the capture side prints via the
+        // fork's own print()).
+        gfx2d::TextStyle style;
+        style.color = (uint16_t)op.color;
+        style.bgColor = (uint16_t)op.color;
+        style.size = op.p[3] > 0 ? (uint8_t)op.p[3] : (uint8_t)scene.textSize;
+        style.datum = L_BASELINE;
+        gfx2d::gfxDrawStringShaded(t, scene.strings + op.strIdx, op.p[0], op.p[1],
+                                   (int8_t)op.p[2], style, (uint16_t)op.shadeColor);
+        break;
+      }
     }
   }
 }
@@ -184,6 +197,14 @@ bool recordScene(gfx2d::Gfx2DRecorder& rec, const GfxScene& scene) {
         uint8_t datum = op.p[3] >= 0 ? (uint8_t)op.p[3] : (uint8_t)scene.textDatum;
         if (!gfx2d::gfxRecText(rec, L, scene.strings + op.strIdx, op.p[0], op.p[1],
                                op.color, size, datum))
+          return false;
+        break;
+      }
+      case OP_SHADED_TEXT: {
+        uint8_t size = op.p[3] > 0 ? (uint8_t)op.p[3] : (uint8_t)scene.textSize;
+        if (!gfx2d::gfxRecTextShaded(rec, L, scene.strings + op.strIdx, op.p[0],
+                                     op.p[1], (int8_t)op.p[2], op.color, op.shadeColor,
+                                     size, L_BASELINE))
           return false;
         break;
       }

@@ -540,3 +540,153 @@ TEST_CASE("drawManometerModeDisplay record path == fork dial pixels",
   systemConfig.devServer = savedDevServer;
   gfx2d::gfx2dAppRecorderRelease();
 }
+
+TEST_CASE("fullscreen multi-line message: recorded lines == fork println transcription",
+          "[gfx][message][multiline]") {
+  auto root = pepit_test::makeSdRoot("fullscreen_multiline");
+  seedStatsFixtures(root);
+  ForkTextGuard g;
+  gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
+  initSDLBuffer();
+  REQUIRE(sdl_tft_buffer != nullptr);
+  const bool savedDevServer = systemConfig.devServer;
+  systemConfig.devServer = false;
+  REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
+
+  // The fork's displayFullscreenMessage does setCursor(1, 30) + println:
+  // line 0 at (1, 30); every '\n' resets x to 0 and advances y by
+  // textSize * Font5x7Fixed.yAdvance (8). An empty line takes an advance and
+  // draws nothing. (gfxDrawString skips '\n' — recording the raw string would
+  // collapse the lines.)
+  const String message = "Update herunterladen\n\n    45%";
+  const uint8_t textSize = 2;
+  const int32_t advance = (int32_t)textSize * 8;
+  std::vector<uint16_t> ref((size_t)kStatsW * kStatsH, 0);
+  gfx2d::Target tA = gfx2d::makeTarget(ref.data(), (int16_t)kStatsW, (int16_t)kStatsH);
+  {
+    gfx2d::TextStyle st;
+    st.color = TFT_WHITE;  // ForkTextGuard's color — displayFullscreenMessage snapshots it
+    st.bgColor = st.color;
+    st.size = textSize;
+    st.datum = L_BASELINE;
+    gfx2d::gfxDrawString(tA, "Update herunterladen", 1, 30, st);
+    gfx2d::gfxDrawString(tA, "    45%", 0, 30 + 2 * advance, st);
+  }
+
+  std::memset(sdl_tft_buffer, 0xCD, (size_t)kStatsW * kStatsH * sizeof(uint16_t));
+  displayFullscreenMessage(message, textSize);
+
+  int sentinelPixels = 0;
+  for (size_t i = 0; i < (size_t)kStatsW * kStatsH; i++) {
+    if (sdl_tft_buffer[i] == 0xCD) sentinelPixels++;
+  }
+  INFO("sentinel pixels: " << sentinelPixels);
+  REQUIRE(sentinelPixels == 0);
+
+  // Compare below the chrome band only: the chrome (doSystemTasks) is gated
+  // by the blink-window test above, and its FPS text drifts between calls.
+  int diffs = 0;
+  int firstX = -1, firstY = -1;
+  for (int y = 26; y < kStatsH; y++) {
+    for (int x = 0; x < kStatsW; x++) {
+      const uint16_t a = ref[(size_t)y * kStatsW + x];
+      const uint16_t b = sdl_tft_buffer[(size_t)y * kStatsW + x];
+      if (a != b) {
+        diffs++;
+        if (firstX < 0) { firstX = x; firstY = y; }
+      }
+    }
+  }
+  INFO(diffs << " diffs, first at (" << firstX << "," << firstY << ")");
+  REQUIRE(diffs == 0);
+
+  // Sanity: both drawn lines hold pixels (a collapsed single-line frame would
+  // leave the second line's band empty and overflow line 0).
+  int line0 = 0, line2 = 0, between = 0;
+  for (int y = 26; y < 30 + advance; y++)
+    for (int x = 0; x < kStatsW; x++)
+      if (sdl_tft_buffer[(size_t)y * kStatsW + x] != 0x0000) line0++;
+  for (int y = 30 + 2 * advance; y < 30 + 2 * advance + textSize * 8 + 2; y++)
+    for (int x = 0; x < kStatsW; x++)
+      if (sdl_tft_buffer[(size_t)y * kStatsW + x] != 0x0000) line2++;
+  for (int y = 30 + advance + 2; y < 30 + 2 * advance - 2; y++)
+    for (int x = 0; x < kStatsW; x++)
+      if (sdl_tft_buffer[(size_t)y * kStatsW + x] != 0x0000) between++;
+  INFO("line0: " << line0 << ", line2: " << line2 << ", between: " << between);
+  REQUIRE(line0 > 0);
+  REQUIRE(line2 > 0);
+  REQUIRE(between == 0);  // the empty middle line draws nothing
+
+  systemConfig.devServer = savedDevServer;
+  gfx2d::gfx2dAppRecorderRelease();
+}
+
+TEST_CASE("drawProgressBar: unclamped overshoot fill + zero-percent drop == reference",
+          "[gfx][progressbar]") {
+  // drawProgressBarCommon never clamps fillWidth to the bar width: percent >
+  // 100 paints past the frame (the fork's sprite fillRect clipped at the
+  // sprite, the recorded fillRect clips at the target — same edge), and
+  // percent == 0 records a negative-width fill both kernels drop. The deleted
+  // double-buffer test gated overshoot against the gap fill; this gates the
+  // geometry the recorded ops carry.
+  auto root = pepit_test::makeSdRoot("progressbar_overshoot");
+  seedStatsFixtures(root);
+  ForkTextGuard g;
+  gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
+  initSDLBuffer();
+  REQUIRE(sdl_tft_buffer != nullptr);
+  REQUIRE(gfx2d::gfx2dAppRecorderAttach(16 * 1024, 4 * 1024));
+
+  const int16_t x = 20, y1 = 60, y2 = 120, w = 180, h = 12;
+  // Reference: the same unclamped geometry drawn directly (the kernels are
+  // golden-pinned; this gates the wiring). percent 150 -> fillWidth 270,
+  // color red (|100-150| >= 45); percent 0 -> fillWidth 0 -> fill dropped.
+  std::vector<uint16_t> ref((size_t)kStatsW * kStatsH, 0);
+  gfx2d::Target tA = gfx2d::makeTarget(ref.data(), (int16_t)kStatsW, (int16_t)kStatsH);
+  gfx2d::drawRect(tA, x, y1, w, h, TFT_WHITE);
+  gfx2d::fillRect(tA, x + 1, y1 + 1, (int32_t)((w * 150) / 100) - 2, h - 2, TFT_RED);
+  gfx2d::drawRect(tA, x, y2, w, h, TFT_WHITE);
+  {
+    gfx2d::TextStyle st;
+    st.color = TFT_WHITE;
+    st.bgColor = st.color;
+    st.size = 1;
+    st.datum = L_BASELINE;
+    gfx2d::gfxDrawStringShaded(tA, "150%", x, y1 - 11, 1, st, TFT_BLACK);
+    gfx2d::gfxDrawStringShaded(tA, "0%", x, y2 - 11, 1, st, TFT_BLACK);
+  }
+
+  std::memset(sdl_tft_buffer, 0xCD, (size_t)kStatsW * kStatsH * sizeof(uint16_t));
+  gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
+  drawProgressBar(&forkText, 150, 0, x, y1, w, h);
+  drawProgressBar(&forkText, 0, 0, x, y2, w, h);
+  presentRecordedFrame3D();
+
+  int sentinelPixels = 0;
+  for (size_t i = 0; i < (size_t)kStatsW * kStatsH; i++) {
+    if (sdl_tft_buffer[i] == 0xCD) sentinelPixels++;
+  }
+  INFO("sentinel pixels: " << sentinelPixels);
+  REQUIRE(sentinelPixels == 0);
+
+  int diffs = 0;
+  int firstX = -1, firstY = -1;
+  for (int y = 0; y < kStatsH; y++) {
+    for (int xx = 0; xx < kStatsW; xx++) {
+      const uint16_t a = ref[(size_t)y * kStatsW + xx];
+      const uint16_t b = sdl_tft_buffer[(size_t)y * kStatsW + xx];
+      if (a != b) {
+        diffs++;
+        if (firstX < 0) { firstX = xx; firstY = y; }
+      }
+    }
+  }
+  INFO(diffs << " diffs, first at (" << firstX << "," << firstY << ")");
+  REQUIRE(diffs == 0);
+
+  // The overshoot really painted past the frame box (x+w = 200): column 250
+  // inside bar 1 holds the fill color, not the panel black.
+  REQUIRE(sdl_tft_buffer[(size_t)(y1 + 5) * kStatsW + 250] != 0x0000);
+
+  gfx2d::gfx2dAppRecorderRelease();
+}

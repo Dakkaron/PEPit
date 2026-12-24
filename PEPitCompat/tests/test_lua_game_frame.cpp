@@ -195,11 +195,13 @@ void seedFixtures(const std::filesystem::path& root) {
                           "name=Test Game\n"
                           "template=lua\n"
                           "prefsNamespace=game-test\n"
+                          "inhalationScriptPath=scripts/inhal.lua\n"
                           "inhalationPepScriptPath=scripts/pep.lua\n"
                           "trampolineScriptPath=scripts/tramp.lua\n");
   pepit_test::writeSdFile(root, "games/testgame/init.lua", "\n");
   pepit_test::writeSdFile(root, "games/testgame/scripts/pep.lua", kGameScript);
   pepit_test::writeSdFile(root, "games/testgame/scripts/tramp.lua", kGameScript);
+  pepit_test::writeSdFile(root, "games/testgame/scripts/inhal.lua", kGameScript);
 }
 
 // Progression-menu fixture: a lua-template game whose config points at a
@@ -490,6 +492,90 @@ TEST_CASE("drawTrampolineDisplay recorded frame (Lua game) == full-frame replay"
   REQUIRE(compared);
 
   jumpData = savedJumpData;
+  systemConfig.devServer = savedDevServer;
+}
+
+TEST_CASE("drawInhalationDisplay recorded frame (Lua game) == full-frame replay",
+          "[lua-game][inhalation][parity]") {
+  // The pure-INHALATION display (not the PEP variant): game + both bars +
+  // blowCount printShaded + the task-only cycle branch + chrome. Its glue
+  // (op order, state snapshots) differs from drawPEPDisplayRecorded, so it
+  // gets its own gate.
+  auto root = pepit_test::makeSdRoot("lua_game_inhalation");
+  seedFixtures(root);
+  ForkTextGuard g;
+  LuaRecGuard recGuard;
+  gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
+  luaDisplay = &forkText;
+  luaFramebuffer = &forkText;
+  String err;
+  initGames("/games/testgame/", &err);
+  REQUIRE(err.isEmpty());
+  REQUIRE(isLuaGame());
+  initSDLBuffer();
+  REQUIRE(sdl_tft_buffer != nullptr);
+  const bool savedDevServer = systemConfig.devServer;
+  systemConfig.devServer = false;
+
+  BlowData savedBlowData = blowData;
+  blowData = BlowData{};
+  blowData.taskType = PROFILE_TASK_TYPE_INHALATION;
+  blowData.pressure = 50;
+  blowData.targetPressure = 100;
+  blowData.currentlyBlowing = false;
+  blowData.blowCount = 2;
+  blowData.totalBlowCount = 3;
+  blowData.taskNumber = 1;
+  blowData.totalTaskNumber = 2;   // task-number branch (no cycle suffix)
+  blowData.cycleNumber = 1;
+  blowData.totalCycleNumber = 1;
+
+  bool compared = false;
+  for (int attempt = 0; attempt < 64 && !compared; attempt++) {
+    // Pass A: the frame replicated in a vector — the Lua game records (the
+    // wrappers are always-on), the bars + printShaded pieces + chrome record
+    // too; the whole thing replays full-frame as the reference.
+    String gameErr;
+    drawInhalationGame(&forkText, &blowData, &gameErr);
+    REQUIRE(gameErr.isEmpty());
+    gfx2d::Gfx2DRecorder& recA = gfx2d::gfx2dAppRecorder();
+    REQUIRE(recA.pool != nullptr);
+    REQUIRE(recA.cmdCount > 0);
+    drawProgressBar(&forkText, 0, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y + 25, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
+    drawProgressBar(&forkText, blowData.pressure, 10, PRESSURE_BAR_X, PRESSURE_BAR_Y, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
+    forkText.setTextSize(2);
+    forkText.setCursor(PRESSURE_BAR_X + 40, PRESSURE_BAR_Y - 14);
+    printShaded(&forkText, String(blowData.blowCount));
+    forkText.setCursor(PRESSURE_BAR_X + 80, PRESSURE_BAR_Y - 14);
+    printShaded(&forkText, String(blowData.taskNumber));
+    const uint32_t m0 = millis();
+    doSystemTasks();
+    std::vector<uint16_t> ref((size_t)kW * kH, 0);
+    gfx2d::Target refTarget = gfx2d::makeTarget(ref.data(), (int16_t)kW, (int16_t)kH);
+    gfx2d::gfxReplay(recA, refTarget, gfx2d::GFX2D_PASS_UNDER | gfx2d::GFX2D_PASS_OVER, 0);
+
+    // Pass B: the real production function — strip-presented into the panel
+    // buffer. The sentinel proves the panel came from the recorder.
+    std::memset(sdl_tft_buffer, 0xCD, (size_t)kW * kH * sizeof(uint16_t));
+    drawInhalationDisplay();
+    const uint32_t m1 = millis();
+
+    if (!blinkWindowOk(m0, m1)) continue;
+
+    int sentinelPixels = 0;
+    for (size_t i = 0; i < (size_t)kW * kH; i++) {
+      if (sdl_tft_buffer[i] == 0xCD) sentinelPixels++;
+    }
+    INFO("sentinel pixels: " << sentinelPixels);
+    REQUIRE(sentinelPixels == 0);
+
+    compare(ref, std::vector<uint16_t>(sdl_tft_buffer, sdl_tft_buffer + (size_t)kW * kH),
+            "full-frame replay vs recorded strip-present");
+    compared = true;
+  }
+  REQUIRE(compared);
+
+  blowData = savedBlowData;
   systemConfig.devServer = savedDevServer;
 }
 

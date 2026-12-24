@@ -817,19 +817,41 @@ static int lua_wrapper_setCursor(lua_State* luaState) {
   return 0;
 }
 
+// Mirrors the fork write()'s cursor walk: '\n' resets x to 0 and advances y
+// by fontHeight; the final x approximates the per-glyph xAdvance sum with
+// textWidth of the last line (last-char measure).
+static void walkPrintCursor(const String& s, int32_t* cx, int32_t* cy) {
+  *cx = luaDisplay->getCursorX();
+  *cy = luaDisplay->getCursorY();
+  int32_t lastLineStart = 0;
+  const char* p = s.c_str();
+  for (int32_t i = 0; p[i]; i++) {
+    if (p[i] == '\n') {
+      *cx = 0;
+      *cy += luaDisplay->fontHeight();
+      lastLineStart = i + 1;
+    }
+  }
+  int32_t tw = luaDisplay->textWidth(p + lastLineStart);
+  if (tw <= 0) {
+    tw = (int32_t)((int32_t)s.length() - lastLineStart) * (luaDisplay->textsize * 6 + 1);
+  }
+  *cx += tw;
+}
+
 static int lua_wrapper_print(lua_State* luaState) {
   String s = luaL_checkstring(luaState, 1);
   s.replace("€", "¶"); // Substitute € for ¶, because the € sign is very far down the
                        // unicode table, so ¶ is used as a stand-in for € to save space.
-  // Approximation: the fork's write() draws at the raw cursor ignoring
-  // datum; replay goes through drawString-TL (baseline one ascent lower).
-  // No shipped game calls Print/Println (only SerialPrint*), so this ships.
-  gfx2d::gfxRecText(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), s.c_str(),
-                    luaDisplay->getCursorX(), luaDisplay->getCursorY(),
-                    luaDisplay->textcolor, luaDisplay->textsize, 0);
-  int32_t tw = luaDisplay->textWidth(s.c_str());
-  if (tw <= 0) tw = (int32_t)s.length() * (luaDisplay->textsize * 6 + 1);
-  luaDisplay->setCursor((int16_t)(luaDisplay->getCursorX() + tw), luaDisplay->getCursorY());
+  // The fork's write() draws at the raw cursor ignoring datum (L_BASELINE
+  // nets gfxDrawString's baseline shift to zero); recordTextLines mirrors
+  // the '\n' line structure. No shipped game calls Print/Println (only
+  // SerialPrint*), so the cursor-advance approximation ships.
+  recordTextLines(s, luaDisplay->getCursorX(), luaDisplay->getCursorY(),
+                  luaDisplay->textcolor, luaDisplay->textsize, luaGfxLayer());
+  int32_t cx, cy;
+  walkPrintCursor(s, &cx, &cy);
+  luaDisplay->setCursor((int16_t)cx, (int16_t)cy);
   return 0;
 }
 
@@ -837,11 +859,12 @@ static int lua_wrapper_println(lua_State* luaState) {
   String s = luaL_checkstring(luaState, 1);
   s.replace("€", "¶"); // Substitute € for ¶, because the € sign is very far down the
                        // unicode table, so ¶ is used as a stand-in for € to save space.
-  // Same approximation as Print; cursor moves to the next line.
-  gfx2d::gfxRecText(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), s.c_str(),
-                    luaDisplay->getCursorX(), luaDisplay->getCursorY(),
-                    luaDisplay->textcolor, luaDisplay->textsize, 0);
-  luaDisplay->setCursor(0, (int16_t)(luaDisplay->getCursorY() + luaDisplay->fontHeight()));
+  // Same as Print; the fork's println() adds a trailing '\n' (x=0, y+=advance).
+  recordTextLines(s, luaDisplay->getCursorX(), luaDisplay->getCursorY(),
+                  luaDisplay->textcolor, luaDisplay->textsize, luaGfxLayer());
+  int32_t cx, cy;
+  walkPrintCursor(s, &cx, &cy);
+  luaDisplay->setCursor(0, (int16_t)(cy + luaDisplay->fontHeight()));
   return 0;
 }
 

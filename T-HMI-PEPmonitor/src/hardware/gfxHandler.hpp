@@ -71,6 +71,12 @@ void printShaded(ForkTextState* display, String text, uint8_t shadeStrength, uin
 void printShaded(ForkTextState* display, String text, uint8_t shadeStrength, uint16_t textColor);
 void printShaded(ForkTextState* display, String text, uint8_t shadeStrength);
 void printShaded(ForkTextState* display, String text);
+// Records `message` as one L_BASELINE text op per '\n'-separated line, mirroring
+// the fork print()/println() cursor contract: line 0 at (x, y), each later line
+// at x=0 with y advanced by size * font yAdvance. gfxDrawString skips '\n'
+// (no glyph, no advance), so a raw multi-line string would collapse lines.
+void recordTextLines(const String& message, int32_t x, int32_t y, uint32_t color,
+                     uint8_t size, uint8_t layer);
 void drawSystemStats();
 bool checkButton(int16_t x, int16_t y, int16_t w, int16_t h);
 int16_t displayProfileSelection(ForkTextState* display, uint16_t nr, String* errorMessage);

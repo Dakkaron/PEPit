@@ -28,6 +28,7 @@ enum GfxOpKind : uint8_t {
   OP_BLIT,
   OP_BLIT_SCALED,
   OP_BLIT_XFORM,
+  OP_SHADED_TEXT = 13,  // mirrors Gfx2DOp::GFX2D_OP_SHADED_TEXT
 };
 
 struct GfxOp {
@@ -41,6 +42,9 @@ struct GfxOp {
   //   OP_BLIT_SCALED: f = {posX, posY, scaleX, scaleY}
   //   OP_BLIT_XFORM:  f = {posX, posY, angleRad, scaleX, scaleY}
   float f[6];
+  // OP_SHADED_TEXT: shadow-grid color (main color in `color`);
+  // p = {x, y, strength, sizeOverride(0=scene)}.
+  uint32_t shadeColor;
 };
 
 struct GfxScene {
@@ -100,6 +104,13 @@ inline constexpr GfxOp text(uint32_t strIdx, int32_t x, int32_t y, uint32_t c,
                             int32_t sizeOverride = 0, int32_t datumOverride = -1) {
   return {OP_TEXT, {x, y, sizeOverride, datumOverride, 0, 0, 0, 0}, c, strIdx, 1.0f, 0};
 }
+// Fork printShaded: shadow grid at +/-strength (step 2) in shadeColor, then
+// the main text; print() draws at the raw cursor (L_BASELINE on the gfx2d side).
+inline constexpr GfxOp shadedText(uint32_t strIdx, int32_t x, int32_t y, int32_t strength,
+                                  uint32_t c, uint32_t shadeC, int32_t sizeOverride = 0) {
+  return {OP_SHADED_TEXT, {x, y, strength, sizeOverride, 0, 0, 0, 0}, c, strIdx, 1.0f, 0,
+          {0, 0, 0, 0, 0, 0}, shadeC};
+}
 inline constexpr GfxOp blit(int32_t slot, int32_t dstX, int32_t dstY, int32_t maskColor,
                             float alpha, int32_t srcX = 0, int32_t srcY = 0,
                             int32_t frameW = -1, int32_t frameH = -1, uint32_t flags = 0) {
@@ -143,6 +154,8 @@ inline constexpr GfxOp kFillRectClip[] = {
   ops::fillRect(300, -10, 20, 300, 0xF81F),    // clipped top/bottom
   ops::fillRect(50, 50, 0, 50, 0x07FF),        // zero width
   ops::fillRect(50, 50, 50, 0, 0xFFE0),        // zero height
+  ops::fillRect(150, 50, -20, 20, 0xF800),     // negative width -> dropped (fork w < 1)
+  ops::fillRect(200, 50, 20, -10, 0x001F),     // negative height -> dropped
   ops::fillRect(-10, -10, 5, 5, 0x0000),       // fully off-screen
   ops::fillRect(320, 100, 10, 10, 0xF800),     // starts at/past right edge
   ops::fillRect(100, 240, 10, 10, 0x07E0),     // starts at/past bottom edge
@@ -379,6 +392,56 @@ inline constexpr GfxOp kTextOverBlit[] = {
   ops::text(25, 100, 150, 0xF800, 2),   // scaled text over white bg
 };
 
+// ---- UTF-8 / remaining-datum / size-4..7 / shaded scenes ----
+// The fork's drawString + textWidth decode UTF-8 (2-/3-byte sequences; 3-byte
+// U+20AC '€' is out of the font range and skips without advancing). The Lua
+// wrappers substitute '€' with '¶' (0xB6, a real glyph), and production strings
+// carry 'ü' (0xFC) — both pinned here. Datums 3/5/9/11 and sizes 4..7 complete
+// the datum switch / size coverage the ASCII scenes leave open.
+
+inline constexpr char kUtf8Strings[] =
+  "Zurück\0"        // 0  — 'ü' = 0xC3 0xBC (2-byte, in-range glyph)
+  "Grüner Helm\0"   // 8  — TC/MC centering through a UTF-8 textWidth
+  "A€B\0"           // 21 — '€' = 0xE2 0x82 0xAC (3-byte, out of range -> skip)
+  "50€\0";          // 27
+
+inline constexpr GfxOp kTextUtf8[] = {
+  ops::kBase,
+  ops::text(0, 10, 10, 0x0000),            // "Zurück" TL size 1
+  ops::text(8, 160, 40, 0xF800, 2, 1),     // "Grüner Helm" TC size 2 (UTF-8 cwidth)
+  ops::text(21, 10, 80, 0x001F),           // "A€B" — 3-byte skip between glyphs
+  ops::text(27, 100, 120, 0x07E0, 3, 4),   // "50€" MC size 3 (UTF-8 width centering)
+};
+
+inline constexpr GfxOp kTextSizes47[] = {
+  ops::kBase,
+  ops::text(0, 10, 15, 0x0000, 4),   // "Zurück" size 4
+  ops::text(0, 10, 55, 0xF800, 5),   // size 5
+  ops::text(8, 10, 100, 0x001F, 6),  // "Grüner Helm" size 6 (clipped right — fine)
+  ops::text(0, 10, 150, 0x07E0, 7),  // size 7 = the setTextSize clamp ceiling
+};
+
+inline constexpr GfxOp kTextDatumsRest[] = {
+  ops::kBase,
+  ops::text(0, 160, 30, 0x0000, 1, 3),    // ML_DATUM
+  ops::text(0, 160, 60, 0xF800, 1, 5),    // MR_DATUM
+  ops::text(0, 160, 90, 0x001F, 1, 9),    // L_BASELINE (printShaded / HUD contract)
+  ops::text(0, 160, 130, 0xFFE0, 2, 11),  // R_BASELINE size 2
+  ops::text(13, 20, 180, 0x07E0, 1, 9),   // L_BASELINE near the left edge
+};
+
+inline constexpr char kShadedStrings[] =
+  "128/456\0"   // 0 — the physio HUD printShaded strings
+  "OK\0";       // 8
+
+inline constexpr GfxOp kShadedText[] = {
+  ops::kBase,
+  ops::shadedText(0, 40, 60, 1, 0xFFFF, 0x0000),         // strength 1, white on black
+  ops::shadedText(0, 40, 100, 2, 0xFFFF, 0xF800, 2),     // strength 2, size 2
+  ops::shadedText(8, 200, 150, 1, 0x0000, 0xFFFF),       // inverted (black on white)
+  ops::shadedText(0, 100, 200, 3, 0x07E0, 0x001F),       // strength 3 (4x4 shadow grid)
+};
+
 // ---- scaled / transformed blit scenes ----
 // Matrix for the xform scenes follows the game wrapper formula
 // {c*scaleX, -s, s, c*scaleY} (runners build it from angleRad).
@@ -459,6 +522,14 @@ inline constexpr GfxScene kScenes[] = {
    {"", "", "", ""}, 0},
   {"text_over_blit", kTextOverBlit, sizeof(kTextOverBlit)/sizeof(GfxOp), kTextStrings, 0x0000, 1, 0,
    {"flame_sprite.bmp", "wood.bmp", "", ""}, 2},
+  {"text_utf8", kTextUtf8, sizeof(kTextUtf8)/sizeof(GfxOp), kUtf8Strings, 0x0000, 1, 0,
+   {"", "", "", ""}, 0},
+  {"text_sizes47", kTextSizes47, sizeof(kTextSizes47)/sizeof(GfxOp), kUtf8Strings, 0x0000, 1, 0,
+   {"", "", "", ""}, 0},
+  {"text_datums_rest", kTextDatumsRest, sizeof(kTextDatumsRest)/sizeof(GfxOp), kTextStrings, 0x0000, 1, 0,
+   {"", "", "", ""}, 0},
+  {"shaded_text", kShadedText, sizeof(kShadedText)/sizeof(GfxOp), kShadedStrings, 0x0000, 1, 0,
+   {"", "", "", ""}, 0},
   {"blit_scaled", kBlitScaled, sizeof(kBlitScaled)/sizeof(GfxOp), "", 0xFFFF, 1, 0,
    {"flame_sprite.bmp", "wood.bmp", "", ""}, 2},
   {"blit_transformed", kBlitTransformed, sizeof(kBlitTransformed)/sizeof(GfxOp), "", 0xFFFF, 1, 0,

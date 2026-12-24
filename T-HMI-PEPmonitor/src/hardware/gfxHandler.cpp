@@ -602,6 +602,28 @@ void printShaded(ForkTextState* display, String text, uint8_t shadeStrength, uin
                           shadeColor, display->textsize, L_BASELINE);
 }
 
+void recordTextLines(const String& message, int32_t x, int32_t y, uint32_t color,
+                     uint8_t size, uint8_t layer) {
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  // The fork's write() advances '\n' by textsize * gfxFont->yAdvance and
+  // resets the cursor x to 0 — later lines start at x=0, not at x.
+  const int32_t advance = (int32_t)size * (forkText.font ? forkText.font->yAdvance : 8);
+  const int32_t len = message.length();
+  int32_t lineStart = 0;
+  int32_t line = 0;
+  while (lineStart <= len) {
+    const int32_t nl = message.indexOf('\n', lineStart);
+    const int32_t lineEnd = (nl < 0) ? len : nl;
+    if (lineEnd > lineStart) {
+      gfx2d::gfxRecText(rec, layer, message.substring(lineStart, lineEnd).c_str(),
+                        line == 0 ? x : 0, y + line * advance, color, size, L_BASELINE);
+    }
+    if (nl < 0) break;
+    lineStart = nl + 1;
+    line++;
+  }
+}
+
 // Slots are keyed by content id, not by page position, so paging between pages
 // does not invalidate the cached sprite.
 #define MENU_SPRITE_COUNT_LIMIT 29
@@ -1496,6 +1518,8 @@ bool checkButton(int16_t x, int16_t y, int16_t w, int16_t h) {
 // cursor ignoring datum; L_BASELINE nets gfxDrawString's free-font baseline
 // shift (the [shaded]-proven pattern), and println's '\n' advances textsize *
 // Font5x7Fixed.yAdvance (8) — the second line sits one advance below.
+// The fork's println("FEHLER:") resets the cursor x to 0, so the message
+// starts at x=0 (not the "FEHLER:" x=1).
 void checkFailWithMessage(String message) {
   if (message.isEmpty()) return;
   gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
@@ -1505,8 +1529,7 @@ void checkFailWithMessage(String message) {
     gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
     gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "FEHLER:", 1, 32,
                       forkText.textcolor, 1, L_BASELINE);
-    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, message.c_str(), 1, 40,
-                      forkText.textcolor, 1, L_BASELINE);
+    recordTextLines(message, 0, 40, forkText.textcolor, 1, gfx2d::GFX2D_LAYER_OVER);
     doSystemTasks();
     presentRecordedFrame3D();
     handleSerial();
@@ -1521,8 +1544,8 @@ void checkSoftFailWithMessage(String message, uint8_t textSize) {
   gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
   gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "FEHLER:", 1, 30,
                     forkText.textcolor, textSize, L_BASELINE);
-  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, message.c_str(), 1,
-                    30 + (int32_t)textSize * 8, forkText.textcolor, textSize, L_BASELINE);
+  recordTextLines(message, 0, 30 + (int32_t)textSize * 8, forkText.textcolor,
+                  textSize, gfx2d::GFX2D_LAYER_OVER);
   presentRecordedFrame3D();
   gfx2d::gfxRecorderReset(rec);
   delay(5000);
@@ -1533,8 +1556,7 @@ void displayFullscreenMessage(String message, uint8_t textSize) {
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
   doSystemTasks();
-  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, message.c_str(), 1, 30,
-                    forkText.textcolor, textSize, L_BASELINE);
+  recordTextLines(message, 1, 30, forkText.textcolor, textSize, gfx2d::GFX2D_LAYER_OVER);
   presentRecordedFrame3D();
   gfx2d::gfxRecorderReset(rec);
 }

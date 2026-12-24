@@ -125,6 +125,28 @@ static void runOps(TFT_eSprite& spr, const GfxScene& scene, const GfxOp* ops, in
                               (uint16_t)op.p[3], op.p[4], op.p[5], op.p[6], op.alpha);
         break;
       }
+      case OP_SHADED_TEXT: {
+        // Transcription of the fork's gfxHandler printShaded: a shadow grid
+        // drawn with print() at offset cursors, then the main text at the
+        // original cursor. print() draws at the raw cursor ignoring datum —
+        // the L_BASELINE datum the gfx2d runner uses is its exact equivalent.
+        // p = {x, y, strength, sizeOverride}.
+        uint8_t size = op.p[3] > 0 ? (uint8_t)op.p[3] : scene.textSize;
+        spr.setTextSize(size);
+        const char* str = scene.strings + op.strIdx;
+        const int8_t strength = (int8_t)op.p[2];
+        spr.setTextColor((uint16_t)op.shadeColor);
+        for (int16_t xOffset = -(int8_t)strength; xOffset <= strength; xOffset += 2) {
+          for (int16_t yOffset = -(int8_t)strength; yOffset <= strength; yOffset += 2) {
+            spr.setCursor(op.p[0] + xOffset, op.p[1] + yOffset);
+            spr.print(str);
+          }
+        }
+        spr.setTextColor((uint16_t)op.color);
+        spr.setCursor(op.p[0], op.p[1]);
+        spr.print(str);
+        break;
+      }
     }
   }
 }

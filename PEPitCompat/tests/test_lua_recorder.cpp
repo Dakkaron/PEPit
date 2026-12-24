@@ -195,6 +195,67 @@ TEST_CASE("lua recorder: Print/Println record a TEXT op at the cursor",
   REQUIRE(forkText.getCursorX() == 0);
   REQUIRE(forkText.getCursorY() == 40 + forkText.fontHeight());
 }
+
+TEST_CASE("lua recorder: Print pixels == fork print() at the raw cursor",
+          "[lua][recorder][print]") {
+  // The fork's write() draws at the raw cursor ignoring datum and advances
+  // '\n' by textsize * yAdvance with x reset to 0. The recorded ops mirror
+  // that with L_BASELINE text ops per line; the reference here is the fork's
+  // own print() into a sprite (independent of gfx2d).
+  initLua();
+  gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
+
+  ForkTextGuard g;
+  REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
+  luaFramebuffer = luaDisplay = &forkText;
+
+  // Reference: the fork's print() with the same state the script sets.
+  TFT_eSprite ref(&tft);
+  ref.setColorDepth(16);
+  uint16_t* refFb = (uint16_t*)ref.createSprite(320, 240);
+  REQUIRE(refFb != nullptr);
+  ref.fillSprite(0x0000);
+  ref.setFreeFont(&Font5x7Fixed);
+  ref.setTextColor(TFT_WHITE);
+  ref.setTextSize(1);
+  ref.setTextDatum(TL_DATUM);  // print() ignores datum; set to the script's
+  ref.setCursor(5, 30);
+  ref.print("ab\ncd");
+
+  gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
+  REQUIRE(lua_dostring("SetCursor(5, 30)\nPrint(\"ab\\ncd\")\n",
+                       "lua-recorder-print-pixels").isEmpty());
+
+  std::vector<uint16_t> got((size_t)320 * 240, 0);
+  gfx2d::Target t = gfx2d::makeTarget(got.data(), 320, 240);
+  gfx2d::gfxReplay(gfx2d::gfx2dAppRecorder(), t, 3, 0);
+
+  int diffs = 0;
+  int firstX = -1, firstY = -1;
+  for (int y = 0; y < 240; y++) {
+    for (int x = 0; x < 320; x++) {
+      const size_t i = (size_t)y * 320 + x;
+      if (refFb[i] != got[i]) {
+        diffs++;
+        if (firstX < 0) { firstX = x; firstY = y; }
+      }
+    }
+  }
+  INFO(diffs << " diffs, first at (" << firstX << "," << firstY << ")");
+  // Sanity: the reference really drew something (no tautological pass).
+  int refPixels = 0, gotPixels = 0;
+  for (size_t i = 0; i < (size_t)320 * 240; i++) {
+    if (refFb[i] != 0) refPixels++;
+    if (got[i] != 0) gotPixels++;
+  }
+  INFO("ref pixels: " << refPixels << ", got pixels: " << gotPixels);
+  REQUIRE(refPixels > 10);
+  REQUIRE(gotPixels > 10);
+  REQUIRE(diffs == 0);
+
+  ref.deleteSprite();
+  gfx2d::gfx2dAppRecorderRelease();
+}
 TEST_CASE("lua recorder: sprite blit parity (plain/scaled/xform + offscreen target)",
           "[lua][recorder][sprite]") {
   initLua();
