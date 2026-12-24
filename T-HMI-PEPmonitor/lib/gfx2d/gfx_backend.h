@@ -4,7 +4,7 @@
 #include <cstdint>
 
 // Strip presentation backend (spec 4.7/5.2). Selected at compile time:
-//   ESP32/ESP_PLATFORM -> LCD_CAM i80 push (tft.pushRectI80)
+//   ESP32/ESP_PLATFORM -> LCD_CAM i80 push (panel pushRectI80)
 //   otherwise GFX_BACKEND_SDL must be defined -> sdl_tft_buffer + dirty-rect
 // SDL update (PEPitCompat host).
 //

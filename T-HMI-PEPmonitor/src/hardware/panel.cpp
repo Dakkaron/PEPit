@@ -1,8 +1,9 @@
 // Native ST7789-i80 panel driver for the T-HMI (ESP32-S3, 320x240 ST7789
-// over 8-bit parallel i80 DMA). Register-level port of the vendored TFT_eSPI
-// fork: pins/sequence from User_Setups/Setup207_LilyGo_T_HMI.h +
+// over 8-bit parallel i80 DMA). Register-level port of the vendored fork:
+// pins/sequence from User_Setups/Setup207_LilyGo_T_HMI.h +
 // TFT_Drivers/ST7789_Init.h (first, non-INIT_SEQUENCE_3 variant), bus macros
-// from Processors/TFT_eSPI_ESP32_S3.h, pushRectI80 from TFT_eSPI.cpp.
+// from the fork's ESP32-S3 processor header, pushRectI80 from the fork's
+// main source.
 #include "panel.hpp"
 
 #if defined(ESP32) || defined(ESP_PLATFORM)
@@ -155,7 +156,7 @@ static void panelWriteData(uint8_t d) {
   end_tft_write();
 }
 
-// Chip select stays low, call begin_tft_write first (fork: TFT_eSPI::setWindow)
+// Chip select stays low, call begin_tft_write first (fork: setWindow)
 static void panelSetWindow(int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
   DC_C; tft_Write_8(ST_CASET);
   DC_D; tft_Write_32C(x0, x1);
@@ -165,7 +166,7 @@ static void panelSetWindow(int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
   DC_D;
 }
 
-// fork: TFT_eSPI::pushBlock (8-bit parallel variant)
+// fork: pushBlock (8-bit parallel variant)
 static void panelPushBlock(uint16_t color, uint32_t len) {
   if ((color >> 8) == (color & 0x00FF)) {
     if (!len) return;
@@ -176,7 +177,7 @@ static void panelPushBlock(uint16_t color, uint32_t len) {
   }
 }
 
-// fork: TFT_eSPI::fillRect clipped to the (full) viewport
+// fork: fillRect clipped to the (full) viewport
 static void panelFillRect(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color) {
   if (x >= panelW || y >= panelH) return;
   if (x < 0) { w += x; x = 0; }
@@ -234,7 +235,7 @@ static void panelSetRotation(uint8_t m) {
   end_tft_write();
 }
 
-// fork: i80 LCD_CAM + GDMA bus (TFT_eSPI.cpp pushRectI80 block). The fork
+// fork: i80 LCD_CAM + GDMA bus (fork pushRectI80 block). The fork
 // gates the whole i80 path + pushRectI80 on this exact conditional; the #else
 // stub (fork ~6627) is the non-i80 fallback.
 #if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(TFT_PARALLEL_8_BIT)
@@ -316,7 +317,7 @@ static bool i80InitBus() {
   return true;
 }
 
-// Ported verbatim from fork TFT_eSPI.cpp pushRectI80 (~line 6571). The source
+// Ported verbatim from the fork's pushRectI80 (~line 6571). The source
 // may live in PSRAM: it is relayed through two internal-RAM bounce buffers so
 // GDMA sends chunk N while the CPU copies chunk N+1. Window commands stay
 // bit-banged through panelSetWindow(), then the data/DC/WR pins are

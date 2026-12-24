@@ -449,7 +449,7 @@ void drawTrampolineDisplay() {
 }
 
 static void handleLogExecutions() {
-  uint32_t textDatumBak = tft.getTextDatum();
+  uint32_t textDatumBak = forkText.getTextDatum();
 
   gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
@@ -540,9 +540,9 @@ static void drawFinished() {
     // Recorder-driven win screen: the win image is redrawn as part of every
     // whole recorded frame (gfx2d blit UNDER + chrome/modal/button OVER ->
     // presentRecordedFrame3D). This replaces the legacy drawBmpSlice (a direct
-    // tft.pushImage one-shot the spr.pushSpriteFast loops immediately
+    // pushImage one-shot the spr.pushSpriteFast loops immediately
     // overwrote) and the spr/tft mix. Win image + update icon are gfx2d
-    // sprites (0x0000 key, == the fork's tft.pushImage(...,0x0000)).
+    // sprites (0x0000 key, == the fork's pushImage(...,0x0000)).
     static int winImageSlot = -1;
     static int updateIconSlot = -1;
     if (winImageSlot < 0) winImageSlot = gfx2d::gfxSpriteFindFree();
@@ -655,10 +655,10 @@ void displayPhysioRotateScreen() {
   const String& imagePath = profileData.taskChangeImagePath[currentTask];
   const String& changeMessage = profileData.taskChangeMessage[currentTask];
   // Recorder-driven task-change screen (mirrors drawFinished's tail): the
-  // legacy drawBmp image (a direct tft.pushImage one-shot) was overwritten by
+  // legacy drawBmp image (a direct pushImage one-shot) was overwritten by
   // the spr.pushSpriteFast loops — never visible. The image is now a gfx2d
   // sprite (0x0000 key == drawBmpSlice's parseBitmapLine(TFT_BLACK) +
-  // tft.pushImage(..., 0x0000)), part of every recorded frame; freed at the
+  // pushImage(..., 0x0000)), part of every recorded frame; freed at the
   // end because the screen shows once per task change and the next task
   // usually loads a different image (the legacy drawBmp re-read per call).
   static int rotateImageSlot = -1;

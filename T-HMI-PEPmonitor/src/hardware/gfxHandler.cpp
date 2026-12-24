@@ -1,9 +1,4 @@
 #include "gfxHandler.hpp"
-#include <SD_MMC.h>
-#include <FS.h>
-#include <SPI.h>
-#include <SD.h>
-#include <algorithm>
 #include <vector>
 #include "hardware/touchHandler.h"
 #include "hardware/sdHandler.h"
@@ -26,7 +21,6 @@
 #define SELECTION_MODE_GAME 2
 #define SELECTION_MODE_DONE 3
 
-TFT_eSPI tft = TFT_eSPI();
 ForkTextState forkText;
 #define SYSTEM_STATS_SPRITE_COUNT 6
 
@@ -42,8 +36,6 @@ void initGfxHandler() {
   panelSleepOut();
   panelFillScreen(TFT_BLACK);
   forkText.setFreeFont(MYFONT5x7);
-
-  tft.setFreeFont(MYFONT5x7);
   // gfx2d keeps its own font pointer; recorded text renders as a silent no-op
   // without it (chrome record path).
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)MYFONT5x7);

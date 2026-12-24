@@ -183,7 +183,7 @@ void setup() {
 
   initGfxHandler();
   gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
-  tft.setTextSize(2);
+  forkText.setTextSize(2);
   if (!isSkipSplashScreen()) {
     recordSplashGreetingFrame();
     presentRecordedFrame3D();
@@ -222,10 +222,13 @@ void setup() {
   checkFailWithMessage(errorMessage);
   configTime(systemConfig.timezoneOffset, 0, "pool.ntp.org", "time.nist.gov");
 
-  uint8_t defaultTextDatum = tft.getTextDatum();
-  tft.setTextColor(TFT_BLACK);
-  tft.setTextDatum(TR_DATUM);
   if (!isSkipSplashScreen()) {
+    // Legacy quirk restores, kept on the live text state: the recorded frame
+    // hardcodes TR_DATUM/black, so the pair only has to stay neutral.
+    const uint8_t defaultTextDatum = forkText.getTextDatum();
+    const uint16_t defaultTextColor = forkText.textcolor;
+    forkText.setTextColor(TFT_BLACK);
+    forkText.setTextDatum(TR_DATUM);
     // Black-on-black == the legacy invisible version text (pre-existing
     // bug); migrated as-is for parity.
     recordSplashVersionFrame("Version " + String(VERSION), TFT_BLACK, bmpSlot);
@@ -234,7 +237,8 @@ void setup() {
       gfx2d::gfxSpriteFree(gfx2d::gfxSpriteAt(bmpSlot));  // owned == false: clears the record only
       free(bmpPixels);
     }
-    tft.setTextDatum(defaultTextDatum);
+    forkText.setTextDatum(defaultTextDatum);
+    forkText.setTextColor(defaultTextColor);
     Serial.println(F("done"));
     delay(1000);
   }

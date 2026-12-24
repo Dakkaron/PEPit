@@ -22,6 +22,11 @@
 void setSDLWindow(void* window, void* renderer);
 void flushSDL(void);
 
+// Host-only fork reference display instance for the parity tests and the
+// golden capture tool (the firmware owns no tft global); defined in
+// shim/instances.cpp.
+extern TFT_eSPI tft;
+
 // Convenience: expose the display buffer for direct access
 inline uint16_t* getDisplayBuffer() {
     extern uint16_t* sdl_tft_buffer;

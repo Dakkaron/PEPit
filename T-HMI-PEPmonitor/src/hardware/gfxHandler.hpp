@@ -1,10 +1,55 @@
 #ifndef __GFXHANDLER_H__
 #define __GFXHANDLER_H__
 #include <Arduino.h>
-#include <TFT_eSPI.h>
-#include "matrix.h"
 
-extern TFT_eSPI tft;
+// Font structs mirrored from the fork's Fonts/GFXFF/gfxfont.h under the
+// fork's own include guard: the firmware no longer includes the fork's
+// display header, and host TUs that pull in both must not double-define
+// the types.
+#ifndef _GFXFONT_H_
+#define _GFXFONT_H_
+typedef struct { // Data stored PER GLYPH
+  uint32_t bitmapOffset;     // Pointer into GFXfont->bitmap
+  uint8_t  width, height;    // Bitmap dimensions in pixels
+  uint8_t  xAdvance;         // Distance to advance cursor (x axis)
+  int8_t   xOffset, yOffset; // Dist from cursor pos to UL corner
+} GFXglyph;
+
+typedef struct { // Data stored for FONT AS A WHOLE:
+  uint8_t  *bitmap;      // Glyph bitmaps, concatenated
+  GFXglyph *glyph;       // Glyph array
+  uint16_t  first, last; // ASCII extents
+  uint8_t   yAdvance;    // Newline distance (y axis)
+} GFXfont;
+#endif
+
+// RGB565 colors, values frozen from the fork's color table (host TUs that
+// also include the fork header re-define them identically — benign).
+#define TFT_BLACK  0x0000
+#define TFT_BLUE   0x001F
+#define TFT_GREEN  0x07E0
+#define TFT_RED    0xF800
+#define TFT_ORANGE 0xFDA0
+#define TFT_YELLOW 0xFFE0
+#define TFT_WHITE  0xFFFF
+
+// Text datum codes, mirrored from the fork's table (gfx2d's datum argument
+// takes these values; the fork header re-defines them identically on host).
+#define TL_DATUM 0 // Top left (default)
+#define TC_DATUM 1 // Top centre
+#define TR_DATUM 2 // Top right
+#define ML_DATUM 3 // Middle left
+#define CL_DATUM 3 // Centre left, same as above
+#define MC_DATUM 4 // Middle centre
+#define CC_DATUM 4 // Centre centre, same as above
+#define MR_DATUM 5 // Middle right
+#define CR_DATUM 5 // Centre right, same as above
+#define BL_DATUM 6 // Bottom left
+#define BC_DATUM 7 // Bottom centre
+#define BR_DATUM 8 // Bottom right
+#define L_BASELINE  9 // Left character baseline (Line the 'A' character would sit on)
+#define C_BASELINE 10 // Centre character baseline
+#define R_BASELINE 11 // Right character baseline
 
 // Fork text state (color/size/datum/cursor) after the double-buffered
 // display sprite removal: the recorded helpers snapshot it, the display code

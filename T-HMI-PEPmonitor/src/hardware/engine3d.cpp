@@ -3886,7 +3886,7 @@ static inline uint16_t sampleTexel3D(const uint16_t* tex, int32_t tw, int32_t th
     ty %= th;
     if (ty < 0) ty += th;
   }
-  // TFT_eSPI 16bpp sprite buffers hold RGB565 byteswapped (as stored by loadBmp
+  // The fork's 16bpp sprite buffers hold RGB565 byteswapped (as stored by loadBmp
   // and the sprite draw calls in gfxHandler) — unswap before channel math
   return __builtin_bswap16(tex[ty * tw + tx]);
 }

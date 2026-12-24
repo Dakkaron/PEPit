@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 // Native ST7789-i80 panel driver (T-HMI: ESP32-S3, 320x240 landscape).
-// Device: register-level port of the vendored TFT_eSPI fork begin/init +
+// Device: register-level port of the vendored fork begin/init +
 // pushRectI80 (see panel.cpp). Host (PEPitCompat): minimal SDL-buffer seam
 // mirroring gfx_backend.cpp. gfx2d reaches the panel only through
 // panelPresentRectI80 (extern "C", declared in lib/gfx2d/gfx_backend.cpp).

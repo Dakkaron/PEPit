@@ -9,7 +9,7 @@
 // RGB565 only. Every primitive is band-clipped against the target clip rect;
 // the strip recorder sets the clip to its strip band during replay.
 //
-// Pixel semantics are frozen against the current TFT_eSPI fork output
+// Pixel semantics are frozen against the current fork output
 // (PEPitCompat/tests/golden/ — captured by tools/gfx2d_golden_capture).
 
 namespace gfx2d {

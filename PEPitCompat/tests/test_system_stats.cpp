@@ -24,6 +24,7 @@
 
 #include "Arduino.h"
 #include "SD_MMC.h"
+#include "TFT_eSPI.h"  // SDL buffer seam (initSDLBuffer/sdl_tft_buffer)
 #include "gfx2d.hpp"
 #include "gfxHandler.hpp"
 #include "engine3d.hpp"

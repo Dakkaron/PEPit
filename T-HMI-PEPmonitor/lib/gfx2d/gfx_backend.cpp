@@ -4,7 +4,8 @@
 
 // Panel-present seam: the firmware display layer (gfxHandler.cpp) provides
 // this free function over the existing i80 panel DMA. gfx2d stays
-// TFT_eSPI-free — the engine never sees the panel driver, only this hook.
+// free of the vendored display lib — the engine never sees the panel
+// driver, only this hook.
 extern "C" bool panelPresentRectI80(int32_t x, int32_t y, int32_t w, int32_t h,
                                     const uint16_t* pixels);
 

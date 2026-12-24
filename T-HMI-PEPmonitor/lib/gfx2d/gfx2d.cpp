@@ -9,7 +9,7 @@
 #include <utility>
 #include <vector>
 
-// Primitive kernels are ported 1:1 from the TFT_eSPI fork (ShapoGFX-derived,
+// Primitive kernels are ported 1:1 from the fork (ShapoGFX-derived,
 // MIT) so host output is pixel-identical; the golden files under
 // PEPitCompat/tests/golden/ are the gate. Clip model mapping: fork viewport
 // (_vpX,_vpY,_vpW,_vpH exclusive) == gfx2d clip (cx0,cy0,cx1,cy1 inclusive).
@@ -239,7 +239,7 @@ void fillCircle(Target& t, int32_t x0, int32_t y0, int32_t r, uint32_t color) {
   }
 }
 
-// Port of TFT_eSPI::fillTriangle — the Adafruit scanline the fork's
+// Port of the fork's fillTriangle — the Adafruit scanline the fork's
 // spr.fillTriangle actually runs (gfxHandler::fillQuad is a DIFFERENT
 // algorithm whose sort can leave y2<y1 and divide by zero; the digit
 // selector calls spr.fillTriangle, so this must match THAT). Ascending
@@ -917,7 +917,7 @@ void gfxSetFreeFont(const Gfx2DFont* f) {
 namespace {
 
 // Fork decodeUTF8(buf, index, remaining) with _utf8 enabled — the firmware
-// AND the host shim both set _utf8 = true in the TFT_eSPI constructor, so
+// AND the host shim both set _utf8 = true in the fork constructor, so
 // recorded text must decode multi-byte sequences exactly like drawString.
 // 21-bit sequences fall back to extended ASCII (the fork's commented-out
 // branch). Truncated sequences fall back to the lead byte.

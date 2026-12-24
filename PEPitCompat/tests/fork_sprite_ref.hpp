@@ -13,8 +13,10 @@
 #include <FS.h>
 #include <algorithm>
 #include <cmath>
+#include <TFT_eSPI.h>  // TFT_eSprite (the firmware no longer pulls this in)
 #include "Arduino.h"
 #include "constants.h"
+#include "hardware/matrix.h"  // Vector2D/Matrix2D (gfxHandler.hpp no longer pulls this in)
 #include "hardware/gfxHandler.hpp"  // FLIPPED_*/DITHER_*, ALIGN_*, TRANSP_MASK
 
 // Overload set, declared before the bodies (the firmware .cpp relied on the

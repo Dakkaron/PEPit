@@ -23,7 +23,7 @@
 #include "SD_MMC.h"
 #include "gfx2d.hpp"
 #include "TFT_eSPI.h"
-#include "hardware/gfxHandler.hpp"  // tft
+#include "hardware/gfxHandler.hpp"
 #include "fork_sprite_ref.hpp"      // fork loadBmp reference
 #include "test_helpers.h"
 

@@ -47,9 +47,10 @@ void pepit_compat_resetClockOffset();  // test-only: back to unmodified time
 #define pgm_read_ptr(addr)  (*(const void**)(addr))
 
 // ============================================================
-// Adafruit_GFX Font Types: NOT defined here — provided by the
-// library's own gfxfont.h when LOAD_GFXFF is enabled.
-// The TFT_eSPI include chain (TFT_eSPI.h → gfxfont.h) handles it.
+// Adafruit_GFX Font Types: the firmware sources mirror them in
+// gfxHandler.hpp (under the fork's _GFXFONT_H_ guard, so a TU that
+// includes both sees exactly one definition); the fork's own
+// gfxfont.h supplies them here when LOAD_GFXFF is enabled.
 // ============================================================
 
 // ============================================================

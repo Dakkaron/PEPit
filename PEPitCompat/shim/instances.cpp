@@ -25,6 +25,7 @@ NuSerialClass NuSerial;
 UpdateClass Update;
 TwoWire Wire;
 ESPClass ESP;
+TFT_eSPI tft = TFT_eSPI();
 
 // ESP32-targz FS stub instance
 FS tarGzFS;
