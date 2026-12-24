@@ -140,6 +140,10 @@ void sdlPresentRect(int32_t x, int32_t y, int32_t w, int32_t h) {
                       sdl_tft_buffer + (size_t)y * 320 + x,
                       320 * sizeof(uint16_t));
     SDL_RenderCopy(g_sdl_renderer, g_sdl_texture, &r, &r);
+    // The device presents each strip immediately (panelPresentRectI80 DMA);
+    // without RenderPresent here the window stays black whenever setup()
+    // blocks in a selection loop and the main-loop updateSDL() never runs.
+    SDL_RenderPresent(g_sdl_renderer);
 }
 
 } // extern "C"
