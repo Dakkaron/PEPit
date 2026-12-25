@@ -1245,6 +1245,21 @@ static void* allocTexturePixels(size_t bytes) {
 // Defined with the split-xf cache helpers; the texture load leg needs it here.
 static inline bool xfCacheFlush3D(void* addr, size_t len, const char* what);
 
+// Cache-line rounding shared by the cross-core legs. The reader-side M2C
+// invalidate rejects unaligned ranges, so it rounds outward; the writer-side
+// C2M flush must round over the SAME padded span, because an invalidate only
+// drops cache lines the invalidating core owns as clean -- if the writer
+// flushed exact ranges, dirty neighbour lines inside the pad (heap metadata
+// of adjacent PSRAM allocations included) would stay in the writer's cache
+// and the reader's invalidate would discard them.
+static inline void* rpFloor64_3D(const void* p) {
+  return (void*)((uintptr_t)p & ~(uintptr_t)63);
+}
+static inline size_t rpPad64_3D(const void* p, size_t len) {
+  const uintptr_t a = (uintptr_t)p;
+  return ((a + len + 63) & ~(uintptr_t)63) - (a & ~(uintptr_t)63);
+}
+
 int16_t loadTexture3D(String path) {
   if (!ensureWorld3D()) return -1;
   for (int16_t i = 0; i < TEXTURE3D_LIMIT; i++) {
@@ -1270,7 +1285,8 @@ int16_t loadTexture3D(String path) {
     // The replay-split helper refetches PSRAM texture ranges through the
     // shared texcache; write the parsed pixels back before it can read them.
     if (!esp_ptr_internal(pixels))
-      xfCacheFlush3D(pixels, (size_t)w * h * sizeof(uint16_t), "tex C2M");
+      xfCacheFlush3D(rpFloor64_3D(pixels),
+                     rpPad64_3D(pixels, (size_t)w * h * sizeof(uint16_t)), "tex C2M");
 #endif
     Serial.print("engine3d: loaded texture ");
     Serial.println(path);
@@ -4777,22 +4793,14 @@ static int32_t w3dRpRasterUs3D = 0;
 static int32_t w3dRpPresentUs3D = 0;
 static int32_t w3dRpFailed3D = 0;
 
-static inline void* rpFloor64_3D(const void* p) {
-  return (void*)((uintptr_t)p & ~(uintptr_t)63);
-}
-static inline size_t rpPad64_3D(const void* p, size_t len) {
-  const uintptr_t a = (uintptr_t)p;
-  return ((a + len + 63) & ~(uintptr_t)63) - (a & ~(uintptr_t)63);
-}
-
 static bool w3dRpFlushRec3D(const gfx2d::Gfx2DRecorder& rec) {
-  return (rec.cmdBytes == 0 || xfCacheFlush3D(rec.pool, rec.cmdBytes, "rp cmds C2M")) &&
-         (rec.strUsed == 0 || xfCacheFlush3D(rec.pool + rec.cmdCap, rec.strUsed, "rp strs C2M")) &&
-         (rec.layerCount[0] == 0 || xfCacheFlush3D(rec.layerList[0], rec.layerCount[0] * sizeof(uint16_t), "rp layer0 C2M")) &&
-         (rec.layerCount[1] == 0 || xfCacheFlush3D(rec.layerList[1], rec.layerCount[1] * sizeof(uint16_t), "rp layer1 C2M")) &&
-         xfCacheFlush3D(rec.opHeader, rec.cmdCount * sizeof(uint32_t), "rp opHeader C2M") &&
-         xfCacheFlush3D(rec.opY0, rec.cmdCount * sizeof(int16_t), "rp opY0 C2M") &&
-         xfCacheFlush3D(rec.opY1, rec.cmdCount * sizeof(int16_t), "rp opY1 C2M");
+  return (rec.cmdBytes == 0 || xfCacheFlush3D(rpFloor64_3D(rec.pool), rpPad64_3D(rec.pool, rec.cmdBytes), "rp cmds C2M")) &&
+         (rec.strUsed == 0 || xfCacheFlush3D(rpFloor64_3D(rec.pool + rec.cmdCap), rpPad64_3D(rec.pool + rec.cmdCap, rec.strUsed), "rp strs C2M")) &&
+         (rec.layerCount[0] == 0 || xfCacheFlush3D(rpFloor64_3D(rec.layerList[0]), rpPad64_3D(rec.layerList[0], rec.layerCount[0] * sizeof(uint16_t)), "rp layer0 C2M")) &&
+         (rec.layerCount[1] == 0 || xfCacheFlush3D(rpFloor64_3D(rec.layerList[1]), rpPad64_3D(rec.layerList[1], rec.layerCount[1] * sizeof(uint16_t)), "rp layer1 C2M")) &&
+         xfCacheFlush3D(rpFloor64_3D(rec.opHeader), rpPad64_3D(rec.opHeader, rec.cmdCount * sizeof(uint32_t)), "rp opHeader C2M") &&
+         xfCacheFlush3D(rpFloor64_3D(rec.opY0), rpPad64_3D(rec.opY0, rec.cmdCount * sizeof(int16_t)), "rp opY0 C2M") &&
+         xfCacheFlush3D(rpFloor64_3D(rec.opY1), rpPad64_3D(rec.opY1, rec.cmdCount * sizeof(int16_t)), "rp opY1 C2M");
 }
 
 static bool w3dRpInvalRec3D(const gfx2d::Gfx2DRecorder& rec) {
@@ -4813,11 +4821,11 @@ static bool w3dRpInvalRec3D(const gfx2d::Gfx2DRecorder& rec) {
 static bool w3dRpFlushFrame3D(const gfx2d::Gfx2DRecorder& rec) {
   const size_t chainBytes = (size_t)stripChainCnt3D[STRIP3D_COUNT - 1] * sizeof(uint16_t);
   return w3dRpFlushRec3D(rec) &&
-         (drawCount3D == 0 || xfCacheFlush3D(drawList3D, (size_t)drawCount3D * sizeof(TriDraw3D), "rp3 drawList C2M")) &&
-         xfCacheFlush3D(bucketHeads3D, sizeof(int16_t) * BUCKET3D_COUNT, "rp3 heads C2M") &&
-         xfCacheFlush3D(bucketRevHeads3D, sizeof(int16_t) * BUCKET3D_COUNT, "rp3 revHeads C2M") &&
+         (drawCount3D == 0 || xfCacheFlush3D(rpFloor64_3D(drawList3D), rpPad64_3D(drawList3D, (size_t)drawCount3D * sizeof(TriDraw3D)), "rp3 drawList C2M")) &&
+         xfCacheFlush3D(rpFloor64_3D(bucketHeads3D), rpPad64_3D(bucketHeads3D, sizeof(int16_t) * BUCKET3D_COUNT), "rp3 heads C2M") &&
+         xfCacheFlush3D(rpFloor64_3D(bucketRevHeads3D), rpPad64_3D(bucketRevHeads3D, sizeof(int16_t) * BUCKET3D_COUNT), "rp3 revHeads C2M") &&
          (!stripChainsReady3D || chainBytes == 0 ||
-          xfCacheFlush3D(stripChain3D, chainBytes, "rp3 chains C2M"));
+          xfCacheFlush3D(rpFloor64_3D(stripChain3D), rpPad64_3D(stripChain3D, chainBytes), "rp3 chains C2M"));
 }
 
 /* Texture pixels live in the textures3D registry; the internal ones the raster
