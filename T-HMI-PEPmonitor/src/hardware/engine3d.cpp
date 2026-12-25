@@ -395,6 +395,12 @@ static void setupDefaultCamera3D() {
 #ifndef ENGINE3D_OVERDRAW_STATS
 #define ENGINE3D_OVERDRAW_STATS 0
 #endif
+/* Diagnostic build toggle: 1 prints the per-second engine3d perf breakdown
+ * (fps, stage microseconds, per-frame counts) — periodic, so it survives
+ * late serial capture. */
+#ifndef W3D_PERF_DEBUG
+#define W3D_PERF_DEBUG 0
+#endif
 #if ENGINE3D_OVERDRAW_STATS
 // Measurement build (host-compat): counts every scene-raster pixel write so the
 // 3D-on-3D overdraw can be measured without hardware. Counts only — the
@@ -557,6 +563,9 @@ static bool ensureWorld3D() {
 #endif
   setupDefaultCamera3D();
   world3DReady = true;
+#if W3D_PERF_DEBUG
+  setWorld3DDebug3D(true);
+#endif
   return true;
 }
 
