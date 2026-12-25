@@ -244,7 +244,7 @@ static esp_lcd_panel_io_handle_t i80Io = nullptr;
 static uint8_t* i80Bounce[2] = { nullptr, nullptr };
 static size_t i80ChunkBytes = 0;
 static SemaphoreHandle_t i80DoneSem = nullptr;
-static bool i80TriedInit = false;
+static uint32_t i80InitLastTryMs = 0;
 static bool i80Broken = false; // a half-finished transfer leaves the bus unusable, disable further attempts
 static bool i80TransferPending = false;
 static bool i80TransferOk = true;
@@ -269,10 +269,14 @@ static void i80RoutePins(bool toPeripheral) {
   }
 }
 
+// Retry instead of latch: a transient internal-heap squeeze at the first
+// present must not kill the display permanently (black-screen forensics).
 static bool i80InitBus() {
-  if (i80TriedInit) return i80Io != nullptr;
-  i80TriedInit = true;
-  i80DoneSem = xSemaphoreCreateCounting(16, 0); // one credit per completed chunk
+  if (i80Io) return true;
+  const uint32_t nowMs = millis();
+  if (i80InitLastTryMs != 0 && nowMs - i80InitLastTryMs < 1000) return false;
+  i80InitLastTryMs = nowMs;
+  if (!i80DoneSem) i80DoneSem = xSemaphoreCreateCounting(16, 0); // one credit per completed chunk
   if (!i80DoneSem) { Serial.println("panel i80: done semaphore alloc failed"); return false; }
   esp_lcd_i80_bus_config_t bus_cfg = {};
   bus_cfg.dc_gpio_num = PANEL_DC;
@@ -314,6 +318,8 @@ static bool i80InitBus() {
     }
   }
   if (!i80Bounce[0]) {
+    // Teardown for a safe retry: keeping the bus would double-create it next attempt.
+    esp_lcd_del_i80_bus(i80Bus); i80Bus = nullptr;
     i80Io = nullptr;
     Serial.println("panel i80: bounce buffer alloc failed");
     return false;
