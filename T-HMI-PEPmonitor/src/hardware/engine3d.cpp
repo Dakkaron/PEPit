@@ -315,7 +315,7 @@ static float zOffFrame3D = 0.0f;
 static bool zTest3D[2] = {false, false};
 static bool zWrite3D[2] = {false, false};  // opaque pass writes depth; keyed pass is read-only
 #ifndef H_STRIP3D
-#define H_STRIP3D 32
+#define H_STRIP3D 16  // half the internal strip/zbuf RAM of 32 for no meaningful fps gain (device A/B)
 #endif
 #define STRIP3D_COUNT ((SCREEN_HEIGHT + H_STRIP3D - 1) / H_STRIP3D)
 /* Per-strip triangle chains: the bucket walk's painter order (far->near)
@@ -432,14 +432,11 @@ static uint32_t texFreq3D[TEXTURE3D_LIMIT][2];
 static uint32_t texScore3D[TEXTURE3D_LIMIT];
 
 static void texCacheInit3D() {
-  int failed = 0;
   for (int i = 0; i < TEXCACHE3D_SLOTS; i++) {
     texCache3D[i].src = nullptr;
     texCache3D[i].reg = -1;
-    texCache3D[i].iram = (uint16_t*)heap_caps_malloc(TEXCACHE3D_MAXBYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if (!texCache3D[i].iram) failed++;
+    texCache3D[i].iram = nullptr;
   }
-  if (failed) Serial.printf("engine3d: texcache %d/%d slots unavailable (internal heap tight)\n", failed, TEXCACHE3D_SLOTS);
 }
 
 static void texCacheFlush3D() {
@@ -487,6 +484,12 @@ static void texCacheRebuild3D() {
       continue;
     }
     if (freeSlot < 0) continue;
+    // Lazy slot memory: a game using fewer than TEXCACHE3D_SLOTS cacheable
+    // textures never pays the 8 KB per unused slot (up to 96 KB internal).
+    if (!texCache3D[freeSlot].iram) {
+      texCache3D[freeSlot].iram = (uint16_t*)heap_caps_malloc(TEXCACHE3D_MAXBYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+      if (!texCache3D[freeSlot].iram) continue;  // heap tight: leave this texture uncached
+    }
     const int32_t bytes = (int32_t)tex->w * tex->h * 2;
     if (perf3DEnabled) {
       int64_t texT03D = esp_timer_get_time();
