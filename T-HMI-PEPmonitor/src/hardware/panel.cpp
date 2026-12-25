@@ -366,26 +366,13 @@ static bool panelPresentRectI80Finalize() {
   return true;
 }
 
-uint32_t rpPanelRejCount3D = 0;
-uint32_t rpPanelQCount3D = 0;
-
-static void rpPanelDiag3D(const char* what, int32_t x, int32_t y, int32_t w, int32_t h) {
-  rpPanelRejCount3D++;
-  static uint32_t rpPanelDiagSeen3D = 0;
-  if (rpPanelDiagSeen3D < 3) {
-    rpPanelDiagSeen3D++;
-    Serial.printf("rp3 panel reject (%s): rect=%d,%d,%d,%d panelW=%d panelH=%d\n",
-                  what, x, y, w, h, panelW, panelH);
-  }
-}
-
 extern "C" bool panelPresentRectI80Async(int32_t x, int32_t y, int32_t w, int32_t h,
                                          const uint16_t* pixels) {
   const uint16_t* data = pixels;
-  if (!data || w <= 0 || h <= 0 || x < 0 || y < 0) { rpPanelDiag3D("args", x, y, w, h); return false; }
-  if (x + w > panelW || y + h > panelH) { rpPanelDiag3D("bounds", x, y, w, h); return false; }
+  if (!data || w <= 0 || h <= 0 || x < 0 || y < 0) return false;
+  if (x + w > panelW || y + h > panelH) return false;
   std::lock_guard<std::mutex> busLock(panelBusMutex);
-  if (i80Broken || !i80InitBus()) { rpPanelDiag3D(i80Broken ? "broken" : "businit", x, y, w, h); return false; }
+  if (i80Broken || !i80InitBus()) return false;
   if (!i80TransferPending) i80BounceNext = 0;
 
   size_t rowBytes = (size_t)w * 2;
@@ -393,7 +380,7 @@ extern "C" bool panelPresentRectI80Async(int32_t x, int32_t y, int32_t w, int32_
   for (int g = (int)(i80ChunkBytes / rowBytes); g >= 1; g--) {
     if (((size_t)g * rowBytes % 64) == 0 && h % g == 0) { rows = g; break; }
   }
-  if (!rows) { rpPanelDiag3D("chunk", x, y, w, h); return false; }
+  if (!rows) return false;
   size_t chunk = (size_t)rows * rowBytes;
   size_t nchunks = (size_t)h / rows;
   const uint8_t* src = (const uint8_t*)data;
@@ -418,7 +405,6 @@ extern "C" bool panelPresentRectI80Async(int32_t x, int32_t y, int32_t w, int32_
     }
     i80TransferPending = true;
   }
-  rpPanelQCount3D++;
   return true;
 }
 
