@@ -18,7 +18,7 @@
 #define ENGINE3D_TEXCACHE 1
 #endif
 #ifndef W3D_PERF_DEBUG
-#define W3D_PERF_DEBUG 0  // 1 = per-second engine3d perf breakdown on serial
+#define W3D_PERF_DEBUG 1  // 1 = per-second engine3d perf breakdown on serial
 #endif
 
 #define LAST_BLOW_SUCCEEDED 0B00000001
