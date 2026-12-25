@@ -181,9 +181,15 @@ typedef struct {
   int32_t xfUs;          // updateUs breakdown: vertex transform + lighting
   int32_t faceUs;        // updateUs breakdown: face cull/clip/draw-list submit
   int32_t bucketUs;      // updateUs breakdown: depth bucket sort
+  int32_t billboardUs;   // inside the bucketUs window: billboard pass
+  int32_t planeUs;       // inside the bucketUs window: plane pass
+  int32_t sortUs;        // inside the bucketUs window: bucket sort + reverse chains
+  int32_t chainUs;       // inside the bucketUs window: strip chain build
+  int32_t texRebuildUs;  // inside the bucketUs window: texcache rebuild
   int32_t texMissUs;     // texcache memcpy misses this window
   uint32_t texMissCount; // texcache misses this window
   uint32_t texMissBytes; // bytes memcpy'd into texcache this window
+  uint32_t pairs;        // (tri,strip) raster pairs of the latest frame
   uint32_t vertsTransformed;
   uint32_t trisSubmitted;
   uint32_t trisClipped;

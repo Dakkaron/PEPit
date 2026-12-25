@@ -2230,6 +2230,11 @@ void reportWorld3DFrame3D(int32_t pushUs) {
   d.xfUs -= perf3DReportBase3D.xfUs;
   d.faceUs -= perf3DReportBase3D.faceUs;
   d.bucketUs -= perf3DReportBase3D.bucketUs;
+  d.billboardUs -= perf3DReportBase3D.billboardUs;
+  d.planeUs -= perf3DReportBase3D.planeUs;
+  d.sortUs -= perf3DReportBase3D.sortUs;
+  d.chainUs -= perf3DReportBase3D.chainUs;
+  d.texRebuildUs -= perf3DReportBase3D.texRebuildUs;
   d.texMissUs -= perf3DReportBase3D.texMissUs;
   d.texMissCount -= perf3DReportBase3D.texMissCount;
   d.texMissBytes -= perf3DReportBase3D.texMissBytes;
@@ -2249,8 +2254,10 @@ void reportWorld3DFrame3D(int32_t pushUs) {
   double frameMs = d.frameUs / 1000.0 / f;
   // "other" is the part of the frame loop the engine timers do not cover:
   // Lua VM, HUD drawing, sprite fill, sensor reads, doSystemTasks delay.
-  double otherMs = frameMs - d.updateUs / 1000.0 / f - d.drawUs / 1000.0 / f;
-  otherMs -= d.pushUs / 1000.0 / f;
+  // push wraps draw on 3D frames (blit sync) and IS the engine cost on
+  // 2D-only frames (draw stays 0), so subtract the larger, never both.
+  double engMs = (d.drawUs > d.pushUs ? (double)d.drawUs : (double)d.pushUs) / 1000.0 / f;
+  double otherMs = frameMs - d.updateUs / 1000.0 / f - engMs;
   Serial.printf("engine3d perf: %.1f fps  update=%.2fms  draw=%.2fms  blit=%.2fms(sync)"
                 "  replay=%.2fms  raster=%.2fms  present=%.2fms  other=%.2fms  gap=%.2fms"
                 "  update parts: xf=%.2f face=%.2f bucket=%.2f\n",
@@ -2258,9 +2265,12 @@ void reportWorld3DFrame3D(int32_t pushUs) {
                 d.replayUs / 1000.0 / f, d.rasterUs / 1000.0 / f, d.presentUs / 1000.0 / f,
                 otherMs, d.gapUs / 1000.0 / f,
                 d.xfUs / 1000.0 / f, d.faceUs / 1000.0 / f, d.bucketUs / 1000.0 / f);
-  Serial.printf("engine3d perf: verts=%.0f  tris=%.0f  clipped=%.0f  spans=%.0f  px=%.0f  gappx=%.0f  sensor=%.2fms  texmiss=%.0f  texbytes=%.0f  texus=%.2fms (per frame)\n",
+  Serial.printf("engine3d perf: bucket parts: billboard=%.2f plane=%.2f sort=%.2f chain=%.2f texrebuild=%.2f\n",
+                d.billboardUs / 1000.0 / f, d.planeUs / 1000.0 / f, d.sortUs / 1000.0 / f,
+                d.chainUs / 1000.0 / f, d.texRebuildUs / 1000.0 / f);
+  Serial.printf("engine3d perf: verts=%.0f  tris=%.0f  clipped=%.0f  spans=%.0f  px=%.0f  pairs=%.0f  gappx=%.0f  sensor=%.2fms  texmiss=%.0f  texbytes=%.0f  texus=%.2fms (per frame)\n",
                 d.vertsTransformed / f, d.trisSubmitted / f, d.trisClipped / f, d.spans / f, d.pixels / f,
-                d.gapPx / f, d.sensorUs / 1000.0 / f,
+                (double)d.pairs, d.gapPx / f, d.sensorUs / 1000.0 / f,
                 d.texMissCount / f, d.texMissBytes / f, d.texMissUs / 1000.0 / f);
   perf3DReportMs3D = now + 1000;
 }
@@ -3436,6 +3446,7 @@ static void buildStripChains3D() {
       idx = drawList3D[idx].next;
     }
   }
+  perf3D.pairs = total3D;
   if (total3D > (uint32_t)WORLD3D_MAX_TRIANGLES * STRIP3D_COUNT) return;
   uint32_t off3D = 0;
   for (int32_t s = 0; s < STRIP3D_COUNT; s++) {
@@ -3722,8 +3733,17 @@ void updateWorld3D() {
     }
   }
 
+  int64_t bpT0 = perf3DEnabled ? esp_timer_get_time() : 0;
   billboardPass3D(ctx, &zLo, &zHi);
+  if (perf3DEnabled) {
+    perf3D.billboardUs += (int32_t)(esp_timer_get_time() - bpT0);
+    bpT0 = esp_timer_get_time();
+  }
   planePass3D(ctx, &zLo, &zHi, &zLoP, &zHiP);
+  if (perf3DEnabled) {
+    perf3D.planeUs += (int32_t)(esp_timer_get_time() - bpT0);
+    bpT0 = esp_timer_get_time();
+  }
 
   float span = zHi - zLo;
   if (span < 1e-4f) span = 1e-4f;
@@ -3770,10 +3790,19 @@ void updateWorld3D() {
     }
     bucketRevHeads3D[b] = revHead;
   }
+  if (perf3DEnabled) {
+    perf3D.sortUs += (int32_t)(esp_timer_get_time() - bpT0);
+    bpT0 = esp_timer_get_time();
+  }
   buildStripChains3D();
+  if (perf3DEnabled) {
+    perf3D.chainUs += (int32_t)(esp_timer_get_time() - bpT0);
+    bpT0 = esp_timer_get_time();
+  }
 #if ENGINE3D_TEXCACHE
   texCacheRebuild3D();
 #endif
+  if (perf3DEnabled) perf3D.texRebuildUs += (int32_t)(esp_timer_get_time() - bpT0);
   /* Early-Z normalization range: zLo/zHi already span every drawn quad,
    * billboard and plane vertex average. Empty frame -> scale 0 (zq pins to 0;
    * nothing rasterizes anyway). */
