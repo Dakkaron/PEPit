@@ -275,7 +275,7 @@ static Billboard3D* billboardFromHandle3D(int16_t handle) {
 }
 
 /* Core slot of the running executor: the w3drp helper is pinned to core 0,
- * the game loop runs on core 1, so the slot doubles as the texcache owner. */
+ * the game loop runs on core 1, so the slot indexes the per-core raster state. */
 static inline int w3dRastSlot3D() {
 #if defined(ESP32) || defined(ESP_PLATFORM)
   return xPortGetCoreID() & 1;
@@ -412,24 +412,31 @@ static uint8_t* overdrawBuf3D = nullptr;
 /* Small-texture IRAM cache: raster reads from an internal-RAM copy of
  * PSRAM-resident textures up to TEXCACHE3D_MAXBYTES (a QSPI PSRAM line fetch
  * costs tens of cycles; internal RAM is 1-2). Textures that already live in
- * internal RAM pass through untouched; a full arena evicts the least recently
- * used texture. Slots key on the PSRAM source pointer, so every texture load
- * flushes the cache (a freed sprite may return at the same address).
- * The arena splits by core slot: core 0 owns slots [0,6), core 1 [6,12), so
- * the two cores never evict each other's entries and the tick counters stay
- * per-core. */
+ * internal RAM pass through untouched. Slots key on the PSRAM source pointer,
+ * so every texture load flushes the cache (a freed sprite may return at the
+ * same address).
+ * The arena is ONE shared pool: the slot<->src mapping is rebuilt only at the
+ * frame boundary (texCacheRebuild3D from updateWorld3D, after both helper
+ * tasks are joined), so slots are immutable for the whole frame and the
+ * raster path scans them lock-free — no torn-texel eviction-vs-read race.
+ * Selection is by decayed per-frame usage frequency summed over both cores,
+ * so a texture used by entities on both cores occupies one slot. */
 #define TEXCACHE3D_SLOTS 12
-#define TEXCACHE3D_HALF3D (TEXCACHE3D_SLOTS / 2)
 #define TEXCACHE3D_MAXBYTES 8192
-typedef struct { const uint16_t* src; uint16_t* iram; uint32_t stamp; } TexCacheSlot3D;
+typedef struct { const uint16_t* src; uint16_t* iram; int16_t reg; } TexCacheSlot3D;
 static TexCacheSlot3D texCache3D[TEXCACHE3D_SLOTS];
-static uint32_t texCacheTick3D[2];
+/* Per-entry touch counters, core-indexed: each core only ever writes its own
+ * [entry][coreID] word, so no two writers share a location and the increments
+ * need no locking. Score folds freq in at the boundary (decay half, add this
+ * frame's touches) and drives the rebuild's top-N selection. */
+static uint32_t texFreq3D[TEXTURE3D_LIMIT][2];
+static uint32_t texScore3D[TEXTURE3D_LIMIT];
 
 static void texCacheInit3D() {
   int failed = 0;
   for (int i = 0; i < TEXCACHE3D_SLOTS; i++) {
     texCache3D[i].src = nullptr;
-    texCache3D[i].stamp = 0;
+    texCache3D[i].reg = -1;
     texCache3D[i].iram = (uint16_t*)heap_caps_malloc(TEXCACHE3D_MAXBYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (!texCache3D[i].iram) failed++;
   }
@@ -437,40 +444,93 @@ static void texCacheInit3D() {
 }
 
 static void texCacheFlush3D() {
-  for (int i = 0; i < TEXCACHE3D_SLOTS; i++) texCache3D[i].src = nullptr;
+  for (int i = 0; i < TEXCACHE3D_SLOTS; i++) { texCache3D[i].src = nullptr; texCache3D[i].reg = -1; }
 }
 
+/* Frame-boundary rebuild: the only writer of the slot map, and it runs where
+ * no rasterizer is live (updateWorld3D, both helper tasks joined), so the
+ * plain slot reads in texCacheGet3D below cannot observe a torn update. */
+static void texCacheRebuild3D() {
+  for (int16_t i = 0; i < TEXTURE3D_LIMIT; i++) {
+    texScore3D[i] = texScore3D[i] / 2 + texFreq3D[i][0] + texFreq3D[i][1];
+    texFreq3D[i][0] = 0;
+    texFreq3D[i][1] = 0;
+  }
+  int16_t pick[TEXCACHE3D_SLOTS];
+  int pickCnt = 0;
+  bool taken[TEXTURE3D_LIMIT] = {false};
+  for (int s = 0; s < TEXCACHE3D_SLOTS; s++) {
+    int16_t best = -1;
+    for (int16_t i = 0; i < TEXTURE3D_LIMIT; i++) {
+      if (taken[i]) continue;
+      const Texture3D* tex = &textures3D[i];
+      if (!tex->inUse || !tex->pixels || esp_ptr_internal(tex->pixels)) continue;
+      const int32_t bytes = (int32_t)tex->w * tex->h * 2;
+      if (bytes <= 0 || bytes > TEXCACHE3D_MAXBYTES) continue;
+      if (best < 0 || texScore3D[i] > texScore3D[best]) best = i;
+    }
+    if (best < 0) break;
+    taken[best] = true;
+    pick[pickCnt++] = best;
+  }
+  bool slotKeep[TEXCACHE3D_SLOTS] = {false};
+  for (int p = 0; p < pickCnt; p++) {
+    const Texture3D* tex = &textures3D[pick[p]];
+    int keepSlot = -1, freeSlot = -1;
+    for (int s = 0; s < TEXCACHE3D_SLOTS; s++) {
+      if (!texCache3D[s].iram) continue;
+      if (texCache3D[s].src == tex->pixels) { keepSlot = s; break; }
+      if (!texCache3D[s].src && freeSlot < 0) freeSlot = s;
+    }
+    if (keepSlot >= 0) {
+      texCache3D[keepSlot].reg = pick[p];
+      slotKeep[keepSlot] = true;
+      continue;
+    }
+    if (freeSlot < 0) continue;
+    const int32_t bytes = (int32_t)tex->w * tex->h * 2;
+    if (perf3DEnabled) {
+      int64_t texT03D = esp_timer_get_time();
+      memcpy(texCache3D[freeSlot].iram, tex->pixels, (size_t)bytes);
+      perf3D.texMissUs += (int32_t)(esp_timer_get_time() - texT03D);
+      perf3D.texMissCount++;
+      perf3D.texMissBytes += (uint32_t)bytes;
+    } else {
+      memcpy(texCache3D[freeSlot].iram, tex->pixels, (size_t)bytes);
+    }
+    texCache3D[freeSlot].src = tex->pixels;
+    texCache3D[freeSlot].reg = pick[p];
+    slotKeep[freeSlot] = true;
+  }
+  for (int s = 0; s < TEXCACHE3D_SLOTS; s++) {
+    if (slotKeep[s]) continue;
+    texCache3D[s].src = nullptr;
+    texCache3D[s].reg = -1;
+  }
+}
+
+/* Read path, lock-free on both cores: slot map is immutable mid-frame, so a
+ * hit returns the IRAM copy and a miss passes the PSRAM source through
+ * unchanged (no mid-frame fill, no mid-frame eviction). The registry scan
+ * finds the entry to charge the caller core's freq counter. */
 static uint16_t* texCacheGet3D(const uint16_t* src, int32_t bytes, int slot) {
   if (!src || bytes <= 0 || bytes > TEXCACHE3D_MAXBYTES) return (uint16_t*)src;
   if (esp_ptr_internal(src)) return (uint16_t*)src;
   const int c = slot & 1;
-  const int lo = c * TEXCACHE3D_HALF3D, hi = lo + TEXCACHE3D_HALF3D;
-  for (int i = lo; i < hi; i++) {
-    if (texCache3D[i].src == src) {
-      texCache3D[i].stamp = ++texCacheTick3D[c];
+  for (int i = 0; i < TEXCACHE3D_SLOTS; i++) {
+    const uint16_t* cached = texCache3D[i].src;
+    if (cached == src) {
+      texFreq3D[texCache3D[i].reg][c]++;
       return texCache3D[i].iram;
     }
   }
-  int victim = -1;
-  uint32_t oldest = 0xFFFFFFFF;
-  for (int i = lo; i < hi; i++) {
-    if (!texCache3D[i].iram) continue;
-    if (!texCache3D[i].src) { victim = i; break; }
-    if (texCache3D[i].stamp < oldest) { oldest = texCache3D[i].stamp; victim = i; }
+  for (int16_t i = 0; i < TEXTURE3D_LIMIT; i++) {
+    if (textures3D[i].inUse && textures3D[i].pixels == src) {
+      texFreq3D[i][c]++;
+      break;
+    }
   }
-  if (victim < 0) return (uint16_t*)src;
-  if (perf3DEnabled) {
-    int64_t texT03D = esp_timer_get_time();
-    memcpy(texCache3D[victim].iram, src, (size_t)bytes);
-    perf3D.texMissUs += (int32_t)(esp_timer_get_time() - texT03D);
-    perf3D.texMissCount++;
-    perf3D.texMissBytes += (uint32_t)bytes;
-  } else {
-    memcpy(texCache3D[victim].iram, src, (size_t)bytes);
-  }
-  texCache3D[victim].src = src;
-  texCache3D[victim].stamp = ++texCacheTick3D[c];
-  return texCache3D[victim].iram;
+  return (uint16_t*)src;
 }
 #endif  // ENGINE3D_TEXCACHE
 
@@ -1197,8 +1257,8 @@ int16_t loadTexture3D(String path) {
     texCacheFlush3D();
 #endif
 #if defined(ESP32) || defined(ESP_PLATFORM)
-    // The replay-split helper refetches PSRAM texture ranges through its
-    // texcache half; write the parsed pixels back before it can read them.
+    // The replay-split helper refetches PSRAM texture ranges through the
+    // shared texcache; write the parsed pixels back before it can read them.
     if (!esp_ptr_internal(pixels))
       xfCacheFlush3D(pixels, (size_t)w * h * sizeof(uint16_t), "tex C2M");
 #endif
@@ -3979,6 +4039,9 @@ void updateWorld3D() {
     bucketRevHeads3D[b] = revHead;
   }
   buildStripChains3D();
+#if ENGINE3D_TEXCACHE
+  texCacheRebuild3D();
+#endif
   /* Early-Z normalization range: zLo/zHi already span every drawn quad,
    * billboard and plane vertex average. Empty frame -> scale 0 (zq pins to 0;
    * nothing rasterizes anyway). */
@@ -5152,9 +5215,9 @@ static bool w3dRpFlushFrame3D(const gfx2d::Gfx2DRecorder& rec) {
 }
 
 /* Texture pixels live in the textures3D registry; the internal ones the raster
- * reads straight from, the PSRAM ones core 0 refetches through its texcache
- * half, so drop core 0's clean copies of every registered range each frame (a
- * mid-game reload can reuse a slot at the same address). */
+ * reads straight from, the PSRAM ones the raster path refetches through the
+ * shared texcache, so drop core 0's clean copies of every registered range
+ * each frame (a mid-game reload can reuse a slot at the same address). */
 static bool w3dRpInvalTex3D() {
   for (int16_t i = 0; i < TEXTURE3D_LIMIT; i++) {
     const Texture3D* tex = &textures3D[i];
