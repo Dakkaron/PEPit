@@ -274,13 +274,25 @@ static Billboard3D* billboardFromHandle3D(int16_t handle) {
   return b->inUse ? b : nullptr;
 }
 
-static uint16_t* fb3D = nullptr;
-static int32_t fbW3D = 0, fbH3D = 0;
+/* Core slot of the running executor: the w3drp helper is pinned to core 0,
+ * the game loop runs on core 1, so the slot doubles as the texcache owner. */
+static inline int w3dRastSlot3D() {
+#if defined(ESP32) || defined(ESP_PLATFORM)
+  return xPortGetCoreID() & 1;
+#else
+  return 0;
+#endif
+}
+
+/* Per-core raster state: in the 3D replay split both cores run strip bodies
+ * concurrently, so every reader/writer below indexes by the executor's slot. */
+static uint16_t* fb3D[2] = {nullptr, nullptr};
+static int32_t fbW3D[2] = {0, 0}, fbH3D[2] = {0, 0};
 
 /* Phase 3 strip streaming: raster band [bandY03D, bandY13D). The strip loop
  * points fb3D at the strip buffer and writes band-local rows; triangles
  * reject against the band via the syStart/syEnd clamp in rasterTriPart3D. */
-static int32_t bandY03D = 0, bandY13D = 0x7FFFFFFF;
+static int32_t bandY03D[2] = {0, 0}, bandY13D[2] = {0x7FFFFFFF, 0x7FFFFFFF};
 // Recorder-mode deferred frame: RenderWorld updated only; the strip loop
 // runs at frame end (blitWorld3DFrame3D) so OVER ops recorded after the
 // RenderWorld call composite into the strips too (spec 4.1 steps 3-7).
@@ -295,11 +307,13 @@ static uint16_t* stripBufAlt3D = nullptr;
  * zTest3D is only set during a strip draw. zScale/zOff normalize this frame's
  * drawn depth range (zLo..zHi) to 16 bits. */
 static bool zBufEnabled3D = true;
-static uint16_t* stripZBuf3D = nullptr;
+// One depth buffer per core slot: the 3D split lets both cores raster at once;
+// a failed allocation only costs that core its early-Z (painter fallback).
+static uint16_t* stripZBuf3D[2] = {nullptr, nullptr};
 static float zScaleFrame3D = 0.0f;
 static float zOffFrame3D = 0.0f;
-static bool zTest3D = false;
-static bool zWrite3D = false;  // opaque pass writes depth; keyed pass is read-only
+static bool zTest3D[2] = {false, false};
+static bool zWrite3D[2] = {false, false};  // opaque pass writes depth; keyed pass is read-only
 #define H_STRIP3D 16  // Q7
 #define STRIP3D_COUNT ((SCREEN_HEIGHT + H_STRIP3D - 1) / H_STRIP3D)
 /* Per-strip triangle chains: the bucket walk's painter order (far->near)
@@ -389,7 +403,7 @@ static void setupDefaultCamera3D() {
 static uint8_t* overdrawBuf3D = nullptr;
 // Band-local rows: add the band offset so each strip counts into its own
 // pixel range (bands would otherwise share indices 0..w*H_STRIP3D).
-#define OVERDRAW_COUNT(row, x) (overdrawBuf3D[(size_t)((row) - fb3D) + (size_t)bandY03D * (size_t)fbW3D + (size_t)(x)]++)
+#define OVERDRAW_COUNT(row, x) (overdrawBuf3D[(size_t)((row) - fb3D[slot]) + (size_t)bandY03D[slot] * (size_t)fbW3D[slot] + (size_t)(x)]++)
 #else
 #define OVERDRAW_COUNT(row, x) ((void)0)
 #endif
@@ -400,12 +414,16 @@ static uint8_t* overdrawBuf3D = nullptr;
  * costs tens of cycles; internal RAM is 1-2). Textures that already live in
  * internal RAM pass through untouched; a full arena evicts the least recently
  * used texture. Slots key on the PSRAM source pointer, so every texture load
- * flushes the cache (a freed sprite may return at the same address). */
-#define TEXCACHE3D_SLOTS 8
+ * flushes the cache (a freed sprite may return at the same address).
+ * The arena splits by core slot: core 0 owns slots [0,6), core 1 [6,12), so
+ * the two cores never evict each other's entries and the tick counters stay
+ * per-core. */
+#define TEXCACHE3D_SLOTS 12
+#define TEXCACHE3D_HALF3D (TEXCACHE3D_SLOTS / 2)
 #define TEXCACHE3D_MAXBYTES 8192
 typedef struct { const uint16_t* src; uint16_t* iram; uint32_t stamp; } TexCacheSlot3D;
 static TexCacheSlot3D texCache3D[TEXCACHE3D_SLOTS];
-static uint32_t texCacheTick3D;
+static uint32_t texCacheTick3D[2];
 
 static void texCacheInit3D() {
   int failed = 0;
@@ -422,18 +440,20 @@ static void texCacheFlush3D() {
   for (int i = 0; i < TEXCACHE3D_SLOTS; i++) texCache3D[i].src = nullptr;
 }
 
-static uint16_t* texCacheGet3D(const uint16_t* src, int32_t bytes) {
+static uint16_t* texCacheGet3D(const uint16_t* src, int32_t bytes, int slot) {
   if (!src || bytes <= 0 || bytes > TEXCACHE3D_MAXBYTES) return (uint16_t*)src;
   if (esp_ptr_internal(src)) return (uint16_t*)src;
-  for (int i = 0; i < TEXCACHE3D_SLOTS; i++) {
+  const int c = slot & 1;
+  const int lo = c * TEXCACHE3D_HALF3D, hi = lo + TEXCACHE3D_HALF3D;
+  for (int i = lo; i < hi; i++) {
     if (texCache3D[i].src == src) {
-      texCache3D[i].stamp = ++texCacheTick3D;
+      texCache3D[i].stamp = ++texCacheTick3D[c];
       return texCache3D[i].iram;
     }
   }
   int victim = -1;
   uint32_t oldest = 0xFFFFFFFF;
-  for (int i = 0; i < TEXCACHE3D_SLOTS; i++) {
+  for (int i = lo; i < hi; i++) {
     if (!texCache3D[i].iram) continue;
     if (!texCache3D[i].src) { victim = i; break; }
     if (texCache3D[i].stamp < oldest) { oldest = texCache3D[i].stamp; victim = i; }
@@ -449,7 +469,7 @@ static uint16_t* texCacheGet3D(const uint16_t* src, int32_t bytes) {
     memcpy(texCache3D[victim].iram, src, (size_t)bytes);
   }
   texCache3D[victim].src = src;
-  texCache3D[victim].stamp = ++texCacheTick3D;
+  texCache3D[victim].stamp = ++texCacheTick3D[c];
   return texCache3D[victim].iram;
 }
 #endif  // ENGINE3D_TEXCACHE
@@ -1152,6 +1172,9 @@ static void* allocTexturePixels(size_t bytes) {
   return p;
 }
 
+// Defined with the split-xf cache helpers; the texture load leg needs it here.
+static inline bool xfCacheFlush3D(void* addr, size_t len, const char* what);
+
 int16_t loadTexture3D(String path) {
   if (!ensureWorld3D()) return -1;
   for (int16_t i = 0; i < TEXTURE3D_LIMIT; i++) {
@@ -1172,6 +1195,12 @@ int16_t loadTexture3D(String path) {
     textures3D[i].inUse = true;
 #if ENGINE3D_TEXCACHE
     texCacheFlush3D();
+#endif
+#if defined(ESP32) || defined(ESP_PLATFORM)
+    // The replay-split helper refetches PSRAM texture ranges through its
+    // texcache half; write the parsed pixels back before it can read them.
+    if (!esp_ptr_internal(pixels))
+      xfCacheFlush3D(pixels, (size_t)w * h * sizeof(uint16_t), "tex C2M");
 #endif
     Serial.print("engine3d: loaded texture ");
     Serial.println(path);
@@ -2082,7 +2111,8 @@ void getWorld3DOverdrawStats3D(World3DOverdrawStats3D* out) {
   memset(out, 0, sizeof(*out));
 #if ENGINE3D_OVERDRAW_STATS
   if (!overdrawBuf3D) return;
-  int32_t n = fbW3D * fbH3D;
+  const int slot3D = w3dRastSlot3D();
+  int32_t n = fbW3D[slot3D] * fbH3D[slot3D];
   for (int32_t i = 0; i < n; i++) {
     uint8_t c = overdrawBuf3D[i];
     if (!c) continue;
@@ -4001,7 +4031,7 @@ static inline bool zPass3D(uint16_t* zrow, int32_t x, float f, bool write) {
   return true;
 }
 
-static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
+static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2, int slot) {
   int32_t x0 = t->sx[i0], y0 = t->sy[i0];
   int32_t x1 = t->sx[i1], y1 = t->sy[i1];
   int32_t x2 = t->sx[i2], y2 = t->sy[i2];
@@ -4060,10 +4090,10 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
   if (y2 - y0 <= 0) return;
   int32_t syStart = (y0 + 255) >> 8;
   if (syStart < vpT3D) syStart = vpT3D;
-  if (syStart < bandY03D) syStart = bandY03D;
+  if (syStart < bandY03D[slot]) syStart = bandY03D[slot];
   int32_t syEnd = y2 >> 8;
   if (syEnd >= vpB3D) syEnd = vpB3D - 1;
-  if (syEnd >= bandY13D) syEnd = bandY13D - 1;
+  if (syEnd >= bandY13D[slot]) syEnd = bandY13D[slot] - 1;
   if (syStart > syEnd) return;
 
   bool wantColor = (mode == 1 || mode == 2);
@@ -4129,7 +4159,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
       float inv = 256.0f * fastRecip3D((float)dy12);
       sCu = (u2 - u1) * inv; sCv = (v2 - v1) * inv; sCw = (w2 - w1) * inv;
     }
-  } else if (zTest3D) {
+  } else if (zTest3D[slot]) {
     /* Early-Z: flat/Gouraud modes carry no UVs, but the depth test needs the
      * interpolated iz — W-only slopes (rz is populated for every mode). */
     if (dy02 > 0) {
@@ -4182,7 +4212,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
     if (dy12 > 0) for (int ch = 0; ch < 3; ch++) for (int kk = 0; kk < 3; kk++)
       sHyC[ch][kk] = ((int32_t)t->hybV[hIdx[2]][ch][kk] - (int32_t)t->hybV[hIdx[1]][ch][kk]) * 256 / dy12;
   }
-  if (wantColor || wantUV || wantPos || wantHyb || zTest3D) {
+  if (wantColor || wantUV || wantPos || wantHyb || zTest3D[slot]) {
     int32_t slopeUpX = sAx - sBx;
     if (slopeUpX != 0) {
       float invSlope = 256.0f * fastRecip3D((float)slopeUpX);
@@ -4195,7 +4225,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
         stepUpU = (sAu - sBu) * invSlope;
         stepUpV = (sAv - sBv) * invSlope;
         stepUpW = (sAw - sBw) * invSlope;
-      } else if (zTest3D) {
+      } else if (zTest3D[slot]) {
         stepUpW = (sAw - sBw) * invSlope;
       }
       if (wantPos) {
@@ -4220,7 +4250,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
         stepDnU = (sAu - sCu) * invSlope;
         stepDnV = (sAv - sCv) * invSlope;
         stepDnW = (sAw - sCw) * invSlope;
-      } else if (zTest3D) {
+      } else if (zTest3D[slot]) {
         stepDnW = (sAw - sCw) * invSlope;
       }
       if (wantPos) {
@@ -4247,12 +4277,12 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
   int32_t texW = t->texW, texH = t->texH, texMask = t->texMask;
 #if ENGINE3D_TEXCACHE
   const int32_t texBytes3D = (texW > 0 && texH > 0) ? texW * texH * 2 : 0;
-  texPix = texCacheGet3D(texPix, texBytes3D);
+  texPix = texCacheGet3D(texPix, texBytes3D, slot);
   /* Modes 0-3 never read the normal map, and their draw-list slot keeps whatever
    * pointer the previous frame's shading-4/5/6 quad left there (drawList3D is
    * malloc'd, not cleared). Fetching it hands a stale pointer to the cache copy
    * and memcpy faults, so only fetch what the mode below actually samples. */
-  const uint16_t* normCache3D = (mode >= 4) ? texCacheGet3D(t->normPix, texBytes3D) : nullptr;
+  const uint16_t* normCache3D = (mode >= 4) ? texCacheGet3D(t->normPix, texBytes3D, slot) : nullptr;
 #else
   const uint16_t* normCache3D = t->normPix;
 #endif
@@ -4274,8 +4304,8 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
     int32_t px1 = xR >> 8;
     if (px1 >= vpR3D) px1 = vpR3D - 1;
     if (px0 > px1) continue;
-    uint16_t* row = fb3D + (sy - bandY03D) * fbW3D;
-    uint16_t* zrow = zTest3D ? (stripZBuf3D + (sy - bandY03D) * fbW3D) : nullptr;
+    uint16_t* row = fb3D[slot] + (sy - bandY03D[slot]) * fbW3D[slot];
+    uint16_t* zrow = zTest3D[slot] ? (stripZBuf3D[slot] + (sy - bandY03D[slot]) * fbW3D[slot]) : nullptr;
     int32_t span = xR - xL;
     int32_t dist = px0 * 256 - xL;
     if (dist < 0) dist = 0;
@@ -4287,14 +4317,14 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
 
     switch (mode) {
       case 0: {
-        if (zTest3D) {
+        if (zTest3D[slot]) {
           float awA = w0 + sAw * kA;
           float awB = lower ? (w1 + sCw * kB) : (w0 + sBw * kB);
           float curW = bIsLeft ? awB : awA;
           float dW = lower ? stepDnW : stepUpW;
           curW += dW * ((float)dist * 0.00390625f);
           for (int32_t x = px0; x <= px1; x++) {
-            if (zPass3D(zrow, x, curW, zWrite3D)) { row[x] = flat565; OVERDRAW_COUNT(row, x); }
+            if (zPass3D(zrow, x, curW, zWrite3D[slot])) { row[x] = flat565; OVERDRAW_COUNT(row, x); }
             curW += dW;
           }
           break;
@@ -4313,14 +4343,14 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
         int32_t curR = (bIsLeft ? arB : arA) + ((dR * dist) >> 8);
         int32_t curG = (bIsLeft ? agB : agA) + ((dG * dist) >> 8);
         int32_t curB = (bIsLeft ? abB : abA) + ((dB * dist) >> 8);
-        if (zTest3D) {
+        if (zTest3D[slot]) {
           float awA = w0 + sAw * kA;
           float awB = lower ? (w1 + sCw * kB) : (w0 + sBw * kB);
           float curW = bIsLeft ? awB : awA;
           float dW = lower ? stepDnW : stepUpW;
           curW += dW * ((float)dist * 0.00390625f);
           for (int32_t x = px0; x <= px1; x++) {
-            if (zPass3D(zrow, x, curW, zWrite3D)) {
+            if (zPass3D(zrow, x, curW, zWrite3D[slot])) {
               int32_t r8 = curR >> 8;
               int32_t g8 = curG >> 8;
               int32_t b8 = curB >> 8;
@@ -4364,7 +4394,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
         curUw += dUw * distF; curVw += dVw * distF; curW += dW * distF;
         for (int32_t x = px0; x <= px1; x++) {
           float f = (curW > 1e-12f) ? fastRecip3D(curW) : 0.0f;
-          if (zTest3D && !zPass3D(zrow, x, f, zWrite3D)) {
+          if (zTest3D[slot] && !zPass3D(zrow, x, f, zWrite3D[slot])) {
             curUw += dUw; curVw += dVw; curW += dW;
             continue;
           }
@@ -4419,7 +4449,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
         int32_t ambR = t->hybAmb[0], ambG = t->hybAmb[1], ambB = t->hybAmb[2];
         for (int32_t x = px0; x <= px1; x++) {
           float f = (curW > 1e-12f) ? fastRecip3D(curW) : 0.0f;
-          if (zTest3D && !zPass3D(zrow, x, f, zWrite3D)) {
+          if (zTest3D[slot] && !zPass3D(zrow, x, f, zWrite3D[slot])) {
             curUw += dUw; curVw += dVw; curW += dW;
             for (int ch = 0; ch < 3; ch++) for (int kk = 0; kk < 3; kk++) {
               errHY[ch][kk] += dHYi[ch][kk];
@@ -4495,7 +4525,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
         const uint16_t* nPix = normCache3D;
         for (int32_t x = px0; x <= px1; x++) {
           float f = (curW > 1e-12f) ? fastRecip3D(curW) : 0.0f;
-          if (zTest3D && !zPass3D(zrow, x, f, zWrite3D)) {
+          if (zTest3D[slot] && !zPass3D(zrow, x, f, zWrite3D[slot])) {
             curUw += dUw; curVw += dVw; curW += dW;
             curXw += dXw; curYw += dYw;
             continue;
@@ -4729,10 +4759,10 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
               for (int ch = 0; ch < 3; ch++) sm3DMulSh(smMod3D[ch], smTex3D[ch], smLit3D[ch], 8);
 #endif
               for (int32_t k = k0; k < k1; k++) {
-                if (zTest3D) {
+                if (zTest3D[slot]) {
                   const float wk = wS - dW * (float)(n - k);
                   const float fk = (wk > 1e-12f) ? fastRecip3D(wk) : 0.0f;
-                  if (!zPass3D(zrow, xs + k, fk, zWrite3D)) continue;
+                  if (!zPass3D(zrow, xs + k, fk, zWrite3D[slot])) continue;
                 }
                 const uint32_t r5 = (uint32_t)smMod3D[0][k];
                 const uint32_t g6 = (uint32_t)smMod3D[1][k];
@@ -4747,7 +4777,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
 #endif  // ENGINE3D_SIMD_GRID
         for (int32_t x = px0; x <= px1; x++) {
           float f = (curW > 1e-12f) ? fastRecip3D(curW) : 0.0f;
-          if (zTest3D && !zPass3D(zrow, x, f, zWrite3D)) {
+          if (zTest3D[slot] && !zPass3D(zrow, x, f, zWrite3D[slot])) {
             curUw += dUw; curVw += dVw; curW += dW;
             if (++xc >= gstep) { xc = 0; if (c0g < cMax - 1) c0g++; }
             continue;
@@ -4840,7 +4870,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
           if (g8 < 0) g8 = 0; else if (g8 > 255) g8 = 255;
           if (b8 < 0) b8 = 0; else if (b8 > 255) b8 = 255;
           float f = (curW > 1e-12f) ? fastRecip3D(curW) : 0.0f;
-          if (zTest3D && !zPass3D(zrow, x, f, zWrite3D)) {
+          if (zTest3D[slot] && !zPass3D(zrow, x, f, zWrite3D[slot])) {
             curR += dR; curG += dG; curB += dB;
             curUw += dUw; curVw += dVw; curW += dW;
             continue;
@@ -4868,35 +4898,35 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2) {
   }
 }
 
-static void rasterTri3D(TriDraw3D* t) {
-  rasterTriPart3D(t, 0, 1, 2);
-  if (t->vertexCount >= 4) rasterTriPart3D(t, 0, 2, 3);
+static void rasterTri3D(TriDraw3D* t, int slot) {
+  rasterTriPart3D(t, 0, 1, 2, slot);
+  if (t->vertexCount >= 4) rasterTriPart3D(t, 0, 2, 3, slot);
 }
 
-static void rasterBuckets3D() {
-  if (zTest3D) {
+static void rasterBuckets3D(int slot) {
+  if (zTest3D[slot]) {
     /* Early-Z (spec 4.5): opaque near->far, test-before-fetch, depth write;
      * keyed/transparent far->near afterwards with a read-only test, so their
      * back-to-front alpha order is unchanged. Plane-band quads are unkeyed
      * and ride the opaque pass; per-pixel depth resolves them against the
      * scene instead of the reserved-band paint-first rule. */
-    zWrite3D = true;
+    zWrite3D[slot] = true;
     for (int32_t bucket = 0; bucket < BUCKET3D_COUNT; bucket++) {
       int16_t idx = bucketRevHeads3D[bucket];
       while (idx >= 0) {
         TriDraw3D* d = &drawList3D[idx];
         int16_t nextIdx = d->nextRev;
-        if (d->keyColor < 0) rasterTri3D(d);
+        if (d->keyColor < 0) rasterTri3D(d, slot);
         idx = nextIdx;
       }
     }
-    zWrite3D = false;
+    zWrite3D[slot] = false;
     for (int32_t bucket = BUCKET3D_COUNT - 1; bucket >= 0; bucket--) {
       int16_t idx = bucketHeads3D[bucket];
       while (idx >= 0) {
         TriDraw3D* d = &drawList3D[idx];
         int16_t nextIdx = d->next;
-        if (d->keyColor >= 0) rasterTri3D(d);
+        if (d->keyColor >= 0) rasterTri3D(d, slot);
         idx = nextIdx;
       }
     }
@@ -4907,7 +4937,7 @@ static void rasterBuckets3D() {
     while (idx >= 0) {
       TriDraw3D* d = &drawList3D[idx];
       int16_t nextIdx = d->next;
-      rasterTri3D(d);
+      rasterTri3D(d, slot);
       idx = nextIdx;
     }
   }
@@ -4918,32 +4948,32 @@ static void rasterBuckets3D() {
  * opaque pass runs the chain backwards (near->far is the reversed painter
  * order, and restriction-to-a-strip commutes with reversal) and the keyed
  * pass runs it forward, matching rasterBuckets3D's two passes exactly. */
-static void rasterStripChains3D(int32_t strip) {
+static void rasterStripChains3D(int32_t strip, int slot) {
   const int32_t off3D = (int32_t)stripChainOff3D[strip];
   const int32_t end3D = (int32_t)stripChainCnt3D[strip];
-  if (zTest3D) {
-    zWrite3D = true;
+  if (zTest3D[slot]) {
+    zWrite3D[slot] = true;
     for (int32_t k = end3D - 1; k >= off3D; k--) {
       TriDraw3D* d = &drawList3D[stripChain3D[k]];
-      if (d->keyColor < 0) rasterTri3D(d);
+      if (d->keyColor < 0) rasterTri3D(d, slot);
     }
-    zWrite3D = false;
+    zWrite3D[slot] = false;
     for (int32_t k = off3D; k < end3D; k++) {
       TriDraw3D* d = &drawList3D[stripChain3D[k]];
-      if (d->keyColor >= 0) rasterTri3D(d);
+      if (d->keyColor >= 0) rasterTri3D(d, slot);
     }
     return;
   }
   for (int32_t k = off3D; k < end3D; k++) {
-    rasterTri3D(&drawList3D[stripChain3D[k]]);
+    rasterTri3D(&drawList3D[stripChain3D[k]], slot);
   }
 }
 
 // Lazy strip-buffer pair (color + depth), shared by the 3D strip loop and the
 // 2D-only frame present. Display geometry is fixed per game, so first use sizes
 // them; the depth buffer is optional (painter fallback), the color buffer is not.
-// The 2D present may also take an alt color buffer for the core-0 replay
-// helper; losing it only costs the split, never the frame.
+// The replay split may also take an alt color buffer for the core-0 helper;
+// losing it only costs the split, never the frame.
 static bool ensureStripBufs3D(int32_t w) {
   if (stripBuf3D) return true;
   stripBuf3D = (uint16_t*)heap_caps_malloc((size_t)w * H_STRIP3D * sizeof(uint16_t),
@@ -4955,13 +4985,16 @@ static bool ensureStripBufs3D(int32_t w) {
   stripBufAlt3D = (uint16_t*)heap_caps_malloc((size_t)w * H_STRIP3D * sizeof(uint16_t),
                                               MALLOC_CAP_INTERNAL);
   if (!stripBufAlt3D) {
-    Serial.println("engine3d: alt strip buffer allocation failed; 2D replay stays single-core");
+    Serial.println("engine3d: alt strip buffer allocation failed; replay stays single-core");
   }
   // Only after the color buffer succeeded: a retry must not orphan a zbuf the
   // previous failed attempt allocated (internal RAM is the tight resource).
-  stripZBuf3D = (uint16_t*)heap_caps_malloc((size_t)w * H_STRIP3D * sizeof(uint16_t),
-                                            MALLOC_CAP_INTERNAL);
-  if (!stripZBuf3D) Serial.println("engine3d: depth buffer allocation failed; painter fallback");
+  // One depth buffer per core slot; a lost slot only costs that core early-Z.
+  for (int c = 0; c < 2; c++) {
+    stripZBuf3D[c] = (uint16_t*)heap_caps_malloc((size_t)w * H_STRIP3D * sizeof(uint16_t),
+                                                 MALLOC_CAP_INTERNAL);
+    if (!stripZBuf3D[c]) Serial.println("engine3d: depth buffer allocation failed; painter fallback");
+  }
   return true;
 }
 
@@ -4978,68 +5011,47 @@ static void warnRecorderDrops3D() {
                 (unsigned long)rec.dropped);
 }
 
-/* Phase 3 strip compositor: per band, fill BG (FillSprite→BG), rasterize the
- * bucket walk clipped to the band, present the strip. No full framebuffer, no
- * coverage mask/gap fill — the BG fill makes every strip pixel valid. 2D
- * UNDER/OVER replay hooks land with the recorder wiring (Phase 4). */
-static void drawWorld3DStrip3D() {
-  warnRecorderDrops3D();
-  int64_t perfT0 = perf3DEnabled ? esp_timer_get_time() : 0;
-  // Fixed panel geometry; the host tft is never rotated to panel orientation,
-  // so the constants are the geometry.
-  const int32_t w = SCREEN_WIDTH;
-  const int32_t h = SCREEN_HEIGHT;
-  if (!ensureStripBufs3D(w)) return;
-  resolveViewport3D(w, h);  // projection + clip stay full-frame
-  fbH3D = h;
-  zTest3D = zBufEnabled3D && stripZBuf3D != nullptr;
-  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
-  const bool recFrame = rec.pool && rec.cmdCount > 0;
-  // A BG recorded as the first op fills the band in the UNDER pass before
-  // raster, so the pre-fill is dead there; an OVER BG only runs after raster,
-  // so those frames keep the pre-fill.
-  const bool bgCoversBand3D = recFrame && rec.pool[0] == gfx2d::GFX2D_OP_BG &&
-                              rec.pool[1] == gfx2d::GFX2D_LAYER_UNDER;
+/* One strip of a 3D frame: BG pre-fill (dead when a recorded UNDER BG leads),
+ * UNDER replay, the strip's depth clear, the chain/bucket raster, OVER replay,
+ * async present. Perf deltas land in the caller's counters so the two-core
+ * split never does a cross-core read-modify-write on perf3D. */
+static void drawStrip3D(int32_t strip, uint16_t* buf, int slot,
+                        gfx2d::Gfx2DRecorder& rec, bool recFrame, bool bgCoversBand3D,
+                        int32_t* replayUs3D, int32_t* rasterUs3D, int32_t* presentUs3D) {
+  const int32_t y0 = strip * H_STRIP3D;
+  const int32_t y1 = (y0 + H_STRIP3D > SCREEN_HEIGHT) ? SCREEN_HEIGHT : (y0 + H_STRIP3D);
+  gfx2d::Target t = gfx2d::makeTarget(buf, (int16_t)SCREEN_WIDTH, (int16_t)(y1 - y0));
+  if (!bgCoversBand3D) gfx2d::fillScreen(t, stripBG3D);
   int64_t t0 = 0;
-  for (int32_t y0 = 0; y0 < h; y0 += H_STRIP3D) {
-    int32_t y1 = (y0 + H_STRIP3D > h) ? h : (y0 + H_STRIP3D);
-    gfx2d::Target t = gfx2d::makeTarget(stripBuf3D, (int16_t)w, (int16_t)(y1 - y0));
-    if (!bgCoversBand3D) gfx2d::fillScreen(t, stripBG3D);
-    // Phase 4: 2D-below-3D content replays band-clipped before the raster,
-    // so 3D paints over it exactly where geometry lands.
-    if (recFrame) {
-      t0 = perf3DEnabled ? esp_timer_get_time() : 0;
-      gfx2d::gfxReplay(rec, t, gfx2d::GFX2D_PASS_UNDER, y0);
-      if (perf3DEnabled) perf3D.replayUs += (int32_t)(esp_timer_get_time() - t0);
-    }
-    if (zTest3D) memset(stripZBuf3D, 0xFF, (size_t)w * H_STRIP3D * sizeof(uint16_t));
-    fb3D = stripBuf3D;
-    fbW3D = w;
-    bandY03D = y0;
-    bandY13D = y1;
+  // Phase 4: 2D-below-3D content replays band-clipped before the raster,
+  // so 3D paints over it exactly where geometry lands.
+  if (recFrame) {
     t0 = perf3DEnabled ? esp_timer_get_time() : 0;
-    if (stripChainsReady3D) rasterStripChains3D(y0 / H_STRIP3D);
-    else rasterBuckets3D();
-    if (perf3DEnabled) perf3D.rasterUs += (int32_t)(esp_timer_get_time() - t0);
-    // Phase 4 (spec 4.1 step 6): 2D above the world composites into the band
-    // before present; the deferred frame guarantees OVER ops are recorded.
-    if (recFrame) {
-      t0 = perf3DEnabled ? esp_timer_get_time() : 0;
-      gfx2d::gfxReplay(rec, t, gfx2d::GFX2D_PASS_OVER, y0);
-      if (perf3DEnabled) perf3D.replayUs += (int32_t)(esp_timer_get_time() - t0);
-    }
-    bandY03D = 0;
-    bandY13D = 0x7FFFFFFF;
-    fb3D = nullptr;  // stray writes fail loudly instead of corrupting
-    t0 = perf3DEnabled ? esp_timer_get_time() : 0;
-    gfx2d::gfxBackendPresentStripAsync(0, y0, w, y1 - y0, stripBuf3D);
-    if (perf3DEnabled) perf3D.presentUs += (int32_t)(esp_timer_get_time() - t0);
+    gfx2d::gfxReplay(rec, t, gfx2d::GFX2D_PASS_UNDER, y0);
+    if (perf3DEnabled) *replayUs3D += (int32_t)(esp_timer_get_time() - t0);
   }
+  if (zTest3D[slot]) memset(stripZBuf3D[slot], 0xFF, (size_t)SCREEN_WIDTH * H_STRIP3D * sizeof(uint16_t));
+  fb3D[slot] = buf;
+  fbW3D[slot] = SCREEN_WIDTH;
+  bandY03D[slot] = y0;
+  bandY13D[slot] = y1;
   t0 = perf3DEnabled ? esp_timer_get_time() : 0;
-  gfx2d::gfxBackendPresentDrain();
-  if (perf3DEnabled) perf3D.presentUs += (int32_t)(esp_timer_get_time() - t0);
-  zTest3D = false;
-  if (perf3DEnabled) perf3D.drawUs += (int32_t)(esp_timer_get_time() - perfT0);
+  if (stripChainsReady3D) rasterStripChains3D(strip, slot);
+  else rasterBuckets3D(slot);
+  if (perf3DEnabled) *rasterUs3D += (int32_t)(esp_timer_get_time() - t0);
+  // Phase 4 (spec 4.1 step 6): 2D above the world composites into the band
+  // before present; the deferred frame guarantees OVER ops are recorded.
+  if (recFrame) {
+    t0 = perf3DEnabled ? esp_timer_get_time() : 0;
+    gfx2d::gfxReplay(rec, t, gfx2d::GFX2D_PASS_OVER, y0);
+    if (perf3DEnabled) *replayUs3D += (int32_t)(esp_timer_get_time() - t0);
+  }
+  bandY03D[slot] = 0;
+  bandY13D[slot] = 0x7FFFFFFF;
+  fb3D[slot] = nullptr;  // stray writes fail loudly instead of corrupting
+  t0 = perf3DEnabled ? esp_timer_get_time() : 0;
+  gfx2d::gfxBackendPresentStripAsync(0, y0, SCREEN_WIDTH, y1 - y0, buf);
+  if (perf3DEnabled) *presentUs3D += (int32_t)(esp_timer_get_time() - t0);
 }
 
 /* One strip of a recorded 2D frame: BG pre-fill (dead when a recorded BG
@@ -5061,26 +5073,35 @@ static void replayStrip3D(int32_t strip, uint16_t* buf, gfx2d::Gfx2DRecorder& re
 }
 
 #if defined(ESP32) || defined(ESP_PLATFORM)
-/* Two-core replay split for 2D-only frames: the core-0 helper renders/queues
- * the odd strips from stripBufAlt3D while the game core takes the even ones
- * from stripBuf3D, halving the replay wall time. Strips are disjoint and each
- * core owns its strip buffer exclusively (the bounce memcpy inside
+/* Two-core replay split: the core-0 helper renders/queues the odd strips from
+ * stripBufAlt3D while the game core takes the even ones from stripBuf3D. The
+ * start handshake carries the frame mode (w3dRpMode3D): 2D-only frames replay
+ * the recorder strips, 3D frames run the full strip body (BG + UNDER/OVER
+ * replay + raster) on the helper side. Strips are disjoint and each core owns
+ * its strip buffer and depth buffer exclusively (the bounce memcpy inside
  * gfxBackendPresentStripAsync completes under panelBusMutex before the call
  * returns), so sequential reuse per core needs no further hand-off.
  *
  * The recorder pool and tracking arrays are PSRAM written by the game core
- * during record, so the hand-off carries the split-xf cache legs: C2M flush
- * on the writer side before the start give, M2C invalidate on the helper side
- * before its first read. M2C rejects unaligned ranges, so the helper's legs
- * round outward to whole cache lines; the pad can only drop this core's clean
- * copies (every core-0 PSRAM writer flushes before hand-off), costing a
- * refetch, never data. */
+ * during record, and the 3D frames also hand over the draw list / bucket heads
+ * / chain arena / grid light table, so the hand-off carries the split-xf cache
+ * legs: C2M flush on the writer side before the start give, M2C invalidate on
+ * the helper side before its first read (plus every registered PSRAM texture
+ * range, which a mid-game reload may have rewritten). M2C rejects unaligned
+ * ranges, so the helper's legs round outward to whole cache lines; the pad can
+ * only drop this core's clean copies (every core-0 PSRAM writer flushes before
+ * hand-off), costing a refetch, never data. */
 static bool w3dRpSplit3D = true;
 static bool w3dRpTried3D = false;
 static SemaphoreHandle_t w3dRpStart3D = nullptr;
 static SemaphoreHandle_t w3dRpDone3D = nullptr;
 static TaskHandle_t w3dRpTask3DHandle = nullptr;
+// Frame mode carried by the start handshake: 0 = 2D-only replay (the helper
+// replays all-layers strips), 1 = 3D frame (the helper runs the full 3D
+// strip body). Internal-DRAM static written before the give, so no cache leg.
+static int32_t w3dRpMode3D = 0;
 static int32_t w3dRpReplayUs3D = 0;
+static int32_t w3dRpRasterUs3D = 0;
 static int32_t w3dRpPresentUs3D = 0;
 static int32_t w3dRpFailed3D = 0;
 
@@ -5112,21 +5133,88 @@ static bool w3dRpInvalRec3D(const gfx2d::Gfx2DRecorder& rec) {
          xfCacheInvalidate3D(rpFloor64_3D(rec.opY1), rpPad64_3D(rec.opY1, rec.cmdCount * sizeof(int16_t)), "rp opY1 M2C");
 }
 
+/* 3D-frame legs on top of the recorder pool: the draw list, bucket heads and
+ * chain arena are PSRAM the game core writes in updateWorld3D/buildStripChains3D
+ * before the give; the grid light table joins when grid shading ran this frame.
+ * The chain range ends at the last strip's end offset, which is the arena total
+ * once the offsets accumulated over every strip. */
+static bool w3dRpFlushFrame3D(const gfx2d::Gfx2DRecorder& rec) {
+  const size_t chainBytes = (size_t)stripChainCnt3D[STRIP3D_COUNT - 1] * sizeof(uint16_t);
+  const size_t gridBytes = (size_t)gridCols3D * gridRows3D * 9 * sizeof(int16_t);
+  return w3dRpFlushRec3D(rec) &&
+         (drawCount3D == 0 || xfCacheFlush3D(drawList3D, (size_t)drawCount3D * sizeof(TriDraw3D), "rp3 drawList C2M")) &&
+         xfCacheFlush3D(bucketHeads3D, sizeof(int16_t) * BUCKET3D_COUNT, "rp3 heads C2M") &&
+         xfCacheFlush3D(bucketRevHeads3D, sizeof(int16_t) * BUCKET3D_COUNT, "rp3 revHeads C2M") &&
+         (!stripChainsReady3D || chainBytes == 0 ||
+          xfCacheFlush3D(stripChain3D, chainBytes, "rp3 chains C2M")) &&
+         (!gridUsed3D || gridBytes == 0 ||
+          xfCacheFlush3D(gridLight3D, gridBytes, "rp3 grid C2M"));
+}
+
+/* Texture pixels live in the textures3D registry; the internal ones the raster
+ * reads straight from, the PSRAM ones core 0 refetches through its texcache
+ * half, so drop core 0's clean copies of every registered range each frame (a
+ * mid-game reload can reuse a slot at the same address). */
+static bool w3dRpInvalTex3D() {
+  for (int16_t i = 0; i < TEXTURE3D_LIMIT; i++) {
+    const Texture3D* tex = &textures3D[i];
+    if (!tex->inUse || !tex->pixels || esp_ptr_internal(tex->pixels)) continue;
+    const size_t bytes = (size_t)tex->w * tex->h * sizeof(uint16_t);
+    if (bytes == 0 ||
+        !xfCacheInvalidate3D(rpFloor64_3D(tex->pixels), rpPad64_3D(tex->pixels, bytes), "rp3 tex M2C"))
+      return false;
+  }
+  return true;
+}
+
+static bool w3dRpInvalFrame3D(const gfx2d::Gfx2DRecorder& rec) {
+  const size_t chainBytes = (size_t)stripChainCnt3D[STRIP3D_COUNT - 1] * sizeof(uint16_t);
+  const size_t gridBytes = (size_t)gridCols3D * gridRows3D * 9 * sizeof(int16_t);
+  return w3dRpInvalRec3D(rec) &&
+         (drawCount3D == 0 || xfCacheInvalidate3D(rpFloor64_3D(drawList3D), rpPad64_3D(drawList3D, (size_t)drawCount3D * sizeof(TriDraw3D)), "rp3 drawList M2C")) &&
+         xfCacheInvalidate3D(rpFloor64_3D(bucketHeads3D), rpPad64_3D(bucketHeads3D, sizeof(int16_t) * BUCKET3D_COUNT), "rp3 heads M2C") &&
+         xfCacheInvalidate3D(rpFloor64_3D(bucketRevHeads3D), rpPad64_3D(bucketRevHeads3D, sizeof(int16_t) * BUCKET3D_COUNT), "rp3 revHeads M2C") &&
+         (!stripChainsReady3D || chainBytes == 0 ||
+          xfCacheInvalidate3D(rpFloor64_3D(stripChain3D), rpPad64_3D(stripChain3D, chainBytes), "rp3 chains M2C")) &&
+         (!gridUsed3D || gridBytes == 0 ||
+          xfCacheInvalidate3D(rpFloor64_3D(gridLight3D), rpPad64_3D(gridLight3D, gridBytes), "rp3 grid M2C")) &&
+         w3dRpInvalTex3D();
+}
+
 static void w3dRpTaskLoop3D(void*) {
   for (;;) {
     xSemaphoreTake(w3dRpStart3D, portMAX_DELAY);
     gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
-    int32_t replayUs3D = 0, presentUs3D = 0;
+    int32_t replayUs3D = 0, rasterUs3D = 0, presentUs3D = 0;
     w3dRpFailed3D = 0;
-    if (w3dRpInvalRec3D(rec)) {
+    if (w3dRpMode3D == 1) {
+      const bool recFrame = rec.pool && rec.cmdCount > 0;
+      // A BG recorded as the first op fills the band in the UNDER pass before
+      // raster, so the pre-fill is dead there; an OVER BG only runs after
+      // raster, so those frames keep the pre-fill.
+      const bool bgCoversBand3D = recFrame && rec.pool[0] == gfx2d::GFX2D_OP_BG &&
+                                  rec.pool[1] == gfx2d::GFX2D_LAYER_UNDER;
+      if (w3dRpInvalFrame3D(rec)) {
+        const int slot = w3dRastSlot3D();
+        zTest3D[slot] = zBufEnabled3D && stripZBuf3D[slot] != nullptr;
+        for (int32_t s = 1; s < STRIP3D_COUNT; s += 2) {
+          drawStrip3D(s, stripBufAlt3D, slot, rec, recFrame, bgCoversBand3D,
+                      &replayUs3D, &rasterUs3D, &presentUs3D);
+        }
+        zTest3D[slot] = false;
+      } else {
+        w3dRpFailed3D = 1;  // nothing rendered; the game core redoes the odd strips
+      }
+    } else if (w3dRpInvalRec3D(rec)) {
       const bool bgFirst3D = rec.pool[0] == gfx2d::GFX2D_OP_BG;
       for (int32_t s = 1; s < STRIP3D_COUNT; s += 2) {
         replayStrip3D(s, stripBufAlt3D, rec, bgFirst3D, &replayUs3D, &presentUs3D);
       }
     } else {
-      w3dRpFailed3D = 1;  // nothing rendered; the game core redoes the odd strips
+      w3dRpFailed3D = 1;
     }
     w3dRpReplayUs3D = replayUs3D;
+    w3dRpRasterUs3D = rasterUs3D;
     w3dRpPresentUs3D = presentUs3D;
     xSemaphoreGive(w3dRpDone3D);
   }
@@ -5153,6 +5241,80 @@ static bool w3dRpReady3D() {
 }
 #endif  // ESP32
 
+/* Phase 3 strip compositor: per band, fill BG (FillSprite→BG), rasterize the
+ * bucket walk clipped to the band, present the strip. No full framebuffer, no
+ * coverage mask/gap fill — the BG fill makes every strip pixel valid. 2D
+ * UNDER/OVER replay hooks land with the recorder wiring (Phase 4). */
+static void drawWorld3DStrip3D() {
+  warnRecorderDrops3D();
+  int64_t perfT0 = perf3DEnabled ? esp_timer_get_time() : 0;
+  // Fixed panel geometry; the host tft is never rotated to panel orientation,
+  // so the constants are the geometry.
+  const int32_t w = SCREEN_WIDTH;
+  const int32_t h = SCREEN_HEIGHT;
+  if (!ensureStripBufs3D(w)) return;
+  resolveViewport3D(w, h);  // projection + clip stay full-frame
+  const int slot = w3dRastSlot3D();
+  fbH3D[slot] = h;
+  zTest3D[slot] = zBufEnabled3D && stripZBuf3D[slot] != nullptr;
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  const bool recFrame = rec.pool && rec.cmdCount > 0;
+  // A BG recorded as the first op fills the band in the UNDER pass before
+  // raster, so the pre-fill is dead there; an OVER BG only runs after raster,
+  // so those frames keep the pre-fill.
+  const bool bgCoversBand3D = recFrame && rec.pool[0] == gfx2d::GFX2D_OP_BG &&
+                              rec.pool[1] == gfx2d::GFX2D_LAYER_UNDER;
+  int32_t replayUs3D = 0, rasterUs3D = 0, presentUs3D = 0;
+#if defined(ESP32) || defined(ESP_PLATFORM)
+  bool split3D = w3dRpSplit3D && stripBufAlt3D && w3dRpReady3D();
+  if (split3D && !w3dRpFlushFrame3D(rec)) split3D = false;
+  if (split3D) {
+    // Internal-DRAM static: the helper reads it after the start take, no
+    // cache leg needed.
+    w3dRpMode3D = 1;
+    if (xSemaphoreGive(w3dRpStart3D) != pdTRUE) {
+      w3dRpSplit3D = false;  // a broken handshake means single-core from here on
+      split3D = false;
+    }
+  }
+  const int32_t step3D = split3D ? 2 : 1;
+#else
+  const int32_t step3D = 1;
+#endif
+  for (int32_t s = 0; s < STRIP3D_COUNT; s += step3D) {
+    drawStrip3D(s, stripBuf3D, slot, rec, recFrame, bgCoversBand3D,
+                &replayUs3D, &rasterUs3D, &presentUs3D);
+  }
+#if defined(ESP32) || defined(ESP_PLATFORM)
+  if (split3D) {
+    // Join before the drain: no replay or raster may still read the command
+    // pool or the 3D streams when the next frame's update resets them.
+    xSemaphoreTake(w3dRpDone3D, portMAX_DELAY);
+    if (w3dRpFailed3D) {
+      w3dRpSplit3D = false;
+      for (int32_t s = 1; s < STRIP3D_COUNT; s += 2) {
+        drawStrip3D(s, stripBuf3D, slot, rec, recFrame, bgCoversBand3D,
+                    &replayUs3D, &rasterUs3D, &presentUs3D);
+      }
+    } else {
+      replayUs3D += w3dRpReplayUs3D;
+      rasterUs3D += w3dRpRasterUs3D;
+      presentUs3D += w3dRpPresentUs3D;
+    }
+  }
+#endif
+  if (perf3DEnabled) {
+    perf3D.replayUs += replayUs3D;
+    perf3D.rasterUs += rasterUs3D;
+    perf3D.presentUs += presentUs3D;
+  }
+  int64_t t0 = perf3DEnabled ? esp_timer_get_time() : 0;
+  gfx2d::gfxBackendPresentDrain();
+  if (perf3DEnabled) perf3D.presentUs += (int32_t)(esp_timer_get_time() - t0);
+  zTest3D[slot] = false;
+  if (perf3DEnabled) perf3D.drawUs += (int32_t)(esp_timer_get_time() - perfT0);
+}
+
 // 2D-only frame present (recorder-only path): replay the app recorder
 // band-clipped into the strip buffer and present per band — no full framebuffer,
 // no 3D. RenderWorld marks the UNDER/OVER boundary; a frame without it carries a
@@ -5169,9 +5331,12 @@ void presentRecordedFrame3D() {
 #if defined(ESP32) || defined(ESP_PLATFORM)
   bool splitRp3D = w3dRpSplit3D && stripBufAlt3D && w3dRpReady3D();
   if (splitRp3D && !w3dRpFlushRec3D(rec)) splitRp3D = false;
-  if (splitRp3D && xSemaphoreGive(w3dRpStart3D) != pdTRUE) {
-    w3dRpSplit3D = false;  // a broken handshake means single-core from here on
-    splitRp3D = false;
+  if (splitRp3D) {
+    w3dRpMode3D = 0;  // 2D-only frame: the helper replays, no 3D streams
+    if (xSemaphoreGive(w3dRpStart3D) != pdTRUE) {
+      w3dRpSplit3D = false;  // a broken handshake means single-core from here on
+      splitRp3D = false;
+    }
   }
   const int32_t step3D = splitRp3D ? 2 : 1;
 #else
