@@ -372,7 +372,7 @@ struct SpriteCacheEntry {
 SpriteCacheEntry g_spriteCache[SPRITE_CACHE_ENTRIES];
 uint8_t* g_spriteCacheArena = nullptr;
 uint8_t g_spriteBlockUsed[SPRITE_CACHE_UNITS] = {};
-bool g_spriteCacheOn = true;
+bool g_spriteCacheOn = false;  // DIAG BUILD: forced off for the black-screen A/B
 
 // Best-fit over the used-unit map: the smallest maximal free run that fits;
 // ties take the lowest offset. Returns the run's unit offset, -1 if none.
@@ -450,7 +450,8 @@ const uint16_t* spriteCacheSrc(const uint16_t* pixels) {
 }  // namespace
 
 void gfxSpriteCacheSetEnabled(bool enabled) {
-  g_spriteCacheOn = enabled;
+  (void)enabled;
+  g_spriteCacheOn = false;  // DIAG BUILD: forced off; config toggle ignored for the A/B
 }
 
 void gfxSpriteCacheReset() {
