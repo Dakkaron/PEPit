@@ -4726,6 +4726,11 @@ static void drawStrip3D(int32_t strip, uint16_t* buf, int slot,
   if (perf3DEnabled) *presentUs3D += (int32_t)(esp_timer_get_time() - t0);
 }
 
+#if defined(ESP32) || defined(ESP_PLATFORM)
+extern volatile uint32_t rpPanelRejCount3D;
+extern volatile uint32_t rpPanelQCount3D;
+#endif
+
 /* One strip of a recorded 2D frame: BG pre-fill (dead when a recorded BG
  * leads), the all-layers band-clipped replay, then the async present. Perf
  * deltas land in the caller's counters so the two-core split never does a
@@ -4740,15 +4745,20 @@ static void replayStrip3D(int32_t strip, uint16_t* buf, gfx2d::Gfx2DRecorder& re
   gfx2d::gfxReplay(rec, t, gfx2d::GFX2D_PASS_UNDER | gfx2d::GFX2D_PASS_OVER, y0);
   if (perf3DEnabled) *replayUs3D += (int32_t)(esp_timer_get_time() - t0);
 #if defined(ESP32) || defined(ESP_PLATFORM)
-  static bool w3dRPix3D = false;
-  if (strip == 0 && !w3dRPix3D) {
-    w3dRPix3D = true;
-    const int32_t px3D = SCREEN_WIDTH * (y1 - y0);
-    uint32_t diff3D = 0;
-    for (int32_t i = 0; i < px3D; i++) if (buf[i] != stripBG3D) diff3D++;
-    Serial.printf("rp3 pix0: diff=%u/%d bg=%04x px=%04x,%04x\n",
-                  (unsigned)diff3D, (int)px3D, (unsigned)stripBG3D,
-                  (unsigned)buf[0], (unsigned)buf[px3D / 2]);
+  if (strip == 0) {
+    static int32_t w3dHb3D = 0;
+    w3dHb3D++;
+    if (w3dHb3D % 30 == 1 && w3dHb3D < 1200) {
+      const int32_t px3D = SCREEN_WIDTH * (y1 - y0);
+      uint32_t diff3D = 0;
+      for (int32_t i = 0; i < px3D; i++) if (buf[i] != stripBG3D) diff3D++;
+      Serial.printf("rp3 hb[%d]: cmds=%d diff=%u/%d bg=%04x px=%04x,%04x rej=%u q=%u free=%u intfree=%u\n",
+                    w3dHb3D / 30, (int)rec.cmdCount, (unsigned)diff3D, (int)px3D,
+                    (unsigned)stripBG3D, (unsigned)buf[0], (unsigned)buf[px3D / 2],
+                    (unsigned)rpPanelRejCount3D, (unsigned)rpPanelQCount3D,
+                    (unsigned)esp_get_free_heap_size(),
+                    (unsigned)esp_get_free_internal_heap_size());
+    }
   }
 #endif
   t0 = perf3DEnabled ? esp_timer_get_time() : 0;

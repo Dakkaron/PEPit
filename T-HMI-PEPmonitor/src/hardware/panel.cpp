@@ -366,12 +366,17 @@ static bool panelPresentRectI80Finalize() {
   return true;
 }
 
+volatile uint32_t rpPanelRejCount3D = 0;
+volatile uint32_t rpPanelQCount3D = 0;
+
 static void rpPanelDiag3D(const char* what, int32_t x, int32_t y, int32_t w, int32_t h) {
-  static bool rpPanelDiagOnce3D = false;
-  if (rpPanelDiagOnce3D) return;
-  rpPanelDiagOnce3D = true;
-  Serial.printf("rp3 panel reject (%s): rect=%d,%d,%d,%d panelW=%d panelH=%d\n",
-                what, x, y, w, h, panelW, panelH);
+  rpPanelRejCount3D++;
+  static uint32_t rpPanelDiagSeen3D = 0;
+  if (rpPanelDiagSeen3D < 3) {
+    rpPanelDiagSeen3D++;
+    Serial.printf("rp3 panel reject (%s): rect=%d,%d,%d,%d panelW=%d panelH=%d\n",
+                  what, x, y, w, h, panelW, panelH);
+  }
 }
 
 extern "C" bool panelPresentRectI80Async(int32_t x, int32_t y, int32_t w, int32_t h,
@@ -413,12 +418,7 @@ extern "C" bool panelPresentRectI80Async(int32_t x, int32_t y, int32_t w, int32_
     }
     i80TransferPending = true;
   }
-  static bool rpPanelOkOnce3D = false;
-  if (!rpPanelOkOnce3D) {
-    rpPanelOkOnce3D = true;
-    Serial.printf("rp3 panel first rect queued: %d,%d,%d,%d chunk=%u nchunks=%u\n",
-                  x, y, w, h, (unsigned)chunk, (unsigned)nchunks);
-  }
+  rpPanelQCount3D++;
   return true;
 }
 
