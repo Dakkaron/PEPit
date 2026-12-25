@@ -212,6 +212,7 @@ bool gfxRecBlit(Gfx2DRecorder& r, uint8_t layer, int32_t slot, int32_t dstX,
   int32_t p[9] = {slot, dstX, dstY, maskColor, srcX, srcY, frameW, frameH,
                   (int32_t)fbits(alpha)};
   payload(r, header(r, GFX2D_OP_BLIT, layer, (uint16_t)flags), p, 9);
+  gfxSpriteRecordUsage((int16_t)slot, 1.0f);
   // Mirror gfxBlitSprite's resolved frame height and vertical alignment.
   const Sprite& s = gfxSpriteAt((int16_t)slot);
   int32_t effH = (frameH >= 0 && frameH + srcY <= s.h) ? frameH : s.h - srcY;
@@ -232,6 +233,7 @@ bool gfxRecBlitScaled(Gfx2DRecorder& r, uint8_t layer, int32_t slot, float posX,
                    (int32_t)fbits(scaleX), (int32_t)fbits(scaleY),
                    (int32_t)fbits(alpha)};
   payload(r, header(r, GFX2D_OP_BLIT_SCALED, layer, (uint16_t)flags), p, 10);
+  gfxSpriteRecordUsage((int16_t)slot, scaleX * scaleY);
   // gfxBlitSpriteScaled covers |frameH*scaleY| rows below the aligned posY;
   // +/-1 row absorbs float rounding of the band-shifted replay position.
   const float hs = fabsf((float)frameH * scaleY);
@@ -253,6 +255,7 @@ bool gfxRecBlitXform(Gfx2DRecorder& r, uint8_t layer, int32_t slot, float posX,
                    (int32_t)fbits(posX), (int32_t)fbits(posY),
                    (int32_t)fbits(alpha)};
   payload(r, header(r, GFX2D_OP_BLIT_XFORM, layer, (uint16_t)flags), p, 12);
+  gfxSpriteRecordUsage((int16_t)slot, m.a * m.d - m.b * m.c);
   // Conservative union of the 4 transformed corners (gfxBlitSpriteTransformed
   // maps them with the alignment offsets); +/-1 row absorbs float rounding.
   const int32_t xOff = (flags & GFX2D_ALIGN_H_CENTER) ? -frameW / 2

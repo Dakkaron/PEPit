@@ -5,6 +5,7 @@
 #include "hardware/powerHandler.h"
 #include "hardware/engine3d.hpp"
 #include "gfx2d.hpp"
+#include "systemconfig.h"
 
 #define EXECUTION_LOG_MAX_LINES 24
 
@@ -14,6 +15,11 @@ void initGames(String gamePath, String* errorMessage) {
   currentGamePath = gamePath;
   // 3D handles and mask-mode eligibility are per-game state.
   resetWorld3D();
+  // The sprite-cache kill switch (systemconfig sibling of debugLogRender3D)
+  // and a whole-arena reset are per-game state too: the new game's sprites
+  // start with clean residency stats and no stale copies.
+  gfx2d::gfxSpriteCacheSetEnabled(systemConfig.spriteCache2D);
+  gfx2d::gfxSpriteCacheReset();
   readGameConfig(gamePath, &gameConfig, errorMessage);
   if (gameConfig.templateName == "race") {
     initGames_racing(gamePath, &gameConfig, errorMessage);

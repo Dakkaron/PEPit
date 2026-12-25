@@ -9,6 +9,8 @@
 #include <utility>
 #include <vector>
 
+#include <esp_heap_caps.h>
+
 // Primitive kernels are ported 1:1 from the fork (ShapoGFX-derived,
 // MIT) so host output is pixel-identical; the golden files under
 // PEPitCompat/tests/golden/ are the gate. Clip model mapping: fork viewport
@@ -342,7 +344,195 @@ int16_t gfxSpriteFindFreeRun(int16_t n) {
   return -1;
 }
 
+// ---- internal-RAM sprite cache (R7) ----
+// Sprite pixels live in PSRAM (gfx2d calloc takes SPIRAM-preferred memory on
+// device); sequential source reads run ~40-80 MB/s there versus ~300-500 MB/s
+// from internal RAM, and scaled blits re-read source rows. One internal-RAM
+// arena, carved into 1 KB-granular best-fit blocks, holds copies of the
+// sprites blitted most. Fill/eviction happen only at the frame boundary
+// (gfxSpriteCacheRebuild from the engine3d frame paths, previous frame's
+// helper tasks joined), so entries are immutable mid-frame and the strip
+// replay cores read them lock-free. Internal DRAM is uncached on the ESP32-S3
+// (see engine3d's cache-leg comments), so no msync legs are needed.
+namespace {
+
+#define SPRITE_CACHE_BYTES (64 * 1024)
+#define SPRITE_CACHE_UNIT 1024
+#define SPRITE_CACHE_UNITS (SPRITE_CACHE_BYTES / SPRITE_CACHE_UNIT)
+#define SPRITE_CACHE_ENTRIES SPRITE_CACHE_UNITS
+#define SPRITE_CACHE_MIN_INTERNAL_FREE 32768
+
+struct SpriteCacheEntry {
+  const uint16_t* src = nullptr;  // record's pixels pointer (cache key)
+  uint16_t* dst = nullptr;        // internal copy inside the arena
+  int32_t off = 0;                // unit offset of the block
+  int32_t bytes = 0;
+};
+
+SpriteCacheEntry g_spriteCache[SPRITE_CACHE_ENTRIES];
+uint8_t* g_spriteCacheArena = nullptr;
+uint8_t g_spriteBlockUsed[SPRITE_CACHE_UNITS] = {};
+bool g_spriteCacheOn = true;
+
+// Best-fit over the used-unit map: the smallest maximal free run that fits;
+// ties take the lowest offset. Returns the run's unit offset, -1 if none.
+int32_t spriteCacheBestFit(int32_t units) {
+  if (units <= 0 || units > SPRITE_CACHE_UNITS) return -1;
+  int32_t bestOff = -1, bestExcess = 0, runStart = -1;
+  for (int32_t u = 0; u <= SPRITE_CACHE_UNITS; u++) {
+    const bool open = (u < SPRITE_CACHE_UNITS) && (g_spriteBlockUsed[u] == 0);
+    if (open) {
+      if (runStart < 0) runStart = u;
+    } else if (runStart >= 0) {
+      const int32_t runLen = u - runStart;
+      if (runLen >= units) {
+        const int32_t excess = runLen - units;
+        if (bestOff < 0 || excess < bestExcess) {
+          bestOff = runStart;
+          bestExcess = excess;
+        }
+      }
+      runStart = -1;
+    }
+  }
+  return bestOff;
+}
+
+void spriteCacheTakeBlock(int32_t off, int32_t units) {
+  for (int32_t u = off; u < off + units; u++) g_spriteBlockUsed[u] = 1;
+}
+
+void spriteCacheFreeEntry(int i) {
+  SpriteCacheEntry& e = g_spriteCache[i];
+  if (!e.src) return;
+  const int32_t units = (e.bytes + SPRITE_CACHE_UNIT - 1) / SPRITE_CACHE_UNIT;
+  for (int32_t u = e.off; u < e.off + units; u++) g_spriteBlockUsed[u] = 0;
+  e.src = nullptr;
+  e.dst = nullptr;
+  e.off = 0;
+  e.bytes = 0;
+}
+
+// Whole-arena reset: every entry dropped, every block returned as one run.
+// v1 has no defrag; the per-boundary re-pick (plus this on low watermark /
+// game change) is the fragmentation mitigation — the arena never carries
+// holes across boundaries.
+void spriteCacheArenaReset() {
+  memset(g_spriteBlockUsed, 0, sizeof(g_spriteBlockUsed));
+  for (int i = 0; i < SPRITE_CACHE_ENTRIES; i++) {
+    g_spriteCache[i].src = nullptr;
+    g_spriteCache[i].dst = nullptr;
+    g_spriteCache[i].off = 0;
+    g_spriteCache[i].bytes = 0;
+  }
+}
+
+// A freed record's pixels can come back at the same address; drop any copy
+// keyed on it so a reload/anim swap can't be served stale bytes.
+void spriteCacheInvalidateSrc(const uint16_t* src) {
+  if (!src) return;
+  for (int i = 0; i < SPRITE_CACHE_ENTRIES; i++) {
+    if (g_spriteCache[i].src == src) spriteCacheFreeEntry(i);
+  }
+}
+
+// Read-path resolution: the internal copy when an entry is valid for the
+// record's current pixels pointer, the PSRAM source otherwise. Entries are
+// only ever written at the frame boundary, so mid-frame scans are lock-free.
+const uint16_t* spriteCacheSrc(const uint16_t* pixels) {
+  if (!g_spriteCacheOn || !g_spriteCacheArena) return pixels;
+  for (int i = 0; i < SPRITE_CACHE_ENTRIES; i++) {
+    if (g_spriteCache[i].src == pixels) return g_spriteCache[i].dst;
+  }
+  return pixels;
+}
+
+}  // namespace
+
+void gfxSpriteCacheSetEnabled(bool enabled) {
+  g_spriteCacheOn = enabled;
+}
+
+void gfxSpriteCacheReset() {
+  spriteCacheArenaReset();
+  for (int i = 0; i < GFX2D_SPRITE_LIMIT; i++) {
+    g_sprites[i].impressions = 0;
+    g_sprites[i].score = 0.0f;
+  }
+}
+
+void gfxSpriteRecordUsage(int16_t slot, float areaScale) {
+  if (!g_spriteCacheOn) return;
+  if (slot < 0 || slot >= GFX2D_SPRITE_LIMIT) return;
+  // Effective source-area scale, clamped [1, 64]: the !(x > 1) form also
+  // folds NaN (a garbage matrix) down to the floor instead of poisoning the
+  // score ordering.
+  float scale = fabsf(areaScale);
+  if (!(scale > 1.0f)) scale = 1.0f;
+  else if (scale > 64.0f) scale = 64.0f;
+  g_sprites[slot].impressions++;
+  g_sprites[slot].score += scale;
+}
+
+void gfxSpriteCacheRebuild() {
+  if (!g_spriteCacheOn) return;
+#if defined(ESP32) || defined(ESP_PLATFORM)
+  // Internal-heap low watermark: drop every copy and re-pack the arena. The
+  // host build has a single address space (no internal/PSRAM split), so the
+  // check is device-only.
+  if (g_spriteCacheArena &&
+      heap_caps_get_free_size(MALLOC_CAP_INTERNAL) < SPRITE_CACHE_MIN_INTERNAL_FREE) {
+    spriteCacheArenaReset();
+    return;
+  }
+#endif
+  if (!g_spriteCacheArena) {
+    g_spriteCacheArena = (uint8_t*)heap_caps_malloc(SPRITE_CACHE_BYTES,
+                                                    MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!g_spriteCacheArena) return;  // internal heap tight: pass-through
+  }
+  // Decay (half-life one frame) and collect this frame's blitted sprites.
+  int16_t cand[GFX2D_SPRITE_LIMIT];
+  int32_t candCount = 0;
+  for (int16_t i = 0; i < GFX2D_SPRITE_LIMIT; i++) {
+    Sprite& s = g_sprites[i];
+    s.score *= 0.5f;
+    if (s.impressions > 0) {
+      s.impressions = 0;
+      if (s.pixels && !esp_ptr_internal(s.pixels)) cand[candCount++] = i;
+    }
+  }
+  // Full re-pick from an all-free arena: blocks re-pack in score order, so
+  // fragmentation cannot accumulate and a low-score sprite that held a block
+  // last frame simply holds none this frame.
+  spriteCacheArenaReset();
+  std::sort(cand, cand + candCount, [](int16_t a, int16_t b) {
+    const float sa = g_sprites[a].score, sb = g_sprites[b].score;
+    if (sa != sb) return sa > sb;
+    return a < b;
+  });
+  int32_t entries = 0;
+  for (int32_t c = 0; c < candCount; c++) {
+    const Sprite& s = g_sprites[cand[c]];
+    const int32_t bytes = (int32_t)s.w * (int32_t)s.h * 2;
+    // Full-screen-class sprites bigger than the arena pass through untouched.
+    if (bytes <= 0 || bytes > SPRITE_CACHE_BYTES) continue;
+    const int32_t units = (bytes + SPRITE_CACHE_UNIT - 1) / SPRITE_CACHE_UNIT;
+    const int32_t off = spriteCacheBestFit(units);
+    if (off < 0) continue;  // arena full: the low-score tail drops out
+    if (entries >= SPRITE_CACHE_ENTRIES) break;
+    spriteCacheTakeBlock(off, units);
+    SpriteCacheEntry& e = g_spriteCache[entries++];
+    e.src = s.pixels;
+    e.dst = (uint16_t*)(g_spriteCacheArena + (size_t)off * SPRITE_CACHE_UNIT);
+    e.off = off;
+    e.bytes = bytes;
+    memcpy(e.dst, s.pixels, (size_t)bytes);
+  }
+}
+
 void gfxSpriteFree(Sprite& s) {
+  spriteCacheInvalidateSrc(s.pixels);
   if (s.owned && s.pixels) {
     free(s.pixels);
   }
@@ -651,6 +841,9 @@ void gfxBlitSprite(Target& t, const Sprite& s, int32_t dstX, int32_t dstY,
                    int32_t srcX, int32_t srcY, int32_t frameW, int32_t frameH,
                    uint32_t flags) {
   if (!s.pixels) return;
+  // R7: read the internal-RAM copy when the boundary rebuild cached this
+  // record's pixels; otherwise the PSRAM source, exactly as before.
+  const uint16_t* srcPx = spriteCacheSrc(s.pixels);
 
   int32_t srcW = s.w;
   int32_t srcH = s.h;
@@ -693,7 +886,7 @@ void gfxBlitSprite(Target& t, const Sprite& s, int32_t dstX, int32_t dstY,
         int32_t ox = dstX;
         int32_t pixelCount = 0;
         for (int32_t x = 0; x < csw; x++) {
-          uint16_t rp = s.pixels[(size_t)(xs + x) + (size_t)(ys + y) * srcW];
+          uint16_t rp = srcPx[(size_t)(xs + x) + (size_t)(ys + y) * srcW];
           if (rp == transp) {
             if (pixelCount) {
               blitRunClip(t, ox, oy, pixelCount, run);
@@ -709,7 +902,7 @@ void gfxBlitSprite(Target& t, const Sprite& s, int32_t dstX, int32_t dstY,
       }
     } else {
       for (int32_t y = 0; y < csh; y++) {
-        blitRunClip(t, dstX, dstY + y, csw, s.pixels + (size_t)xs + (size_t)(ys + y) * srcW);
+        blitRunClip(t, dstX, dstY + y, csw, srcPx + (size_t)xs + (size_t)(ys + y) * srcW);
       }
     }
     return;
@@ -731,7 +924,7 @@ void gfxBlitSprite(Target& t, const Sprite& s, int32_t dstX, int32_t dstY,
     int32_t srcRow = (srcY + (y - dstY)) * srcW;
     for (int32_t x = xs; x < xe; x++) {
       uint32_t dstAddr = (uint32_t)(y * dstW + x);
-      uint32_t srcPixel = swapBytes16(s.pixels[(size_t)(srcRow + srcX + (x - dstX))]);
+      uint32_t srcPixel = swapBytes16(srcPx[(size_t)(srcRow + srcX + (x - dstX))]);
       if (srcPixel != (uint32_t)maskColor) {
         uint32_t origPixel = swapBytes16(t.pixels[dstAddr]);
         t.pixels[dstAddr] = swapBytes16(alphaBlendPixel(origPixel, srcPixel, alpha, invAlpha));
@@ -756,7 +949,7 @@ void gfxBlitSpriteScaled(Target& t, const Sprite& s, const Gfx2DVector2D* positi
   float drawPosX = position->x;
   float drawPosY = position->y;
   uint16_t* screenBuffer = t.pixels;
-  uint16_t* spriteBuffer = s.pixels;
+  const uint16_t* spriteBuffer = spriteCacheSrc(s.pixels);
   if (flags & GFX2D_ALIGN_H_CENTER) {
     drawPosX -= spriteWScaled * 0.5f;
   } else if (flags & GFX2D_ALIGN_H_RIGHT) {
@@ -833,7 +1026,7 @@ void gfxBlitSpriteTransformed(Target& t, const Sprite& s, const Gfx2DVector2D* p
   const int32_t spriteHeight = frameHeight;
   int32_t frameOffset = frameNr * frameHeight * frameWidth;
   uint16_t* screenBuffer = t.pixels;
-  uint16_t* spriteBuffer = s.pixels + frameOffset;
+  const uint16_t* spriteBuffer = spriteCacheSrc(s.pixels) + frameOffset;
 
   uint16_t mc = swapBytes16((uint32_t)(uint16_t)maskColor);
 
