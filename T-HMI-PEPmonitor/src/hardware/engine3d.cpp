@@ -4727,8 +4727,8 @@ static void drawStrip3D(int32_t strip, uint16_t* buf, int slot,
 }
 
 #if defined(ESP32) || defined(ESP_PLATFORM)
-extern volatile uint32_t rpPanelRejCount3D;
-extern volatile uint32_t rpPanelQCount3D;
+extern uint32_t rpPanelRejCount3D;
+extern uint32_t rpPanelQCount3D;
 #endif
 
 /* One strip of a recorded 2D frame: BG pre-fill (dead when a recorded BG

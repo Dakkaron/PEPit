@@ -366,8 +366,8 @@ static bool panelPresentRectI80Finalize() {
   return true;
 }
 
-volatile uint32_t rpPanelRejCount3D = 0;
-volatile uint32_t rpPanelQCount3D = 0;
+uint32_t rpPanelRejCount3D = 0;
+uint32_t rpPanelQCount3D = 0;
 
 static void rpPanelDiag3D(const char* what, int32_t x, int32_t y, int32_t w, int32_t h) {
   rpPanelRejCount3D++;
