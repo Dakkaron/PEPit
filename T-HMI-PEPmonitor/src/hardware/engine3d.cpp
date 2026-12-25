@@ -3319,8 +3319,22 @@ static void planePass3D(const XfFrameCtx3D* ctx, float* zLo, float* zHi, float* 
                    | (uint32_t)clamp3DI((int32_t)(lb * fr.base[2] + 0.5f), 0, 255);
     }
 
+    /* Per-pixel light/normal sampling is tessellation-invariant on a flat
+     * plane, so the rings only buy smooth vertex-light interpolation the
+     * gouraud modes need: collapse to the near fan + ONE quad band to the
+     * outer radius — the same ground disk, 1/16th the submits. The band must
+     * NOT fan from the hub vertex: the hub sits at view-z ~ 0, its 1/z is
+     * degenerate, and long faces through it shade the whole ground wrong
+     * (host parity caught exactly that). Keyed planes keep the full rings so
+     * their per-face depth still interleaves with scene geometry in the
+     * shared sort; lit untextured planes keep them for per-vertex light. */
+    const int8_t rings3D = ((sm == SHADING3D_PERPIXEL || sm == SHADING3D_PERPIXEL_FP) &&
+                            pl->keyColor < 0 &&
+                            (pmode != 1 || ctx->activeLightCount == 0))
+                           ? 1 : pl->rings;
+
     const float r0 = (lh > nearPlane ? lh : nearPlane) * 0.5f;
-    const float ratio = powf(ctx->farPlane * fastRecip3D(r0), 1.0f / (float)pl->rings);
+    const float ratio = powf(ctx->farPlane * fastRecip3D(r0), 1.0f / (float)rings3D);
     /* Wedge 0 points along the camera's forward direction projected onto the
      * plane, so the finest quads sit in front of the camera; stepping the
      * direction by a fixed rotation costs no trig per vertex and needs no table. */
@@ -3333,7 +3347,7 @@ static void planePass3D(const XfFrameCtx3D* ctx, float* zLo, float* zHi, float* 
     PlaneVert3D* prev = ringA;
     PlaneVert3D* cur = ringB;
     float r = r0;
-    for (int32_t k = 0; k <= pl->rings; k++) {
+    for (int32_t k = 0; k <= rings3D; k++) {
       if (drawCount3D >= WORLD3D_MAX_TRIANGLES) return;
       float du = startU, dv = startV;   // reset so every ring uses identical wedges
       for (int32_t j = 0; j < PLANE3D_WEDGES; j++) {
