@@ -25,7 +25,18 @@ if (jb and not shadeBtnPrev) or (shadeTap and not shadeTapPrev) then
     shadeMode = 0
   end
   if SetShadingMode then
-    SetShadingMode(SHADE_MODE[shadeMode + 1])
+    if shadeMode >= 2 then
+      -- px modes: ground-only per-pixel, everything else stays vertex
+      SetShadingMode(0)
+      if SetEntityShadingMode and groundEnt >= 0 then
+        SetEntityShadingMode(groundEnt, shadeMode >= 6 and 3 or 2)
+      end
+    else
+      SetShadingMode(SHADE_MODE[shadeMode + 1])
+      if SetEntityShadingMode and groundEnt >= 0 then
+        SetEntityShadingMode(groundEnt, -1)
+      end
+    end
   end
   local nm = SHADE_NM[shadeMode + 1]
   if nm >= 0 then
