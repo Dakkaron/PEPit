@@ -287,6 +287,9 @@ static int32_t bandY03D = 0, bandY13D = 0x7FFFFFFF;
 static bool w3dFrameDeferred3D = false;
 static uint32_t stripBG3D = 0x0000;  // logical RGB565; stored panel-ordered
 static uint16_t* stripBuf3D = nullptr;
+// Second strip color buffer for the two-core 2D replay split: the core-0
+// helper owns it exclusively while the game core renders into stripBuf3D.
+static uint16_t* stripBufAlt3D = nullptr;
 /* Phase 3.5 early-Z (spec 4.5): per-strip quantized view-Z, 0xFFFF = untouched.
  * zBufEnabled3D is the runtime toggle (default ON, re-armed by resetWorld3D);
  * zTest3D is only set during a strip draw. zScale/zOff normalize this frame's
@@ -4939,6 +4942,8 @@ static void rasterStripChains3D(int32_t strip) {
 // Lazy strip-buffer pair (color + depth), shared by the 3D strip loop and the
 // 2D-only frame present. Display geometry is fixed per game, so first use sizes
 // them; the depth buffer is optional (painter fallback), the color buffer is not.
+// The 2D present may also take an alt color buffer for the core-0 replay
+// helper; losing it only costs the split, never the frame.
 static bool ensureStripBufs3D(int32_t w) {
   if (stripBuf3D) return true;
   stripBuf3D = (uint16_t*)heap_caps_malloc((size_t)w * H_STRIP3D * sizeof(uint16_t),
@@ -4946,6 +4951,11 @@ static bool ensureStripBufs3D(int32_t w) {
   if (!stripBuf3D) {
     Serial.println("engine3d: strip buffer allocation failed");
     return false;
+  }
+  stripBufAlt3D = (uint16_t*)heap_caps_malloc((size_t)w * H_STRIP3D * sizeof(uint16_t),
+                                              MALLOC_CAP_INTERNAL);
+  if (!stripBufAlt3D) {
+    Serial.println("engine3d: alt strip buffer allocation failed; 2D replay stays single-core");
   }
   // Only after the color buffer succeeded: a retry must not orphan a zbuf the
   // previous failed attempt allocated (internal RAM is the tight resource).
@@ -5032,6 +5042,117 @@ static void drawWorld3DStrip3D() {
   if (perf3DEnabled) perf3D.drawUs += (int32_t)(esp_timer_get_time() - perfT0);
 }
 
+/* One strip of a recorded 2D frame: BG pre-fill (dead when a recorded BG
+ * leads), the all-layers band-clipped replay, then the async present. Perf
+ * deltas land in the caller's counters so the two-core split never does a
+ * cross-core read-modify-write on perf3D. */
+static void replayStrip3D(int32_t strip, uint16_t* buf, gfx2d::Gfx2DRecorder& rec,
+                          bool bgFirst3D, int32_t* replayUs3D, int32_t* presentUs3D) {
+  const int32_t y0 = strip * H_STRIP3D;
+  const int32_t y1 = (y0 + H_STRIP3D > SCREEN_HEIGHT) ? SCREEN_HEIGHT : (y0 + H_STRIP3D);
+  gfx2d::Target t = gfx2d::makeTarget(buf, (int16_t)SCREEN_WIDTH, (int16_t)(y1 - y0));
+  if (!bgFirst3D) gfx2d::fillScreen(t, stripBG3D);
+  int64_t t0 = perf3DEnabled ? esp_timer_get_time() : 0;
+  gfx2d::gfxReplay(rec, t, gfx2d::GFX2D_PASS_UNDER | gfx2d::GFX2D_PASS_OVER, y0);
+  if (perf3DEnabled) *replayUs3D += (int32_t)(esp_timer_get_time() - t0);
+  t0 = perf3DEnabled ? esp_timer_get_time() : 0;
+  gfx2d::gfxBackendPresentStripAsync(0, y0, SCREEN_WIDTH, y1 - y0, buf);
+  if (perf3DEnabled) *presentUs3D += (int32_t)(esp_timer_get_time() - t0);
+}
+
+#if defined(ESP32) || defined(ESP_PLATFORM)
+/* Two-core replay split for 2D-only frames: the core-0 helper renders/queues
+ * the odd strips from stripBufAlt3D while the game core takes the even ones
+ * from stripBuf3D, halving the replay wall time. Strips are disjoint and each
+ * core owns its strip buffer exclusively (the bounce memcpy inside
+ * gfxBackendPresentStripAsync completes under panelBusMutex before the call
+ * returns), so sequential reuse per core needs no further hand-off.
+ *
+ * The recorder pool and tracking arrays are PSRAM written by the game core
+ * during record, so the hand-off carries the split-xf cache legs: C2M flush
+ * on the writer side before the start give, M2C invalidate on the helper side
+ * before its first read. M2C rejects unaligned ranges, so the helper's legs
+ * round outward to whole cache lines; the pad can only drop this core's clean
+ * copies (every core-0 PSRAM writer flushes before hand-off), costing a
+ * refetch, never data. */
+static bool w3dRpSplit3D = true;
+static bool w3dRpTried3D = false;
+static SemaphoreHandle_t w3dRpStart3D = nullptr;
+static SemaphoreHandle_t w3dRpDone3D = nullptr;
+static TaskHandle_t w3dRpTask3DHandle = nullptr;
+static int32_t w3dRpReplayUs3D = 0;
+static int32_t w3dRpPresentUs3D = 0;
+static int32_t w3dRpFailed3D = 0;
+
+static inline void* rpFloor64_3D(const void* p) {
+  return (void*)((uintptr_t)p & ~(uintptr_t)63);
+}
+static inline size_t rpPad64_3D(const void* p, size_t len) {
+  const uintptr_t a = (uintptr_t)p;
+  return ((a + len + 63) & ~(uintptr_t)63) - (a & ~(uintptr_t)63);
+}
+
+static bool w3dRpFlushRec3D(const gfx2d::Gfx2DRecorder& rec) {
+  return (rec.cmdBytes == 0 || xfCacheFlush3D(rec.pool, rec.cmdBytes, "rp cmds C2M")) &&
+         (rec.strUsed == 0 || xfCacheFlush3D(rec.pool + rec.cmdCap, rec.strUsed, "rp strs C2M")) &&
+         (rec.layerCount[0] == 0 || xfCacheFlush3D(rec.layerList[0], rec.layerCount[0] * sizeof(uint16_t), "rp layer0 C2M")) &&
+         (rec.layerCount[1] == 0 || xfCacheFlush3D(rec.layerList[1], rec.layerCount[1] * sizeof(uint16_t), "rp layer1 C2M")) &&
+         xfCacheFlush3D(rec.opHeader, rec.cmdCount * sizeof(uint32_t), "rp opHeader C2M") &&
+         xfCacheFlush3D(rec.opY0, rec.cmdCount * sizeof(int16_t), "rp opY0 C2M") &&
+         xfCacheFlush3D(rec.opY1, rec.cmdCount * sizeof(int16_t), "rp opY1 C2M");
+}
+
+static bool w3dRpInvalRec3D(const gfx2d::Gfx2DRecorder& rec) {
+  return (rec.cmdBytes == 0 || xfCacheInvalidate3D(rpFloor64_3D(rec.pool), rpPad64_3D(rec.pool, rec.cmdBytes), "rp cmds M2C")) &&
+         (rec.strUsed == 0 || xfCacheInvalidate3D(rpFloor64_3D(rec.pool + rec.cmdCap), rpPad64_3D(rec.pool + rec.cmdCap, rec.strUsed), "rp strs M2C")) &&
+         (rec.layerCount[0] == 0 || xfCacheInvalidate3D(rpFloor64_3D(rec.layerList[0]), rpPad64_3D(rec.layerList[0], rec.layerCount[0] * sizeof(uint16_t)), "rp layer0 M2C")) &&
+         (rec.layerCount[1] == 0 || xfCacheInvalidate3D(rpFloor64_3D(rec.layerList[1]), rpPad64_3D(rec.layerList[1], rec.layerCount[1] * sizeof(uint16_t)), "rp layer1 M2C")) &&
+         xfCacheInvalidate3D(rpFloor64_3D(rec.opHeader), rpPad64_3D(rec.opHeader, rec.cmdCount * sizeof(uint32_t)), "rp opHeader M2C") &&
+         xfCacheInvalidate3D(rpFloor64_3D(rec.opY0), rpPad64_3D(rec.opY0, rec.cmdCount * sizeof(int16_t)), "rp opY0 M2C") &&
+         xfCacheInvalidate3D(rpFloor64_3D(rec.opY1), rpPad64_3D(rec.opY1, rec.cmdCount * sizeof(int16_t)), "rp opY1 M2C");
+}
+
+static void w3dRpTaskLoop3D(void*) {
+  for (;;) {
+    xSemaphoreTake(w3dRpStart3D, portMAX_DELAY);
+    gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+    int32_t replayUs3D = 0, presentUs3D = 0;
+    w3dRpFailed3D = 0;
+    if (w3dRpInvalRec3D(rec)) {
+      const bool bgFirst3D = rec.pool[0] == gfx2d::GFX2D_OP_BG;
+      for (int32_t s = 1; s < STRIP3D_COUNT; s += 2) {
+        replayStrip3D(s, stripBufAlt3D, rec, bgFirst3D, &replayUs3D, &presentUs3D);
+      }
+    } else {
+      w3dRpFailed3D = 1;  // nothing rendered; the game core redoes the odd strips
+    }
+    w3dRpReplayUs3D = replayUs3D;
+    w3dRpPresentUs3D = presentUs3D;
+    xSemaphoreGive(w3dRpDone3D);
+  }
+}
+
+// Created on the first split frame so single-core builds pay nothing.
+static bool w3dRpReady3D() {
+  if (w3dRpTask3DHandle) return true;
+  if (w3dRpTried3D) return false;
+  w3dRpTried3D = true;
+  w3dRpStart3D = xSemaphoreCreateBinary();
+  w3dRpDone3D = xSemaphoreCreateBinary();
+  if (!w3dRpStart3D || !w3dRpDone3D) {
+    Serial.println("engine3d replay split: semaphore creation failed");
+    return false;
+  }
+  if (xTaskCreatePinnedToCore(w3dRpTaskLoop3D, "w3drp", 6144, nullptr, 1,
+                              &w3dRpTask3DHandle, 0) != pdPASS) {
+    w3dRpTask3DHandle = nullptr;
+    Serial.println("engine3d replay split: helper task creation failed");
+    return false;
+  }
+  return true;
+}
+#endif  // ESP32
+
 // 2D-only frame present (recorder-only path): replay the app recorder
 // band-clipped into the strip buffer and present per band — no full framebuffer,
 // no 3D. RenderWorld marks the UNDER/OVER boundary; a frame without it carries a
@@ -5040,25 +5161,46 @@ void presentRecordedFrame3D() {
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   if (!rec.pool || rec.cmdCount == 0) return;
   warnRecorderDrops3D();
-  const int32_t w = 320, h = 240;
-  if (!ensureStripBufs3D(w)) return;
-  const uint32_t allLayers = gfx2d::GFX2D_PASS_UNDER | gfx2d::GFX2D_PASS_OVER;
+  if (!ensureStripBufs3D(SCREEN_WIDTH)) return;
   // The single all-layers pass runs a first-op BG before anything else, so
   // the pre-fill is dead there regardless of the BG's layer.
   const bool bgFirst3D = rec.pool[0] == gfx2d::GFX2D_OP_BG;
-  int64_t t0 = 0;
-  for (int32_t y0 = 0; y0 < h; y0 += H_STRIP3D) {
-    int32_t y1 = (y0 + H_STRIP3D > h) ? h : (y0 + H_STRIP3D);
-    gfx2d::Target t = gfx2d::makeTarget(stripBuf3D, (int16_t)w, (int16_t)(y1 - y0));
-    if (!bgFirst3D) gfx2d::fillScreen(t, stripBG3D);
-    t0 = perf3DEnabled ? esp_timer_get_time() : 0;
-    gfx2d::gfxReplay(rec, t, allLayers, y0);
-    if (perf3DEnabled) perf3D.replayUs += (int32_t)(esp_timer_get_time() - t0);
-    t0 = perf3DEnabled ? esp_timer_get_time() : 0;
-    gfx2d::gfxBackendPresentStripAsync(0, y0, w, y1 - y0, stripBuf3D);
-    if (perf3DEnabled) perf3D.presentUs += (int32_t)(esp_timer_get_time() - t0);
+  int32_t replayUs3D = 0, presentUs3D = 0;
+#if defined(ESP32) || defined(ESP_PLATFORM)
+  bool splitRp3D = w3dRpSplit3D && stripBufAlt3D && w3dRpReady3D();
+  if (splitRp3D && !w3dRpFlushRec3D(rec)) splitRp3D = false;
+  if (splitRp3D && xSemaphoreGive(w3dRpStart3D) != pdTRUE) {
+    w3dRpSplit3D = false;  // a broken handshake means single-core from here on
+    splitRp3D = false;
   }
-  t0 = perf3DEnabled ? esp_timer_get_time() : 0;
+  const int32_t step3D = splitRp3D ? 2 : 1;
+#else
+  const int32_t step3D = 1;
+#endif
+  for (int32_t s = 0; s < STRIP3D_COUNT; s += step3D) {
+    replayStrip3D(s, stripBuf3D, rec, bgFirst3D, &replayUs3D, &presentUs3D);
+  }
+#if defined(ESP32) || defined(ESP_PLATFORM)
+  if (splitRp3D) {
+    // Join before the drain: no replay may still read the command pool when
+    // the next frame's gfxRecBG resets it.
+    xSemaphoreTake(w3dRpDone3D, portMAX_DELAY);
+    if (w3dRpFailed3D) {
+      w3dRpSplit3D = false;
+      for (int32_t s = 1; s < STRIP3D_COUNT; s += 2) {
+        replayStrip3D(s, stripBuf3D, rec, bgFirst3D, &replayUs3D, &presentUs3D);
+      }
+    } else if (perf3DEnabled) {
+      perf3D.replayUs += w3dRpReplayUs3D;
+      perf3D.presentUs += w3dRpPresentUs3D;
+    }
+  }
+#endif
+  if (perf3DEnabled) {
+    perf3D.replayUs += replayUs3D;
+    perf3D.presentUs += presentUs3D;
+  }
+  int64_t t0 = perf3DEnabled ? esp_timer_get_time() : 0;
   gfx2d::gfxBackendPresentDrain();
   if (perf3DEnabled) perf3D.presentUs += (int32_t)(esp_timer_get_time() - t0);
   gfx2d::gfxBackendPresentFrame();
