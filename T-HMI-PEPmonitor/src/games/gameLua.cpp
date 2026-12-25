@@ -1547,6 +1547,11 @@ static int lua_wrapper_setViewport(lua_State* luaState) {
   return 0;
 }
 
+static int lua_wrapper_setZBufferEnabled(lua_State* luaState) {
+  setWorld3DZBuffer3D(lua_toboolean(luaState, 1) != 0);
+  return 0;
+}
+
 static int lua_wrapper_freeAll3D(lua_State* luaState) {
   resetWorld3D();
   return 0;
@@ -1697,6 +1702,7 @@ void initLua() {
   lua_register(luaState, "HideBillboard", (lua_CFunction) &lua_wrapper_hideBillboard);
   lua_register(luaState, "RenderWorld", (lua_CFunction) &lua_wrapper_renderWorld);
   lua_register(luaState, "SetViewport", (lua_CFunction) &lua_wrapper_setViewport);
+  lua_register(luaState, "SetZBufferEnabled", (lua_CFunction) &lua_wrapper_setZBufferEnabled);
   lua_register(luaState, "FreeAll3D", (lua_CFunction) &lua_wrapper_freeAll3D);
   lua_pushinteger(luaState, LIGHT3D_TYPE_POINT);
   lua_setglobal(luaState, "POINTLIGHT");

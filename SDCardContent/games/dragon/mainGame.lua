@@ -12,7 +12,7 @@ end
 local jx, jy = GetJoystickXY()
 local tx = GetTouchX()
 local ty = GetTouchY()
-local touching = IsTouchInZone(0, 0, 320, 240) and not IsTouchInZone(240, 210, 80, 30) and not IsTouchInZone(0, 210, 80, 30)
+local touching = IsTouchInZone(0, 0, 320, 240) and not IsTouchInZone(240, 210, 80, 30) and not IsTouchInZone(0, 210, 80, 30) and not IsTouchInZone(zBufTapZone[1], zBufTapZone[2], zBufTapZone[3], zBufTapZone[4])
 
 local jb = false
 if IsJoystickPresent() ~= 0 then
@@ -35,6 +35,16 @@ if (jb and not shadeBtnPrev) or (shadeTap and not shadeTapPrev) then
 end
 shadeBtnPrev = jb
 shadeTapPrev = shadeTap
+
+local zBufTap = IsTouchInZone(zBufTapZone[1], zBufTapZone[2], zBufTapZone[3], zBufTapZone[4])
+if zBufTap and not zBufTapPrev then
+  zBufOn = not zBufOn
+  if SetZBufferEnabled then
+    SetZBufferEnabled(zBufOn)
+  end
+  SerialPrintln("dragon zbuf " .. (zBufOn and "on" or "off"))
+end
+zBufTapPrev = zBufTap
 
 local mdx = 0
 local mdz = 0
@@ -428,6 +438,14 @@ if (Ms or 0) < 4000 then
   SetTextColor(rgb(210, 210, 210))
   DrawString("stick/touch walk, blow lights", 70, 178)
   DrawString("lower-left tap / stick press: shading", 40, 192)
+end
+
+if SetZBufferEnabled then
+  FillRect(zBufTapZone[1], zBufTapZone[2], zBufTapZone[3], zBufTapZone[4], rgb(16, 22, 34))
+  DrawRect(zBufTapZone[1], zBufTapZone[2], zBufTapZone[3], zBufTapZone[4], zBufOn and rgb(120, 200, 130) or rgb(96, 96, 104))
+  SetTextColor(zBufOn and rgb(150, 255, 165) or rgb(140, 140, 148))
+  SetTextSize(1)
+  DrawString("Z", zBufTapZone[1] + 8, zBufTapZone[2] + 4)
 end
 
 if DEBUG then

@@ -314,7 +314,9 @@ static float zScaleFrame3D = 0.0f;
 static float zOffFrame3D = 0.0f;
 static bool zTest3D[2] = {false, false};
 static bool zWrite3D[2] = {false, false};  // opaque pass writes depth; keyed pass is read-only
-#define H_STRIP3D 16  // Q7
+#ifndef H_STRIP3D
+#define H_STRIP3D 32
+#endif
 #define STRIP3D_COUNT ((SCREEN_HEIGHT + H_STRIP3D - 1) / H_STRIP3D)
 /* Per-strip triangle chains: the bucket walk's painter order (far->near)
  * restricted to the rows each strip presents, so the strip loop visits only

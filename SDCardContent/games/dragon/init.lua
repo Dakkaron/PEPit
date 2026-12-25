@@ -583,6 +583,9 @@ shadeMode = 0
 shadeBtnPrev = false
 shadeTapPrev = false
 shadeTapZone = {0, 210, 80, 30}
+zBufOn = true
+zBufTapPrev = false
+zBufTapZone = {272, 184, 44, 20}
 SHADE_GRID = {0, 0, 0, 5, 16, 3}
 SHADE_NAME = {"shade vertex", "shade hybrid", "shade pixel", "shade grid 5", "shade grid 16", "shade grid 3"}
 if SetShadingMode then
