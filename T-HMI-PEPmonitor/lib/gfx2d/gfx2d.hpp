@@ -50,11 +50,6 @@ struct Sprite {
   uint16_t key = 0;
   bool hasKey = false;
   bool owned = false;  // gfx2d allocated pixels (gfxSpriteFree releases them)
-  // Sprite-cache residency stats (R7). Recorded blit ops charge these on the
-  // game core only (race-free); the boundary rebuild decays score and drops
-  // impressions back to zero.
-  uint32_t impressions = 0;
-  float score = 0.0f;
 };
 
 Sprite& gfxSpriteAt(int16_t handle);
@@ -65,19 +60,6 @@ int16_t gfxSpriteFindFree();
 // no other allocator can hand the same slots out. gfxSpriteFree releases.
 int16_t gfxSpriteFindFreeRun(int16_t n);
 void gfxSpriteFree(Sprite& s);
-
-// ---- internal-RAM sprite cache (R7) ----
-// gfxSpriteRecordUsage charges one recorded blit op (areaScale = the op's
-// source-area scale; clamped [1, 64] inside). gfxSpriteCacheRebuild runs at
-// the frame boundary: decay scores, re-pick the top set that fits the arena,
-// memcpy PSRAM->internal once per picked sprite; sprites the walk cannot fit
-// (or that were not blitted) hold no block. Blits read a valid copy as source.
-// gfxSpriteCacheSetEnabled(false): no rebuild, no cache reads (A/B kill
-// switch); gfxSpriteCacheReset(): whole-arena reset + stats zero (game change).
-void gfxSpriteRecordUsage(int16_t slot, float areaScale);
-void gfxSpriteCacheRebuild();
-void gfxSpriteCacheSetEnabled(bool enabled);
-void gfxSpriteCacheReset();
 
 // BMP options (mirror gfxHandler.hpp FLIPPED_H/V, DITHER_TRANSPARENCY).
 #define GFX2D_FLIPPED_H 0x01

@@ -4948,10 +4948,6 @@ static bool w3dRpReady3D() {
 static void drawWorld3DStrip3D() {
   warnRecorderDrops3D();
   int64_t perfT0 = perf3DEnabled ? esp_timer_get_time() : 0;
-  // Frame boundary: the sprite-cache rebuild is the only writer of the cache
-  // map; it runs here (game core, previous frame's helper tasks joined) so
-  // the strip loop below reads it lock-free on both cores.
-  gfx2d::gfxSpriteCacheRebuild();
   // Fixed panel geometry; the host tft is never rotated to panel orientation,
   // so the constants are the geometry.
   const int32_t w = SCREEN_WIDTH;
@@ -5049,8 +5045,6 @@ void presentRecordedFrame3D() {
     return;
   }
   warnRecorderDrops3D();
-  // Frame boundary sprite-cache rebuild; see drawWorld3DStrip3D.
-  gfx2d::gfxSpriteCacheRebuild();
   if (!ensureStripBufs3D(SCREEN_WIDTH)) return;
   // The single all-layers pass runs a first-op BG before anything else, so
   // the pre-fill is dead there regardless of the BG's layer.

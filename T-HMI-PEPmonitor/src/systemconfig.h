@@ -17,7 +17,6 @@ struct SystemConfig {
   bool debugLogBlowPressure;
   bool debugLogTrampoline;
   bool debugLogRender3D;
-  bool spriteCache2D = true;
   bool renderI80Push3D;
   bool renderSplitXf3D;
   bool logExecutions;
