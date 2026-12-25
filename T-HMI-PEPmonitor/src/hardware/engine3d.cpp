@@ -4739,6 +4739,18 @@ static void replayStrip3D(int32_t strip, uint16_t* buf, gfx2d::Gfx2DRecorder& re
   int64_t t0 = perf3DEnabled ? esp_timer_get_time() : 0;
   gfx2d::gfxReplay(rec, t, gfx2d::GFX2D_PASS_UNDER | gfx2d::GFX2D_PASS_OVER, y0);
   if (perf3DEnabled) *replayUs3D += (int32_t)(esp_timer_get_time() - t0);
+#if defined(ESP32) || defined(ESP_PLATFORM)
+  static bool w3dRPix3D = false;
+  if (strip == 0 && !w3dRPix3D) {
+    w3dRPix3D = true;
+    const int32_t px3D = SCREEN_WIDTH * (y1 - y0);
+    uint32_t diff3D = 0;
+    for (int32_t i = 0; i < px3D; i++) if (buf[i] != stripBG3D) diff3D++;
+    Serial.printf("rp3 pix0: diff=%u/%d bg=%04x px=%04x,%04x\n",
+                  (unsigned)diff3D, (int)px3D, (unsigned)stripBG3D,
+                  (unsigned)buf[0], (unsigned)buf[px3D / 2]);
+  }
+#endif
   t0 = perf3DEnabled ? esp_timer_get_time() : 0;
   gfx2d::gfxBackendPresentStripAsync(0, y0, SCREEN_WIDTH, y1 - y0, buf);
   if (perf3DEnabled) *presentUs3D += (int32_t)(esp_timer_get_time() - t0);
@@ -4980,9 +4992,9 @@ static void drawWorld3DStrip3D() {
     // Join before the drain: no replay or raster may still read the command
     // pool or the 3D streams when the next frame's update resets them.
     xSemaphoreTake(w3dRpDone3D, portMAX_DELAY);
-    if (w3d3dDiag3D > 0 && w3d3dDiag3D <= 3) {
+    if (w3dShot3D) {
       Serial.printf("rp3 3join[%d]: failed=%d replay=%dus raster=%dus present=%dus\n",
-                    w3d3dDiag3D, (int)w3dRpFailed3D, w3dRpReplayUs3D,
+                    w3d3dDiag3D - 1, (int)w3dRpFailed3D, w3dRpReplayUs3D,
                     w3dRpRasterUs3D, w3dRpPresentUs3D);
     }
     if (w3dRpFailed3D) {
@@ -5064,9 +5076,9 @@ void presentRecordedFrame3D() {
     // Join before the drain: no replay may still read the command pool when
     // the next frame's gfxRecBG resets it.
     xSemaphoreTake(w3dRpDone3D, portMAX_DELAY);
-    if (w3dRpDiag3D > 0 && w3dRpDiag3D <= 6) {
+    if (w3dShot2D3D) {
       Serial.printf("rp3 2join[%d]: failed=%d replay=%dus present=%dus\n",
-                    w3dRpDiag3D, (int)w3dRpFailed3D, w3dRpReplayUs3D, w3dRpPresentUs3D);
+                    w3dRpDiag3D - 1, (int)w3dRpFailed3D, w3dRpReplayUs3D, w3dRpPresentUs3D);
     }
     if (w3dRpFailed3D) {
       w3dRpSplit3D = false;

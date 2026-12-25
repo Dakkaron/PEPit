@@ -366,13 +366,21 @@ static bool panelPresentRectI80Finalize() {
   return true;
 }
 
+static void rpPanelDiag3D(const char* what, int32_t x, int32_t y, int32_t w, int32_t h) {
+  static bool rpPanelDiagOnce3D = false;
+  if (rpPanelDiagOnce3D) return;
+  rpPanelDiagOnce3D = true;
+  Serial.printf("rp3 panel reject (%s): rect=%d,%d,%d,%d panelW=%d panelH=%d\n",
+                what, x, y, w, h, panelW, panelH);
+}
+
 extern "C" bool panelPresentRectI80Async(int32_t x, int32_t y, int32_t w, int32_t h,
                                          const uint16_t* pixels) {
   const uint16_t* data = pixels;
-  if (!data || w <= 0 || h <= 0 || x < 0 || y < 0) return false;
-  if (x + w > panelW || y + h > panelH) return false;
+  if (!data || w <= 0 || h <= 0 || x < 0 || y < 0) { rpPanelDiag3D("args", x, y, w, h); return false; }
+  if (x + w > panelW || y + h > panelH) { rpPanelDiag3D("bounds", x, y, w, h); return false; }
   std::lock_guard<std::mutex> busLock(panelBusMutex);
-  if (i80Broken || !i80InitBus()) return false;
+  if (i80Broken || !i80InitBus()) { rpPanelDiag3D(i80Broken ? "broken" : "businit", x, y, w, h); return false; }
   if (!i80TransferPending) i80BounceNext = 0;
 
   size_t rowBytes = (size_t)w * 2;
@@ -380,7 +388,7 @@ extern "C" bool panelPresentRectI80Async(int32_t x, int32_t y, int32_t w, int32_
   for (int g = (int)(i80ChunkBytes / rowBytes); g >= 1; g--) {
     if (((size_t)g * rowBytes % 64) == 0 && h % g == 0) { rows = g; break; }
   }
-  if (!rows) return false;
+  if (!rows) { rpPanelDiag3D("chunk", x, y, w, h); return false; }
   size_t chunk = (size_t)rows * rowBytes;
   size_t nchunks = (size_t)h / rows;
   const uint8_t* src = (const uint8_t*)data;
@@ -404,6 +412,12 @@ extern "C" bool panelPresentRectI80Async(int32_t x, int32_t y, int32_t w, int32_
       return panelPresentRectI80FailLocked();
     }
     i80TransferPending = true;
+  }
+  static bool rpPanelOkOnce3D = false;
+  if (!rpPanelOkOnce3D) {
+    rpPanelOkOnce3D = true;
+    Serial.printf("rp3 panel first rect queued: %d,%d,%d,%d chunk=%u nchunks=%u\n",
+                  x, y, w, h, (unsigned)chunk, (unsigned)nchunks);
   }
   return true;
 }
