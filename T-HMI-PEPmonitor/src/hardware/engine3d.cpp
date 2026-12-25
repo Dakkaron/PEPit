@@ -3428,46 +3428,48 @@ static inline bool triStripRows3D(const TriDraw3D* d, int32_t* row0, int32_t* ro
  * rasterBuckets3D paints. The drawCount bound keeps the total inside the
  * arena; the guard only degrades to the bucket-walk fallback if that ever
  * stops holding. Counts reset per frame. */
-static void buildStripChains3D() {
+/* Reverse chains (insertion order, the early-Z near->far opaque walk) and the
+ * per-strip painter chains in ONE chase walk over the bucket chains. The old
+ * split (rev walk + count walk + fill walk) paid the PSRAM pointer-chase cost
+ * three times per frame; strip counts now arrive from the sequential bucket
+ * pass in updateWorld3D. Fill order = walk order = buckets far->near,
+ * within-bucket `next` order — chain contents match the old pass-2 entry for
+ * entry, and the per-bucket nextRev assignment sequence is unchanged. */
+static void buildRevAndStripChains3D() {
   stripChainsReady3D = false;
-  if (!stripChain3D) return;
-  memset(stripChainCnt3D, 0, sizeof(stripChainCnt3D));
   uint32_t total3D = 0;
-  for (int32_t b = BUCKET3D_COUNT - 1; b >= 0; b--) {
-    int16_t idx = bucketHeads3D[b];
-    while (idx >= 0) {
-      int32_t row0, row1;
-      if (triStripRows3D(&drawList3D[idx], &row0, &row1)) {
-        for (int32_t s = row0 / H_STRIP3D, sEnd = row1 / H_STRIP3D; s <= sEnd; s++) {
-          stripChainCnt3D[s]++;
-          total3D++;
-        }
-      }
-      idx = drawList3D[idx].next;
-    }
-  }
+  for (int32_t s = 0; s < STRIP3D_COUNT; s++) total3D += stripChainCnt3D[s];
   perf3D.pairs = total3D;
-  if (total3D > (uint32_t)WORLD3D_MAX_TRIANGLES * STRIP3D_COUNT) return;
-  uint32_t off3D = 0;
-  for (int32_t s = 0; s < STRIP3D_COUNT; s++) {
-    uint32_t cnt3D = stripChainCnt3D[s];
-    stripChainOff3D[s] = off3D;
-    stripChainCnt3D[s] = off3D;  // cursor seeds at the offset, ends at the end offset
-    off3D += cnt3D;
+  const bool chainsOk3D = stripChain3D != nullptr &&
+                          total3D <= (uint32_t)WORLD3D_MAX_TRIANGLES * STRIP3D_COUNT;
+  if (chainsOk3D) {
+    uint32_t off3D = 0;
+    for (int32_t s = 0; s < STRIP3D_COUNT; s++) {
+      const uint32_t cnt3D = stripChainCnt3D[s];
+      stripChainOff3D[s] = off3D;
+      stripChainCnt3D[s] = off3D;  // cursor seeds at the offset, ends at the end offset
+      off3D += cnt3D;
+    }
   }
   for (int32_t b = BUCKET3D_COUNT - 1; b >= 0; b--) {
     int16_t idx = bucketHeads3D[b];
+    int16_t revHead = -1;
     while (idx >= 0) {
-      int32_t row0, row1;
-      if (triStripRows3D(&drawList3D[idx], &row0, &row1)) {
-        for (int32_t s = row0 / H_STRIP3D, sEnd = row1 / H_STRIP3D; s <= sEnd; s++) {
-          stripChain3D[stripChainCnt3D[s]++] = (uint16_t)idx;
+      drawList3D[idx].nextRev = revHead;
+      revHead = idx;
+      if (chainsOk3D) {
+        int32_t row0, row1;
+        if (triStripRows3D(&drawList3D[idx], &row0, &row1)) {
+          for (int32_t s = row0 / H_STRIP3D, sEnd = row1 / H_STRIP3D; s <= sEnd; s++) {
+            stripChain3D[stripChainCnt3D[s]++] = (uint16_t)idx;
+          }
         }
       }
       idx = drawList3D[idx].next;
     }
+    bucketRevHeads3D[b] = revHead;
   }
-  stripChainsReady3D = true;
+  stripChainsReady3D = chainsOk3D;
 }
 
 void updateWorld3D() {
@@ -3757,6 +3759,7 @@ void updateWorld3D() {
    * composite at their depth with the geometry behind them. */
   const int32_t sceneBand = BUCKET3D_COUNT - PLANE_BAND_SIZE;
   float planeBandScale = (zHiP > zLoP) ? (float)(PLANE_BAND_SIZE - 1) * fastRecip3D(zHiP - zLoP) : 0.0f;
+  memset(stripChainCnt3D, 0, sizeof(stripChainCnt3D));
   for (int32_t i = 0; i < drawCount3D; i++) {
     TriDraw3D* d = &drawList3D[i];
     int32_t bucket;
@@ -3775,26 +3778,20 @@ void updateWorld3D() {
     }
     d->next = bucketHeads3D[bucket];
     bucketHeads3D[bucket] = (int16_t)i;
-  }
-  /* Reverse chains (insertion order) for the early-Z near->far opaque walk:
-   * the painter's within-bucket winner is the LAST-drawn entry (the list
-   * tail = first inserted); drawing insertion-order first with a strict
-   * depth test reproduces that tie resolution exactly. */
-  for (int32_t b = 0; b < BUCKET3D_COUNT; b++) {
-    int16_t idx = bucketHeads3D[b];
-    int16_t revHead = -1;
-    while (idx >= 0) {
-      drawList3D[idx].nextRev = revHead;
-      revHead = idx;
-      idx = drawList3D[idx].next;
+    // Strip counts ride this sequential pass: the sy[] reads stay cache-warm
+    // here, so the chain walk below is the frame's only PSRAM pointer chase.
+    int32_t row0, row1;
+    if (triStripRows3D(d, &row0, &row1)) {
+      for (int32_t s = row0 / H_STRIP3D, sEnd = row1 / H_STRIP3D; s <= sEnd; s++) {
+        stripChainCnt3D[s]++;
+      }
     }
-    bucketRevHeads3D[b] = revHead;
   }
   if (perf3DEnabled) {
     perf3D.sortUs += (int32_t)(esp_timer_get_time() - bpT0);
     bpT0 = esp_timer_get_time();
   }
-  buildStripChains3D();
+  buildRevAndStripChains3D();
   if (perf3DEnabled) {
     perf3D.chainUs += (int32_t)(esp_timer_get_time() - bpT0);
     bpT0 = esp_timer_get_time();
@@ -4841,8 +4838,8 @@ static bool w3dRpInvalRec3D(const gfx2d::Gfx2DRecorder& rec) {
 }
 
 /* 3D-frame legs on top of the recorder pool: the draw list, bucket heads and
- * chain arena are PSRAM the game core writes in updateWorld3D/buildStripChains3D
- * before the give.
+ * chain arena are PSRAM the game core writes in updateWorld3D and
+ * buildRevAndStripChains3D before the give.
  * The chain range ends at the last strip's end offset, which is the arena total
  * once the offsets accumulated over every strip. */
 static bool w3dRpFlushFrame3D(const gfx2d::Gfx2DRecorder& rec) {
