@@ -561,6 +561,7 @@ if texFlameSprite >= 0 then
 end
 
 groundEnt = -1
+groundFallbackMesh = -1
 if CreatePlane then
   groundEnt = CreatePlane(texGround, -1, 1, 400)
 end
@@ -577,6 +578,7 @@ else
     gm = CreateQuad(128, 128)
   end
   groundEnt = newEnt(gm)
+  groundFallbackMesh = gm
 end
 
 shadeMode = 0
@@ -586,10 +588,35 @@ shadeTapZone = {0, 210, 80, 30}
 zBufOn = true
 zBufTapPrev = false
 zBufTapZone = {272, 184, 44, 20}
-SHADE_GRID = {0, 0, 0, 5, 16, 3}
-SHADE_NAME = {"shade vertex", "shade hybrid", "shade pixel", "shade grid 5", "shade grid 16", "shade grid 3"}
+SHADE_MODE = {0, 1, 2, 2, 2, 2, 3, 3, 3}
+SHADE_NM = {-1, -1, -1, 0, 1, 2, 0, 1, 2}
+SHADE_NAME = {"shade vertex", "shade hybrid", "shade pixel", "px nm off", "px nm bilinear", "px nm nearest", "px fp nm off", "px fp nm bilinear", "px fp nm nearest"}
+nmMeshList = {bodyMesh, tailMesh, headMesh, armMesh, legMesh, wingLMesh, wingRMesh,
+  torchMesh, chestClosedMesh, chestOpenMesh, goldMesh,
+  rubbleAMesh, rubbleBMesh, rubbleCMesh, rubbleDMesh}
+if groundFallbackMesh >= 0 then
+  nmMeshList[#nmMeshList + 1] = groundFallbackMesh
+end
 if SetShadingMode then
   SetShadingMode(shadeMode)
+end
+
+function setNmState(state)
+  local tex = -1
+  if state > 0 and texGroundNormal >= 0 then
+    tex = texGroundNormal
+  end
+  if SetMeshNormalTexture then
+    for i = 1, #nmMeshList do
+      SetMeshNormalTexture(nmMeshList[i], tex)
+    end
+  end
+  if groundEnt >= 0 and SetPlaneNormalTexture then
+    SetPlaneNormalTexture(groundEnt, tex)
+  end
+  if SetWorld3DNormalFilter then
+    SetWorld3DNormalFilter(state == 2)
+  end
 end
 
 function snapGrid()

@@ -39,23 +39,19 @@
 #define LIGHT3D_TYPE_DIRECTIONAL 4
 
 // World shading modes (see SetShadingMode):
-//  VERTEX   today's pipeline: light is evaluated per vertex/quad center.
-//  HYBRID   light per quad (attenuation/cone), normals per texel from a normal
-//           map; fixed-point per-pixel dot. Needs a diffuse + normal texture.
-//  PERPIXEL full per-pixel lighting: position, distance, cone and normal per
-//           texel, fixed-point. Textured meshes and planes only.
-//  GRID     lights are evaluated once per frame on a coarse screen-space grid
-//           (SetShadingGridSize pixels per cell) with a depth test; every
-//           texel blends the 4 nearest samples. Lighting LOD is set by screen
-//           area, not tessellation. Textured meshes and planes only.
+//  VERTEX      today's pipeline: light is evaluated per vertex/quad center.
+//  HYBRID      light per quad (attenuation/cone), normals per texel from a
+//              normal map; fixed-point per-pixel dot. Needs a diffuse +
+//              normal texture.
+//  PERPIXEL    full per-pixel lighting: position, distance, cone and normal
+//              per texel; float attribute interpolation, fixed-point light
+//              sums. Textured meshes and planes only.
+//  PERPIXEL_FP fixed-point twin of PERPIXEL: Q-format integer interpolation
+//              and light sums. Not pixel-identical to PERPIXEL by design.
 #define SHADING3D_VERTEX 0
 #define SHADING3D_HYBRID 1
 #define SHADING3D_PERPIXEL 2
-#define SHADING3D_GRID 3
-
-// Screen-grid cell size limits for SetShadingGridSize (pixels per cell).
-#define SHADING3D_GRID_MIN 3
-#define SHADING3D_GRID_MAX 32
+#define SHADING3D_PERPIXEL_FP 3
 
 void initWorld3D();
 void resetWorld3D();
@@ -119,15 +115,17 @@ void setLightCone3D(int16_t handle, float innerAngleDeg, float outerAngleDeg);
 void setLightColor3D(int16_t handle, uint8_t r, uint8_t g, uint8_t b);
 void setLightRange3D(int16_t handle, float range);
 
-// World default shading (see SHADING3D_* above). HYBRID/PERPIXEL apply to
-// textured mesh entities and lit textured planes; everything else stays on
-// the vertex pipeline.
+// World default shading (see SHADING3D_* above). HYBRID/PERPIXEL/PERPIXEL_FP
+// apply to textured mesh entities and lit textured planes; everything else
+// stays on the vertex pipeline.
 void setShadingMode3D(int mode);
 int getShadingMode3D();
-void setShadingGridSize3D(int cells);
-int getShadingGridSize3D();
 // Per-entity shading override; -1 reverts to the world default.
 void setEntityShadingMode3D(int16_t handle, int mode);
+// Normal-map texel sampling, world level and orthogonal to the shading modes:
+// false (default) bilinear-blends the 4 texels around the sample point, true
+// takes the single nearest texel.
+void setWorld3DNormalFilter3D(bool nearest);
 
 /*
  * Billboards: camera-facing quads (two triangles), so Rotate/Turn spin the quad
@@ -183,11 +181,9 @@ typedef struct {
   int32_t xfUs;          // updateUs breakdown: vertex transform + lighting
   int32_t faceUs;        // updateUs breakdown: face cull/clip/draw-list submit
   int32_t bucketUs;      // updateUs breakdown: depth bucket sort
-  int32_t gridUs;        // updateUs breakdown: screen-grid light fill (mode 4)
   int32_t texMissUs;     // texcache memcpy misses this window
   uint32_t texMissCount; // texcache misses this window
   uint32_t texMissBytes; // bytes memcpy'd into texcache this window
-  uint32_t gridCells;    // grid cells visited by the fill (per frame)
   uint32_t vertsTransformed;
   uint32_t trisSubmitted;
   uint32_t trisClipped;

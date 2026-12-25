@@ -1,12 +1,13 @@
 /*
- * PEPitCompat — Unit tests: fixed-point shading modes (raster 4/5/6)
+ * PEPitCompat — Unit tests: shading modes (raster 4/5/6)
  *
- * Covers the SHADING3D_HYBRID / SHADING3D_PERPIXEL / SHADING3D_GRID pipeline:
- * mode selection and fallbacks, the biased normal-map encoding (texel code
- * minus the mid code, unit scales 16/32/16), the fixed-point light model
+ * Covers the SHADING3D_HYBRID / SHADING3D_PERPIXEL / SHADING3D_PERPIXEL_FP
+ * pipeline: mode selection and fallbacks, the biased normal-map encoding (texel
+ * code minus the mid code, unit scales 16/32/16), the fixed-point light model
  * against the float formula ambient + color*ndl*att, the Gouraud light basis
- * of the hybrid mode, the screen-grid sample/blend against the per-pixel
- * reference, and the per-entity shading override.
+ * of the hybrid mode, the fixed-point per-pixel twin against the float light
+ * reference, the normal-map bilinear/nearest filter flag, and the per-entity
+ * shading override.
  *
  * Engine conventions used here (resetWorld3D()): implicit camera entity at
  * (0,0,-100) with identity basis, so view position = world - camPos, zoom 1,
@@ -207,6 +208,11 @@ TEST_CASE("engine3d: shading mode setter/getter and per-entity override", "[engi
     CubeFixture fx = makeCubeFixture("override");
     setShadingMode3D(SHADING3D_VERTEX);        // the world default is persistent state
     CHECK(getShadingMode3D() == SHADING3D_VERTEX);
+    setShadingMode3D(SHADING3D_PERPIXEL_FP + 1);   // above the maximum: refused
+    CHECK(getShadingMode3D() == SHADING3D_VERTEX);
+    setShadingMode3D(SHADING3D_PERPIXEL_FP);
+    CHECK(getShadingMode3D() == SHADING3D_PERPIXEL_FP);
+    setShadingMode3D(SHADING3D_VERTEX);
 
     int16_t light = createLight3D(130, 80, 30, 0, 0, -40, 100, LIGHT3D_TYPE_POINT);
     REQUIRE(light >= 0);
@@ -498,27 +504,8 @@ TEST_CASE("engine3d: hybrid corner terms stay bound to their vertices under y-so
     resetWorld3D();
 }
 
-TEST_CASE("engine3d: shading grid API range and getter", "[engine3d][shading]") {
-    CubeFixture fx = makeCubeFixture("grid_api");
-    CHECK(getShadingGridSize3D() == 5);
-    setShadingGridSize3D(8);
-    CHECK(getShadingGridSize3D() == 8);
-    setShadingGridSize3D(2);   // below the minimum: refused
-    CHECK(getShadingGridSize3D() == 8);
-    setShadingGridSize3D(64);  // above the maximum: refused
-    CHECK(getShadingGridSize3D() == 8);
-    setShadingGridSize3D(1);   // degenerate cell size: refused
-    CHECK(getShadingGridSize3D() == 8);
-    setShadingGridSize3D(5);
-    setShadingGridSize3D(3);
-    CHECK(getShadingGridSize3D() == 3);
-    setShadingGridSize3D(32);
-    CHECK(getShadingGridSize3D() == 32);
-    setShadingGridSize3D(5);
-}
-
-TEST_CASE("engine3d: grid shading approximates per-pixel lighting", "[engine3d][shading]") {
-    CubeFixture fx = makeCubeFixture("grid_parity");
+TEST_CASE("engine3d: per-pixel fp shading tracks its float twin", "[engine3d][shading]") {
+    CubeFixture fx = makeCubeFixture("fp_parity");
 
     int16_t light = createLight3D(200, 200, 200, 0, 0, -40, 100, LIGHT3D_TYPE_POINT);
     REQUIRE(light >= 0);
@@ -526,67 +513,61 @@ TEST_CASE("engine3d: grid shading approximates per-pixel lighting", "[engine3d][
     setShadingMode3D(SHADING3D_PERPIXEL);
     Display3D d;
     d.render();
-    auto perPixel = d.snapshot();
+    auto floatFrame = d.snapshot();
 
-    setShadingMode3D(SHADING3D_VERTEX);
+    // The fp twin is not pixel-identical by design: Q10 attribute walk, Q16 iz
+    // and the rsqrt-seeded reciprocal round differently than the float twin.
+    setShadingMode3D(SHADING3D_PERPIXEL_FP);
     d.render();
-    auto vertex = d.snapshot();
+    auto fpFrame = d.snapshot();
+    CHECK(fpFrame != floatFrame);
 
-    // Fine grid: every pixel has its own sample, so it must reproduce the
-    // per-pixel path up to the Q4 sample quantisation.
-    setShadingGridSize3D(3);
-    setShadingMode3D(SHADING3D_GRID);
-    d.render();
-    auto fine = d.snapshot();
-    CHECK(fine != vertex);
-    int maxDev = 0, mismatch = 0;
-    for (int y = 60; y <= 180; y += 5) {
-        for (int x = 100; x <= 220; x += 5) {
-            int dev = std::abs(red5(fine[y * 320 + x]) - red5(perPixel[y * 320 + x]));
-            if (dev > 0) mismatch++;
-            if (dev > maxDev) maxDev = dev;
+    // ... but it must stay on the same light model: bounded 5-bit drift over
+    // the lit face, quantisation edges aside.
+    int checked = 0, slack = 0, maxDev = 0;
+    for (int x = 100; x <= 220; x += 6) {
+        for (int y = 60; y <= 180; y += 6) {
+            int dev = std::abs(red5(fpFrame[y * 320 + x]) - red5(floatFrame[y * 320 + x]));
+            checked++;
+            if (dev != 0) {
+                slack++;
+                if (dev > maxDev) maxDev = dev;
+                if (dev > 2) FAIL("pixel " << x << "," << y << ": float " << red5(floatFrame[y * 320 + x])
+                                           << " fp " << red5(fpFrame[y * 320 + x]));
+            }
         }
     }
+    CHECK(checked >= 300);
+    CHECK(slack <= 90);
     CHECK(maxDev <= 2);
-    // The chunked grid kernel blends with window-truncating mulshifts (the PIE
-    // semantics the device also uses), mode 5 rounds: a wide ±1 quantum drift
-    // is expected, magnitude is what must stay bounded.
-    CHECK(mismatch <= 400);
 
-    // Coarse grid: still close to per-pixel in the lit face's interior, and
-    // the cell blend keeps the light continuous across cell borders.
-    setShadingGridSize3D(16);
-    d.render();
-    auto coarse = d.snapshot();
-    maxDev = 0;
-    for (int y = 90; y <= 150; y += 5) {
-        for (int x = 120; x <= 200; x += 5) {
-            int dev = std::abs(red5(coarse[y * 320 + x]) - red5(perPixel[y * 320 + x]));
-            if (dev > maxDev) maxDev = dev;
+    // Absolute anchor: the fp frame still lands on the float light model
+    // (the twin pair's own rounding may sit a quantum off the ideal).
+    checked = 0; slack = 0;
+    for (int x = 100; x <= 220; x += 6) {
+        for (int y = 60; y <= 180; y += 6) {
+            double vx, vy;
+            facePixelView(x, y, vx, vy);
+            int want = wantR5((int)std::floor(faceLight8(vx, vy, 200.0, 100.0) + 0.5));
+            int got = red5(fpFrame[y * 320 + x]);
+            checked++;
+            if (got != want) {
+                slack++;
+                if (std::abs(got - want) > 3) FAIL("pixel " << x << "," << y << ": want " << want << " got " << got);
+            }
         }
     }
-    CHECK(maxDev <= 5);
-
-    int breaks = 0;
-    for (int y = 90; y <= 150; y++)
-        for (int x = 120; x <= 199; x++) {
-            int a = red5(coarse[y * 320 + x]), b = red5(coarse[y * 320 + x + 1]);
-            if (std::abs(a - b) > 1) breaks++;
-        }
-    CHECK(breaks == 0);
-
-    // A grid-shaded frame is stable: the same scene renders identically.
-    d.render();
-    CHECK(d.snapshot() == coarse);
+    CHECK(checked >= 300);
+    CHECK(slack <= 300);           // Q10 walk + rsqrt seed rounding slack
 
     setShadingMode3D(SHADING3D_VERTEX);
-    setShadingGridSize3D(5);
     resetWorld3D();
 }
 
-TEST_CASE("engine3d: grid shading works on lit planes", "[engine3d][shading]") {
-    std::filesystem::path root = makeSdRoot("shading_grid_plane");
+TEST_CASE("engine3d: per-pixel fp shading lights planes", "[engine3d][shading]") {
+    std::filesystem::path root = makeSdRoot("shading_fp_plane");
     writeSdFile(root, "gfx/solid64.bmp", makeBmp24(64, 64, solidColor));
+    writeSdFile(root, "gfx/flat64.bmp", makeBmp24(64, 64, flatNormal));
 
     resetWorld3D();
     int16_t tex = loadTexture3D(String("/gfx/solid64.bmp"));
@@ -594,104 +575,65 @@ TEST_CASE("engine3d: grid shading works on lit planes", "[engine3d][shading]") {
     int16_t plane = createPlane3D(tex, -1, true, 48);
     REQUIRE(plane >= 0);
     positionEntity3D(plane, 0, -30, 0);
+    int16_t ntex = loadTexture3D(String("/gfx/flat64.bmp"));
+    REQUIRE(ntex >= 0);
+    setPlaneNormalTexture3D(plane, ntex);
 
     int16_t light = createLight3D(255, 0, 255, 0, 20, 0, 150, LIGHT3D_TYPE_POINT);
     REQUIRE(light >= 0);
 
-    setShadingMode3D(SHADING3D_PERPIXEL);
+    setShadingMode3D(SHADING3D_PERPIXEL_FP);
     Display3D d;
     d.render();
-    auto perPixel = d.snapshot();
     CHECK(d.litPixels() > 18000);
 
-    // Same ground below the light as the per-pixel plane test: view offset
+    // Same ground probe as the float per-pixel plane test: view offset
     // (0,80,-3.9), dist 80.1, att 0.466, ndl 0.999 -> light 247 red/blue.
     double dist = std::sqrt(80.0 * 80.0 + 3.9 * 3.9);
     int light8 = (int)(128.0 + 255.0 * (80.0 / dist) * (1.0 - dist / 150.0) + 0.5);
-
-    setShadingGridSize3D(4);
-    setShadingMode3D(SHADING3D_GRID);
-    d.render();
-    auto grid = d.snapshot();
-    CHECK(grid != perPixel);
     uint16_t px = d.pixel(160, 180);
-    CHECK(std::abs(red5(px) - wantR5(light8)) <= 2);
+    CHECK(std::abs(red5(px) - wantR5(light8)) <= 3);
     CHECK(blue5(px) == red5(px));
-    CHECK(std::abs(green6(px) - wantG6(128)) <= 1);
-
-    // The 4px grid covers the whole ground smoothly: adjacent pixels never
-    // jump more than one 5-bit step across cell borders in the central area.
-    int breaks = 0;
-    for (int y = 170; y <= 190; y++)
-        for (int x = 140; x <= 179; x++) {
-            int a = red5(d.pixel(x, y)), b = red5(d.pixel(x + 1, y));
-            if (std::abs(a - b) > 1) breaks++;
-        }
-    CHECK(breaks == 0);
+    CHECK(std::abs(green6(px) - wantG6(128)) <= 2);
 
     setShadingMode3D(SHADING3D_VERTEX);
-    setShadingGridSize3D(5);
     resetWorld3D();
 }
 
-TEST_CASE("engine3d: grid shading samples pre-normal-map and applies the map per pixel", "[engine3d][shading]") {
-    CubeFixture fx = makeCubeFixture("grid_prenormal");
+TEST_CASE("engine3d: normal filter flag switches the nm sampler", "[engine3d][shading]") {
+    CubeFixture fx = makeCubeFixture("nm_filter");
 
-    /* Directional beam, same as the hybrid tilt test: the light vector is
-     * position-independent, so a vector-field grid must reproduce the per-pixel
-     * path exactly up to sample quantisation - every difference across the
-     * face comes from the per-pixel map, which the grid may not bake into its
-     * coarse samples. Baking the tilt would stair-case the half boundary. */
     setMeshNormalTexture3D(fx.mesh, fx.tiltTex);
     int16_t dir = createLight3D(120, 80, 40, 0, 0, -40, 0, LIGHT3D_TYPE_DIRECTIONAL);
     REQUIRE(dir >= 0);
     setLightDirection3D(dir, 0.0f, 0.6f, 0.8f);
-
     setShadingMode3D(SHADING3D_PERPIXEL);
     Display3D d;
+
+    // Default is bilinear: the first frame is the reference.
     d.render();
-    auto perPixel = d.snapshot();
+    auto bilinear = d.snapshot();
 
-    setShadingGridSize3D(8);
-    setShadingMode3D(SHADING3D_GRID);
+    setWorld3DNormalFilter3D(true);
     d.render();
-    auto grid = d.snapshot();
+    auto nearest = d.snapshot();
+    CHECK(nearest != bilinear);    // the tilt map's texel-wide half boundary
+                                   // blends under bilinear, steps under nearest
 
-    int maxDev = 0;
-    for (int y = 55; y <= 185; y += 4)
-        for (int x = 100; x <= 220; x += 4) {
-            int dev = std::abs(red5(grid[y * 320 + x]) - red5(perPixel[y * 320 + x]));
-            if (dev > maxDev) maxDev = dev;
-        }
-    CHECK(maxDev <= 2);
+    // The flag off again reproduces the default frame exactly.
+    setWorld3DNormalFilter3D(false);
+    d.render();
+    CHECK(d.snapshot() == bilinear);
 
-    // The tilt response must still be present in grid mode (map read per
-    // pixel), not averaged away: lower screen half is clearly brighter.
-    CHECK(red5(grid[170 * 320 + 160]) - red5(grid[70 * 320 + 160]) >= 5);
+    // A flat normal map samples the same constant under both filters.
+    setMeshNormalTexture3D(fx.mesh, fx.flatTex);
+    setWorld3DNormalFilter3D(false);
+    d.render();
+    auto flatBilinear = d.snapshot();
+    setWorld3DNormalFilter3D(true);
+    d.render();
+    CHECK(d.snapshot() == flatBilinear);
 
     setShadingMode3D(SHADING3D_VERTEX);
-    setShadingGridSize3D(5);
-    resetWorld3D();
-}
-
-TEST_CASE("engine3d: grid shading falls back to uniform ambient when no light reaches", "[engine3d][shading]") {
-    CubeFixture fx = makeCubeFixture("grid_farlight");
-
-    // Beyond every quad's reach: the quad light masks are empty, the grid is
-    // never filled, and the raster lands on the uniform-ambient path.
-    int16_t light = createLight3D(200, 100, 40, 0, 0, -400, 80, LIGHT3D_TYPE_POINT);
-    REQUIRE(light >= 0);
-
-    setShadingGridSize3D(4);
-    setShadingMode3D(SHADING3D_GRID);
-    Display3D d;
-    d.render();
-    uint16_t px = d.pixel(160, 120);
-    CHECK(std::abs(red5(px) - wantR5(128)) <= 1);
-    CHECK(std::abs(green6(px) - wantG6(128)) <= 1);
-    CHECK(std::abs(blue5(px) - wantB5(128)) <= 1);
-
-    setShadingMode3D(SHADING3D_VERTEX);
-    setShadingGridSize3D(5);
     resetWorld3D();
 }

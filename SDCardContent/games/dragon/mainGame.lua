@@ -21,17 +21,25 @@ end
 local shadeTap = IsTouchInZone(shadeTapZone[1], shadeTapZone[2], shadeTapZone[3], shadeTapZone[4])
 if (jb and not shadeBtnPrev) or (shadeTap and not shadeTapPrev) then
   shadeMode = shadeMode + 1
-  if shadeMode > 5 then
+  if shadeMode > 8 then
     shadeMode = 0
   end
   if SetShadingMode then
-    SetShadingMode(shadeMode)
+    SetShadingMode(SHADE_MODE[shadeMode + 1])
   end
-  local grid = SHADE_GRID[shadeMode + 1]
-  if grid > 0 and SetShadingGridSize then
-    SetShadingGridSize(grid)
+  local nm = SHADE_NM[shadeMode + 1]
+  if nm >= 0 then
+    setNmState(nm)
   end
-  SerialPrintln("dragon shading mode " .. shadeMode .. " grid " .. grid)
+  local nmName = "keep"
+  if nm == 0 then
+    nmName = "off"
+  elseif nm == 1 then
+    nmName = "bilinear"
+  elseif nm == 2 then
+    nmName = "nearest"
+  end
+  SerialPrintln("dragon shading mode " .. shadeMode .. " nm " .. nmName)
 end
 shadeBtnPrev = jb
 shadeTapPrev = shadeTap

@@ -1466,18 +1466,13 @@ static int lua_wrapper_getShadingMode(lua_State* luaState) {
   return 1;
 }
 
-static int lua_wrapper_setShadingGridSize(lua_State* luaState) {
-  setShadingGridSize3D(luaL_checkinteger(luaState, 1));
+static int lua_wrapper_setEntityShadingMode(lua_State* luaState) {
+  setEntityShadingMode3D(luaL_checkinteger(luaState, 1), luaL_checkinteger(luaState, 2));
   return 0;
 }
 
-static int lua_wrapper_getShadingGridSize(lua_State* luaState) {
-  lua_pushinteger(luaState, getShadingGridSize3D());
-  return 1;
-}
-
-static int lua_wrapper_setEntityShadingMode(lua_State* luaState) {
-  setEntityShadingMode3D(luaL_checkinteger(luaState, 1), luaL_checkinteger(luaState, 2));
+static int lua_wrapper_setWorld3DNormalFilter(lua_State* luaState) {
+  setWorld3DNormalFilter3D(lua_toboolean(luaState, 1) != 0);
   return 0;
 }
 
@@ -1689,8 +1684,7 @@ void initLua() {
   lua_register(luaState, "SetShadingMode", (lua_CFunction) &lua_wrapper_setShadingMode);
   lua_register(luaState, "GetShadingMode", (lua_CFunction) &lua_wrapper_getShadingMode);
   lua_register(luaState, "SetEntityShadingMode", (lua_CFunction) &lua_wrapper_setEntityShadingMode);
-  lua_register(luaState, "SetShadingGridSize", (lua_CFunction) &lua_wrapper_setShadingGridSize);
-  lua_register(luaState, "GetShadingGridSize", (lua_CFunction) &lua_wrapper_getShadingGridSize);
+  lua_register(luaState, "SetWorld3DNormalFilter", (lua_CFunction) &lua_wrapper_setWorld3DNormalFilter);
   lua_register(luaState, "SetPlaneNormalTexture", (lua_CFunction) &lua_wrapper_setPlaneNormalTexture);
   lua_register(luaState, "CreateBillboard", (lua_CFunction) &lua_wrapper_createBillboard);
   lua_register(luaState, "FreeBillboard", (lua_CFunction) &lua_wrapper_freeBillboard);
@@ -1716,8 +1710,8 @@ void initLua() {
   lua_setglobal(luaState, "HYBRIDSHADING");
   lua_pushinteger(luaState, SHADING3D_PERPIXEL);
   lua_setglobal(luaState, "PERPIXELSHADING");
-  lua_pushinteger(luaState, SHADING3D_GRID);
-  lua_setglobal(luaState, "GRIDSHADING");
+  lua_pushinteger(luaState, SHADING3D_PERPIXEL_FP);
+  lua_setglobal(luaState, "PERPIXELFPSHADING");
   bindingsInitiated = true;
 }
 
