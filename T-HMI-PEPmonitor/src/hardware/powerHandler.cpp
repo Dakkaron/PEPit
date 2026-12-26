@@ -119,6 +119,15 @@ bool isSkipSplashScreen() {
     return skipSplashScreen || reason == ESP_RST_SW || reason == ESP_RST_USB;
 }
 
+// An esptool/1200-baud flashing session leaves the USB Serial/JTAG controller
+// in a state that breaks the next deep-sleep wake: the chip sleeps but never
+// wakes until a physical reset/power cycle. Deinit the console right before
+// sleeping so deep sleep starts with the USB peripheral fully powered down.
+static void endUsbConsoleBeforeSleep() {
+    Serial.flush();
+    Serial.end();
+}
+
 void deepSleepReset() {
     if (!xSemaphoreTake(resetMutex, 0)) {
         return;
@@ -147,6 +156,7 @@ void deepSleepReset() {
 
     esp_sleep_enable_timer_wakeup(1000); // Set wakeup timer as wakeup source
     Serial.println("[power] entering deep sleep");
+    endUsbConsoleBeforeSleep();
     esp_deep_sleep_start();
 }
 
@@ -248,5 +258,6 @@ void power_off() {
     gpio_hold_en(GPIO_NUM_14);
     gpio_deep_sleep_hold_en();
     Serial.println("[power] about to enter deep sleep");
+    endUsbConsoleBeforeSleep();
     esp_deep_sleep_start();
 }

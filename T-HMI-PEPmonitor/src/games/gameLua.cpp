@@ -318,6 +318,27 @@ static int lua_wrapper_serialPrintln(lua_State* luaState) {
   return 0;
 }
 
+// Non-blocking serial command channel for agent/test control: drains the USB
+// CDC rx buffer and returns the next complete line (without the newline), or
+// nil when none is pending. Partial lines are kept across calls. The firmware
+// console yields to this while a Lua game is running (see handleSerial).
+static int lua_wrapper_readSerial(lua_State* luaState) {
+  static char line[192];
+  static uint32_t len = 0;
+  while (Serial.available() > 0) {
+    char c = (char)Serial.read();
+    if (c == '\n' || c == '\r' || len >= sizeof(line) - 1) {
+      if (len == 0) continue; // skip stray/empty lines
+      line[len] = 0;
+      len = 0;
+      lua_pushstring(luaState, line);
+      return 1;
+    }
+    line[len++] = c;
+  }
+  return 0;
+}
+
 static int lua_wrapper_runScript(lua_State* luaState) {
   String path = luaGamePath + luaL_checkstring(luaState, 1);
   lua_dofile(path);
@@ -1577,6 +1598,7 @@ void initLua() {
 
   lua_register(luaState, "SerialPrintln", (lua_CFunction) &lua_wrapper_serialPrintln);
   lua_register(luaState, "SerialPrint", (lua_CFunction) &lua_wrapper_serialPrint);
+  lua_register(luaState, "ReadSerial", (lua_CFunction) &lua_wrapper_readSerial);
   lua_register(luaState, "RunScript", (lua_CFunction) &lua_wrapper_runScript);
   lua_register(luaState, "LoadSprite", (lua_CFunction) &lua_wrapper_loadSprite);
   lua_register(luaState, "LoadAnimSprite", (lua_CFunction) &lua_wrapper_loadAnimSprite);

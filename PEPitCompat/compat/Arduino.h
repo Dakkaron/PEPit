@@ -243,6 +243,7 @@ public:
     size_t readBytes(char* buffer, size_t length);
     size_t readBytes(uint8_t* buffer, size_t length);
     void flush();
+    void end() {} // Stub — firmware calls it before deep sleep to power down the USB console
     void setTimeout(uint32_t ms) {} // Stub — not used on Linux
     void setRxBufferSize(int size) {} // Stub
     void setTxBufferSize(int size) {} // Stub

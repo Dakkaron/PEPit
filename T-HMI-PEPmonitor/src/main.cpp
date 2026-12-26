@@ -173,6 +173,7 @@ void setup() {
   Serial.setRxBufferSize(10240);
   Serial.setTxBufferSize(1024);
   Serial.begin(115200);
+  Serial.printf("[power] boot reset reason=%d\n", (int)esp_reset_reason());
 
   pinMode(PWR_EN_PIN, OUTPUT);
   digitalWrite(PWR_EN_PIN, HIGH);

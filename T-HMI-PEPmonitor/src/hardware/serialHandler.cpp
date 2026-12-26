@@ -5,6 +5,8 @@
 #include "sdHandler.h"
 #include "autoSelection.h"
 #include "hardware/panel.hpp"
+#include "games/games.h"
+#include "systemStateHandler.h"
 
 static uint8_t* blockBuffer = nullptr;
 
@@ -419,5 +421,9 @@ SerialTransport serialTransport;
 static CommandReader serialCommandReader;
 
 void handleSerial() {
+  // While a Lua game is running its ReadSerial() owns the USB CDC stream; the
+  // console below reads one byte per loop and would split/corrupt agent
+  // commands, so it yields for the duration of gameplay.
+  if (isLuaGame() && getSystemState() == STATE_GAME_RUNNING) return;
   handleCommands(serialTransport, serialCommandReader);
 }
