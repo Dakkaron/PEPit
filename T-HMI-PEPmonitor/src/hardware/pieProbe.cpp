@@ -151,6 +151,40 @@ __asm__(
 "    ee.vadds.s16 q2, q0, q1\n"
 "    ee.vst.128.ip q2, a4, 16\n"
 "9:  retw\n"
+/* st8: VLDBC.16 auto-increment chaining — 4 broadcast loads from one
+ * pointer, lane0 of each extracted, stored. Wants {1111,2222,3333,4444}. */
+".align 4\n"
+".globl pieProbeSt8\n"
+".type pieProbeSt8, @function\n"
+"pieProbeSt8:\n"
+"    entry   sp, 16\n"
+"    ee.vldbc.16 q0, a2\n"
+"    ee.vldbc.16 q1, a2\n"
+"    ee.vldbc.16 q2, a2\n"
+"    ee.vldbc.16 q3, a2\n"
+"    ee.movi.32.a q0, a4, 0\n"
+"    ee.movi.32.a q1, a5, 0\n"
+"    ee.movi.32.a q2, a6, 0\n"
+"    ee.movi.32.a q3, a7, 0\n"
+"    s32i    a4, a3, 0\n"
+"    s32i    a5, a3, 4\n"
+"    s32i    a6, a3, 8\n"
+"    s32i    a7, a3, 12\n"
+"    retw\n"
+/* echo6: store the six incoming arg registers — proves 6-arg delivery. */
+".align 4\n"
+".globl pieProbeEcho6\n"
+".type pieProbeEcho6, @function\n"
+"pieProbeEcho6:\n"
+"    entry   sp, 16\n"
+"    l32r    a8, pieEchoBuf\n"
+"    s32i    a2, a8, 0\n"
+"    s32i    a3, a8, 4\n"
+"    s32i    a4, a8, 8\n"
+"    s32i    a5, a8, 12\n"
+"    s32i    a6, a8, 16\n"
+"    s32i    a7, a8, 20\n"
+"    retw\n"
 /* st5: ZERO.Q + VMAX.S16 + VMIN.S16 — the clamp primitives, standalone. */
 ".align 4\n"
 ".globl pieProbeSt5\n"
@@ -370,6 +404,9 @@ static int16_t pieStC[8] __attribute__((aligned(16))) = {100, 200, 300, 400, 500
 static int16_t pieStE[8] __attribute__((aligned(16))) = {-300, 200, -1024, 1024, 5000, -5000, 1025, -1025};
 static int16_t pieStM[8] __attribute__((aligned(16))) = {1024, 512, 256, 100, -1024, 1023, 700, 1024};
 static int16_t pieStN[8] __attribute__((aligned(16))) = {1024, 1024, 1024, 1024, 1024, 1024, 1024, 512};
+static int16_t pieStF[8] __attribute__((aligned(16))) = {1111, 2222, 3333, 4444, 5555, 6666, 7777, 8888};
+static int32_t pieStEcho[4];
+extern "C" int32_t pieEchoBuf[6] = {0};
 static int16_t pieStX[8] __attribute__((aligned(16)));
 static int16_t pieStOut[4][8] __attribute__((aligned(16)));
 static int pieStSar = -1;
@@ -451,6 +488,39 @@ void pieProbeRunStaged(void (*emit)(const char*)) {
     }
   }
   snprintf(buf, sizeof(buf), "pie4: F1' done firstBad=%d badCount=%d/200", firstBad, badCount);
+  emit(buf);
+  emit("pie5: echo6 — 6-arg delivery (want pieNv, pieL, 2, pieOutB, pieScratch, pieConsts)");
+  pieProbeEcho6(pieNv, pieL, 2, pieOutB, pieScratch, pieConsts);
+  snprintf(buf, sizeof(buf), "pie5: echo6 a2=%08x a3=%08x a4=%d a5=%08x a6=%08x a7=%08x",
+           (unsigned)pieEchoBuf[0], (unsigned)pieEchoBuf[1], pieEchoBuf[2],
+           (unsigned)pieEchoBuf[3], (unsigned)pieEchoBuf[4], (unsigned)pieEchoBuf[5]);
+  emit(buf);
+  emit("pie5: st8 — VLDBC.16 chaining");
+  pieProbeSt8(pieStF, pieStEcho);
+  snprintf(buf, sizeof(buf), "pie5: st8 out=%d,%d,%d,%d (want 1111,2222,3333,4444)",
+           pieStEcho[0] & 0xffff, pieStEcho[1] & 0xffff, pieStEcho[2] & 0xffff, pieStEcho[3] & 0xffff);
+  emit(buf);
+  emit("pie5: dumps — scr(wgt L0|L1) / outB(asm) / outA(scalar)");
+  snprintf(buf, sizeof(buf), "pie5: scr=%d,%d,%d,%d,%d,%d,%d,%d | %d,%d,%d,%d,%d,%d,%d,%d",
+           pieScratch[0], pieScratch[1], pieScratch[2], pieScratch[3], pieScratch[4], pieScratch[5],
+           pieScratch[6], pieScratch[7], pieScratch[8], pieScratch[9], pieScratch[10], pieScratch[11],
+           pieScratch[12], pieScratch[13], pieScratch[14], pieScratch[15]);
+  emit(buf);
+  snprintf(buf, sizeof(buf), "pie5: outB=%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
+           pieOutB[0], pieOutB[1], pieOutB[2], pieOutB[3], pieOutB[4], pieOutB[5], pieOutB[6],
+           pieOutB[7], pieOutB[8], pieOutB[9], pieOutB[10], pieOutB[11]);
+  emit(buf);
+  snprintf(buf, sizeof(buf), "pie5: outB2=%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
+           pieOutB[12], pieOutB[13], pieOutB[14], pieOutB[15], pieOutB[16], pieOutB[17], pieOutB[18],
+           pieOutB[19], pieOutB[20], pieOutB[21], pieOutB[22], pieOutB[23]);
+  emit(buf);
+  snprintf(buf, sizeof(buf), "pie5: outA=%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
+           pieOutA[0], pieOutA[1], pieOutA[2], pieOutA[3], pieOutA[4], pieOutA[5], pieOutA[6],
+           pieOutA[7], pieOutA[8], pieOutA[9], pieOutA[10], pieOutA[11]);
+  emit(buf);
+  snprintf(buf, sizeof(buf), "pie5: outA2=%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
+           pieOutA[12], pieOutA[13], pieOutA[14], pieOutA[15], pieOutA[16], pieOutA[17], pieOutA[18],
+           pieOutA[19], pieOutA[20], pieOutA[21], pieOutA[22], pieOutA[23]);
   emit(buf);
   int32_t maxd = 0;
   for (int i = 0; i < 24; i++) {
