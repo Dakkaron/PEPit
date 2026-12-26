@@ -151,6 +151,118 @@ __asm__(
 "    ee.vadds.s16 q2, q0, q1\n"
 "    ee.vst.128.ip q2, a4, 16\n"
 "9:  retw\n"
+/* st5: ZERO.Q + VMAX.S16 + VMIN.S16 — the clamp primitives, standalone. */
+".align 4\n"
+".globl pieProbeSt5\n"
+".type pieProbeSt5, @function\n"
+"pieProbeSt5:\n"
+"    entry   sp, 16\n"
+"    ee.vld.128.ip q0, a2, 16\n"
+"    ee.zero.q q6\n"
+"    ee.vld.128.ip q4, a3, 16\n"
+"    ee.vmax.s16 q2, q0, q6\n"
+"    ee.vmin.s16 q2, q2, q4\n"
+"    ee.vst.128.ip q2, a4, 16\n"
+"    retw\n"
+/* st6: VMUL.S16 with SAR=10, incl. negative lanes. */
+".align 4\n"
+".globl pieProbeSt6\n"
+".type pieProbeSt6, @function\n"
+"pieProbeSt6:\n"
+"    entry   sp, 16\n"
+"    movi    a6, 10\n"
+"    wsr.sar a6\n"
+"    ee.vld.128.ip q0, a2, 16\n"
+"    ee.vld.128.ip q1, a3, 16\n"
+"    ee.vmul.s16 q2, q0, q1\n"
+"    ee.vst.128.ip q2, a4, 16\n"
+"    retw\n"
+/* st7: the full kernel with MANUAL loops (addi/bnez) — no loopgtz anywhere.
+ * Production candidate if ZOL x EE.* is the malfunction. Same math, same
+ * register map as pieProbeAsm8; nl saved at a1+8 (entry sp, 32). */
+".align 4\n"
+".globl pieProbeAsm8NoZol\n"
+".type pieProbeAsm8NoZol, @function\n"
+"pieProbeAsm8NoZol:\n"
+"    entry   sp, 32\n"
+"    movi    a8, 10\n"
+"    wsr.sar a8\n"
+"    s32i    a6, a1, 0\n"
+"    s32i    a3, a1, 4\n"
+"    s32i    a4, a1, 8\n"
+"    ee.vld.128.ip q0, a2, 16\n"
+"    ee.vld.128.ip q1, a2, 16\n"
+"    ee.vld.128.ip q2, a2, 16\n"
+"    ee.vld.128.ip q4, a7, 16\n"
+"    ee.zero.q q6\n"
+"    beqz    a4, 2f\n"
+"1:  ee.zero.qacc\n"
+"    ee.vldbc.16 q3, a3\n"
+"    ee.vmulas.s16.qacc q0, q3\n"
+"    ee.vldbc.16 q3, a3\n"
+"    ee.vmulas.s16.qacc q1, q3\n"
+"    ee.vldbc.16 q3, a3\n"
+"    ee.vmulas.s16.qacc q2, q3\n"
+"    ee.srcmb.s16.qacc q3, a8, 0\n"
+"    ee.vmax.s16 q3, q3, q6\n"
+"    ee.vmin.s16 q3, q3, q4\n"
+"    ee.vldbc.16 q7, a3\n"
+"    ee.vmul.s16 q5, q3, q7\n"
+"    ee.vst.128.ip q5, a6, 16\n"
+"    addi    a3, a3, 8\n"
+"    addi    a4, a4, -1\n"
+"    bnez    a4, 1b\n"
+"2:  addi    a7, a7, 16\n"
+"    ee.vld.128.ip q4, a7, 16\n"
+"    l32i    a6, a1, 0\n"
+"    l32i    a3, a1, 4\n"
+"    addi    a3, a3, 8\n"
+"    ee.zero.qacc\n"
+"    l32i    a4, a1, 8\n"
+"    beqz    a4, 4f\n"
+"3:  ee.vld.128.ip q5, a6, 16\n"
+"    ee.vldbc.16 q7, a3\n"
+"    ee.vmulas.s16.qacc q5, q7\n"
+"    addi    a3, a3, 14\n"
+"    addi    a4, a4, -1\n"
+"    bnez    a4, 3b\n"
+"4:  ee.srcmb.s16.qacc q3, a8, 0\n"
+"    ee.vmax.s16 q3, q3, q6\n"
+"    ee.vmin.s16 q3, q3, q4\n"
+"    ee.vst.128.ip q3, a5, 16\n"
+"    l32i    a6, a1, 0\n"
+"    l32i    a3, a1, 4\n"
+"    addi    a3, a3, 10\n"
+"    ee.zero.qacc\n"
+"    l32i    a4, a1, 8\n"
+"    beqz    a4, 6f\n"
+"5:  ee.vld.128.ip q5, a6, 16\n"
+"    ee.vldbc.16 q7, a3\n"
+"    ee.vmulas.s16.qacc q5, q7\n"
+"    addi    a3, a3, 14\n"
+"    addi    a4, a4, -1\n"
+"    bnez    a4, 5b\n"
+"6:  ee.srcmb.s16.qacc q3, a8, 0\n"
+"    ee.vmax.s16 q3, q3, q6\n"
+"    ee.vmin.s16 q3, q3, q4\n"
+"    ee.vst.128.ip q3, a5, 16\n"
+"    l32i    a6, a1, 0\n"
+"    l32i    a3, a1, 4\n"
+"    addi    a3, a3, 12\n"
+"    ee.zero.qacc\n"
+"    l32i    a4, a1, 8\n"
+"    beqz    a4, 8f\n"
+"7:  ee.vld.128.ip q5, a6, 16\n"
+"    ee.vldbc.16 q7, a3\n"
+"    ee.vmulas.s16.qacc q5, q7\n"
+"    addi    a3, a3, 14\n"
+"    addi    a4, a4, -1\n"
+"    bnez    a4, 7b\n"
+"8:  ee.srcmb.s16.qacc q3, a8, 0\n"
+"    ee.vmax.s16 q3, q3, q6\n"
+"    ee.vmin.s16 q3, q3, q4\n"
+"    ee.vst.128.ip q3, a5, 16\n"
+"    retw\n"
 );
 #endif
 
@@ -255,6 +367,10 @@ PieProbeResult pieProbeRun(int nl) {
 static int16_t pieStA[8] __attribute__((aligned(16))) = {10, 20, 30, 40, 50, 60, 70, 30000};
 static int16_t pieStB[8] __attribute__((aligned(16))) = {1, 2, 3, 4, 5, 6, 7, 30000};
 static int16_t pieStC[8] __attribute__((aligned(16))) = {100, 200, 300, 400, 500, 600, 700, 1000};
+static int16_t pieStE[8] __attribute__((aligned(16))) = {-300, 200, -1024, 1024, 5000, -5000, 1025, -1025};
+static int16_t pieStM[8] __attribute__((aligned(16))) = {1024, 512, 256, 100, -1024, 1023, 700, 1024};
+static int16_t pieStN[8] __attribute__((aligned(16))) = {1024, 1024, 1024, 1024, 1024, 1024, 1024, 512};
+static int16_t pieStX[8] __attribute__((aligned(16)));
 static int16_t pieStOut[4][8] __attribute__((aligned(16)));
 static int pieStSar = -1;
 /* v3: guard regions. Kernel writes scratch[0..nl*8-1] (nl=2 -> [0..15]) and
@@ -311,22 +427,30 @@ void pieProbeRunStaged(void (*emit)(const char*)) {
            pieStOut[3][5], pieStOut[3][6], pieStOut[3][7]);
   emit(buf);
   emit("pie2: stages passed");
+  emit("pie4: st5 begin — zero.q + vmax/vmin clamp");
+  pieProbeSt5(pieStE, pieConsts + 8, pieStX);
+  snprintf(buf, sizeof(buf), "pie4: st5 out=%d,%d,%d,%d,%d,%d,%d,%d (want 0,200,0,255,255,0,255,0)",
+           pieStX[0], pieStX[1], pieStX[2], pieStX[3], pieStX[4], pieStX[5], pieStX[6], pieStX[7]);
+  emit(buf);
+  emit("pie4: st6 begin — vmul.s16 SAR=10");
+  pieProbeSt6(pieStM, pieStN, pieStX);
+  snprintf(buf, sizeof(buf), "pie4: st6 out=%d,%d,%d,%d,%d,%d,%d,%d (want 1024,512,256,100,-1024,1023,700,512)",
+           pieStX[0], pieStX[1], pieStX[2], pieStX[3], pieStX[4], pieStX[5], pieStX[6], pieStX[7]);
+  emit(buf);
+  emit("pie4: F1' begin — 200x NoZol kernel, interrupts ON, guards per call");
   pieProbeFillData(2);
   pieProbeScalar8(pieNv, pieL, 2, pieOutA);
-  emit("pie3: F1 begin — 200x full kernel, interrupts OFF, guard check per call");
   int firstBad = -1, badCount = 0;
   for (int it = 0; it < 200; it++) {
     pieGuardFill();
-    portDISABLE_INTERRUPTS();
-    pieProbeAsm8(pieNv, pieL, 2, pieOutB, pieScratch, pieConsts);
-    portENABLE_INTERRUPTS();
+    pieProbeAsm8NoZol(pieNv, pieL, 2, pieOutB, pieScratch, pieConsts);
     int g = pieGuardCheck();
     if (g >= 0) {
       if (firstBad < 0) firstBad = g;
       badCount++;
     }
   }
-  snprintf(buf, sizeof(buf), "pie3: F1 done firstBad=%d badCount=%d/200", firstBad, badCount);
+  snprintf(buf, sizeof(buf), "pie4: F1' done firstBad=%d badCount=%d/200", firstBad, badCount);
   emit(buf);
   int32_t maxd = 0;
   for (int i = 0; i < 24; i++) {
@@ -334,34 +458,24 @@ void pieProbeRunStaged(void (*emit)(const char*)) {
     if (d < 0) d = -d;
     if (d > maxd) maxd = d;
   }
-  snprintf(buf, sizeof(buf), "pie3: F1 maxdiff=%d outB0-11=%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
+  snprintf(buf, sizeof(buf), "pie4: F1' maxdiff=%d outB0-11=%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
            maxd, pieOutB[0], pieOutB[1], pieOutB[2], pieOutB[3], pieOutB[4], pieOutB[5],
            pieOutB[6], pieOutB[7], pieOutB[8], pieOutB[9], pieOutB[10], pieOutB[11]);
   emit(buf);
-  emit("pie3: F2 begin — st4/st1 rerun after 200 full-kernel calls (ZOL+EE sanity)");
+  emit("pie4: F2 begin — st4/st1 rerun after 200 NoZol calls");
   pieProbeSt4(pieStA, pieStB, pieStOut[3]);
   pieProbeSt1(pieStA, pieStB, pieStOut[0], &pieStSar);
-  snprintf(buf, sizeof(buf), "pie3: F2 st4=%d,%d,%d,%d,%d,%d,%d,%d st1=%d,%d,%d,%d,%d,%d,%d,%d sar=%d",
+  snprintf(buf, sizeof(buf), "pie4: F2 st4=%d,%d,%d,%d,%d,%d,%d,%d st1=%d,%d,%d,%d,%d,%d,%d,%d sar=%d",
            pieStOut[3][0], pieStOut[3][1], pieStOut[3][2], pieStOut[3][3], pieStOut[3][4],
            pieStOut[3][5], pieStOut[3][6], pieStOut[3][7],
            pieStOut[0][0], pieStOut[0][1], pieStOut[0][2], pieStOut[0][3], pieStOut[0][4],
            pieStOut[0][5], pieStOut[0][6], pieStOut[0][7], pieStSar);
   emit(buf);
-  emit("pie3: F3 begin — 200x full kernel, interrupts ON, guard check per call");
-  firstBad = -1;
-  badCount = 0;
-  for (int it = 0; it < 200; it++) {
-    pieGuardFill();
-    pieProbeAsm8(pieNv, pieL, 2, pieOutB, pieScratch, pieConsts);
-    int g = pieGuardCheck();
-    if (g >= 0) {
-      if (firstBad < 0) firstBad = g;
-      badCount++;
-    }
-  }
-  snprintf(buf, sizeof(buf), "pie3: F3 done firstBad=%d badCount=%d/200", firstBad, badCount);
+  UBaseType_t hw = uxTaskGetStackHighWaterMark(NULL);
+  snprintf(buf, sizeof(buf), "pie4: stack high-water=%u (x4=%u bytes free at peak)",
+           (unsigned)hw, (unsigned)(hw * 4));
   emit(buf);
-  emit("pie3: v3 done");
+  emit("pie4: v4 done");
 #else
   (void)emit;
 #endif
