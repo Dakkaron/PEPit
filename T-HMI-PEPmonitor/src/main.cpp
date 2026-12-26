@@ -146,11 +146,14 @@ void recordSplashClearFrame() {
 }
 
 // The USB CDC port enumerates too slowly for early-boot serial output to reach
-// the monitor, so the reset reason captured in setup() is logged again ~10 s
-// later (see loop()).
-static esp_reset_reason_t g_bootResetReason = ESP_RST_UNKNOWN;
-static uint32_t g_bootMs = 0;
-static bool g_bootReasonLoggedLate = false;
+// the monitor, and setup() blocks in profile/game selection so loop() is not
+// reached for a while. Log the reset reason from an independent task ~10 s after
+// boot instead of from loop().
+static void bootResetReasonLogger(void*) {
+  vTaskDelay(10000); // 10 s @ CONFIG_FREERTOS_HZ=1000
+  Serial.printf("[power] boot+10s reset reason=%d\n", (int)esp_reset_reason());
+  vTaskDelete(NULL);
+}
 
 void setup() {
   esp_log_level_set("wifi", ESP_LOG_WARN);
@@ -182,9 +185,6 @@ void setup() {
   Serial.setTxBufferSize(1024);
   Serial.begin(115200);
   esp_reset_reason_t resetReason = esp_reset_reason();
-  g_bootResetReason = resetReason;
-  g_bootMs = millis();
-  Serial.printf("[power] boot reset reason=%d\n", (int)resetReason);
   // A pio/esptool flash resets the chip over USB and leaves the ESP32-S3's
   // RTC deep-sleep wake broken (only a power cycle cleared it before). One
   // software reset clears it; esp_restart() returns as ESP_RST_SW (not matched
@@ -194,6 +194,7 @@ void setup() {
     Serial.println("[power] USB-flash reset: one esp_restart to clear deep-sleep state");
     esp_restart();
   }
+  xTaskCreatePinnedToCore(bootResetReasonLogger, "bootreason", 4096, nullptr, 1, nullptr, 0);
 
 #if W3D_PIE_PROBE
   {
@@ -329,10 +330,6 @@ void setup() {
 }
 
 void loop() {
-  if (!g_bootReasonLoggedLate && millis() - g_bootMs >= 10000) {
-    g_bootReasonLoggedLate = true;
-    Serial.printf("[power] boot+10s reset reason=%d\n", (int)g_bootResetReason);
-  }
   handleSerial();
 #ifndef PEPIT_COMPAT
   handleDevServer();
