@@ -77,18 +77,25 @@ uint32_t fbits(float f) {
 
 }  // namespace
 
+/* The replay-split cache legs pad their ranges to whole 64B lines; an
+ * unaligned buffer's padding lines hold neighbouring heap metadata, and
+ * discarding those dirty lines corrupts tlsf. Allocate line-exact. */
+static void* gfxAllocLeg64(size_t bytes) {
+  return heap_caps_aligned_alloc(64, (bytes + 63) & ~(size_t)63, MALLOC_CAP_SPIRAM);
+}
+
 bool gfxRecorderInit(Gfx2DRecorder& r, uint32_t cmdBytes, uint32_t strBytes) {
-  r.pool = (uint8_t*)heap_caps_malloc(cmdBytes + strBytes, MALLOC_CAP_SPIRAM);
+  r.pool = (uint8_t*)gfxAllocLeg64((size_t)cmdBytes + strBytes);
   if (!r.pool) return false;
   r.cmdCap = cmdBytes;
   r.strCap = strBytes;
   // Sublist tracking rides the same PSRAM heap; all five arrays are sized to
   // the op budget (reserve() caps cmdCount at GFX2D_CMD_BUDGET).
-  r.layerList[0] = (uint16_t*)heap_caps_malloc(GFX2D_CMD_BUDGET * sizeof(uint16_t), MALLOC_CAP_SPIRAM);
-  r.layerList[1] = (uint16_t*)heap_caps_malloc(GFX2D_CMD_BUDGET * sizeof(uint16_t), MALLOC_CAP_SPIRAM);
-  r.opHeader = (uint32_t*)heap_caps_malloc(GFX2D_CMD_BUDGET * sizeof(uint32_t), MALLOC_CAP_SPIRAM);
-  r.opY0 = (int16_t*)heap_caps_malloc(GFX2D_CMD_BUDGET * sizeof(int16_t), MALLOC_CAP_SPIRAM);
-  r.opY1 = (int16_t*)heap_caps_malloc(GFX2D_CMD_BUDGET * sizeof(int16_t), MALLOC_CAP_SPIRAM);
+  r.layerList[0] = (uint16_t*)gfxAllocLeg64(GFX2D_CMD_BUDGET * sizeof(uint16_t));
+  r.layerList[1] = (uint16_t*)gfxAllocLeg64(GFX2D_CMD_BUDGET * sizeof(uint16_t));
+  r.opHeader = (uint32_t*)gfxAllocLeg64(GFX2D_CMD_BUDGET * sizeof(uint32_t));
+  r.opY0 = (int16_t*)gfxAllocLeg64(GFX2D_CMD_BUDGET * sizeof(int16_t));
+  r.opY1 = (int16_t*)gfxAllocLeg64(GFX2D_CMD_BUDGET * sizeof(int16_t));
   if (!r.layerList[0] || !r.layerList[1] || !r.opHeader || !r.opY0 || !r.opY1) {
     gfxRecorderFree(r);
     return false;

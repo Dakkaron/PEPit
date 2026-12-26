@@ -536,15 +536,24 @@ static uint16_t* texCacheGet3D(const uint16_t* src, int32_t bytes, int slot) {
 }
 #endif  // ENGINE3D_TEXCACHE
 
+/* Cache-leg buffers need line-exact address AND size: the reader-side M2C
+ * invalidates pad their ranges to whole 64B lines, and an unaligned buffer's
+ * padding lines hold neighbouring heap metadata — discarding those dirty
+ * lines loses tlsf writes and corrupts the free list (the intermittent
+ * remove_free_block/block_trim_free asserts). */
+static void* allocLeg64(size_t bytes, uint32_t caps) {
+  return heap_caps_aligned_alloc(64, (bytes + 63) & ~(size_t)63, caps);
+}
+
 static bool ensureWorld3D() {
   if (world3DReady) return true;
-  drawList3D = (TriDraw3D*)heap_caps_malloc(sizeof(TriDraw3D) * WORLD3D_MAX_TRIANGLES, MALLOC_CAP_SPIRAM);
-  bucketHeads3D = (int16_t*)heap_caps_malloc(sizeof(int16_t) * BUCKET3D_COUNT, MALLOC_CAP_SPIRAM);
-  bucketRevHeads3D = (int16_t*)heap_caps_malloc(sizeof(int16_t) * BUCKET3D_COUNT, MALLOC_CAP_SPIRAM);
+  drawList3D = (TriDraw3D*)allocLeg64(sizeof(TriDraw3D) * WORLD3D_MAX_TRIANGLES, MALLOC_CAP_SPIRAM);
+  bucketHeads3D = (int16_t*)allocLeg64(sizeof(int16_t) * BUCKET3D_COUNT, MALLOC_CAP_SPIRAM);
+  bucketRevHeads3D = (int16_t*)allocLeg64(sizeof(int16_t) * BUCKET3D_COUNT, MALLOC_CAP_SPIRAM);
   // A missing chain arena is not fatal: the strip loop falls back to the
   // full bucket walk for every frame.
-  stripChain3D = (uint16_t*)heap_caps_malloc((size_t)WORLD3D_MAX_TRIANGLES * STRIP3D_COUNT * sizeof(uint16_t),
-                                             MALLOC_CAP_SPIRAM);
+  stripChain3D = (uint16_t*)allocLeg64((size_t)WORLD3D_MAX_TRIANGLES * STRIP3D_COUNT * sizeof(uint16_t),
+                                       MALLOC_CAP_SPIRAM);
   if (!drawList3D || !bucketHeads3D || !bucketRevHeads3D) {
     Serial.println("engine3d: failed to allocate world memory in PSRAM!");
     return false;
@@ -1244,7 +1253,8 @@ int16_t loadMesh3D(String path) {
 // matches the old setPsram(false) behaviour. gfx2d parses the BMP into this.
 static void* allocTexturePixels(size_t bytes) {
   void* p = heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL);
-  if (!p) p = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM);
+  // The PSRAM fallback feeds the tex cache legs: line-exact (see allocLeg64).
+  if (!p) p = allocLeg64(bytes, MALLOC_CAP_SPIRAM);
   return p;
 }
 
@@ -3621,7 +3631,7 @@ void updateWorld3D() {
     bool poolOk = poolVerts <= w3dXfPoolVerts3D;
     if (!poolOk && poolVerts <= W3D_XF_POOL_MAX_VERTS) {
       heap_caps_free(w3dXfPool3D);
-      w3dXfPool3D = (ViewVertex3D*)heap_caps_aligned_alloc(64, poolVerts * sizeof(ViewVertex3D), MALLOC_CAP_SPIRAM);
+      w3dXfPool3D = (ViewVertex3D*)allocLeg64((size_t)poolVerts * sizeof(ViewVertex3D), MALLOC_CAP_SPIRAM);
       w3dXfPoolVerts3D = w3dXfPool3D ? poolVerts : 0;
       poolOk = w3dXfPool3D != nullptr;
     }
