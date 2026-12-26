@@ -171,19 +171,20 @@ __asm__(
 "    s32i    a6, a3, 8\n"
 "    s32i    a7, a3, 12\n"
 "    retw\n"
-/* echo6: store the six incoming arg registers — proves 6-arg delivery. */
+/* echo6: store the six incoming arg registers into the scratch arg (a6) —
+ * proves 6-arg delivery; l32r to .bss is out of range from flash, and
+ * 6x4B = 24B stays below the 32B guard offset in pieScratch. */
 ".align 4\n"
 ".globl pieProbeEcho6\n"
 ".type pieProbeEcho6, @function\n"
 "pieProbeEcho6:\n"
 "    entry   sp, 16\n"
-"    l32r    a8, pieEchoBuf\n"
-"    s32i    a2, a8, 0\n"
-"    s32i    a3, a8, 4\n"
-"    s32i    a4, a8, 8\n"
-"    s32i    a5, a8, 12\n"
-"    s32i    a6, a8, 16\n"
-"    s32i    a7, a8, 20\n"
+"    s32i    a2, a6, 0\n"
+"    s32i    a3, a6, 4\n"
+"    s32i    a4, a6, 8\n"
+"    s32i    a5, a6, 12\n"
+"    s32i    a6, a6, 16\n"
+"    s32i    a7, a6, 20\n"
 "    retw\n"
 /* st5: ZERO.Q + VMAX.S16 + VMIN.S16 — the clamp primitives, standalone. */
 ".align 4\n"
@@ -406,7 +407,7 @@ static int16_t pieStM[8] __attribute__((aligned(16))) = {1024, 512, 256, 100, -1
 static int16_t pieStN[8] __attribute__((aligned(16))) = {1024, 1024, 1024, 1024, 1024, 1024, 1024, 512};
 static int16_t pieStF[8] __attribute__((aligned(16))) = {1111, 2222, 3333, 4444, 5555, 6666, 7777, 8888};
 static int32_t pieStEcho[4];
-extern "C" int32_t pieEchoBuf[6] = {0};
+static int16_t pieStX[8] __attribute__((aligned(16)));
 static int16_t pieStX[8] __attribute__((aligned(16)));
 static int16_t pieStOut[4][8] __attribute__((aligned(16)));
 static int pieStSar = -1;
@@ -489,22 +490,24 @@ void pieProbeRunStaged(void (*emit)(const char*)) {
   }
   snprintf(buf, sizeof(buf), "pie4: F1' done firstBad=%d badCount=%d/200", firstBad, badCount);
   emit(buf);
-  emit("pie5: echo6 — 6-arg delivery (want pieNv, pieL, 2, pieOutB, pieScratch, pieConsts)");
-  pieProbeEcho6(pieNv, pieL, 2, pieOutB, pieScratch, pieConsts);
-  snprintf(buf, sizeof(buf), "pie5: echo6 a2=%08x a3=%08x a4=%d a5=%08x a6=%08x a7=%08x",
-           (unsigned)pieEchoBuf[0], (unsigned)pieEchoBuf[1], pieEchoBuf[2],
-           (unsigned)pieEchoBuf[3], (unsigned)pieEchoBuf[4], (unsigned)pieEchoBuf[5]);
-  emit(buf);
-  emit("pie5: st8 — VLDBC.16 chaining");
-  pieProbeSt8(pieStF, pieStEcho);
-  snprintf(buf, sizeof(buf), "pie5: st8 out=%d,%d,%d,%d (want 1111,2222,3333,4444)",
-           pieStEcho[0] & 0xffff, pieStEcho[1] & 0xffff, pieStEcho[2] & 0xffff, pieStEcho[3] & 0xffff);
-  emit(buf);
   emit("pie5: dumps — scr(wgt L0|L1) / outB(asm) / outA(scalar)");
   snprintf(buf, sizeof(buf), "pie5: scr=%d,%d,%d,%d,%d,%d,%d,%d | %d,%d,%d,%d,%d,%d,%d,%d",
            pieScratch[0], pieScratch[1], pieScratch[2], pieScratch[3], pieScratch[4], pieScratch[5],
            pieScratch[6], pieScratch[7], pieScratch[8], pieScratch[9], pieScratch[10], pieScratch[11],
            pieScratch[12], pieScratch[13], pieScratch[14], pieScratch[15]);
+  emit(buf);
+  emit("pie5: echo6 — 6-arg delivery (want pieNv, pieL, 2, pieOutB, pieScratch, pieConsts)");
+  pieProbeEcho6(pieNv, pieL, 2, pieOutB, pieScratch, pieConsts);
+  {
+    const int32_t* eb = (const int32_t*)pieScratch;
+    snprintf(buf, sizeof(buf), "pie5: echo6 a2=%08x a3=%08x a4=%d a5=%08x a6=%08x a7=%08x",
+             (unsigned)eb[0], (unsigned)eb[1], eb[2], (unsigned)eb[3], (unsigned)eb[4], (unsigned)eb[5]);
+    emit(buf);
+  }
+  emit("pie5: st8 — VLDBC.16 chaining");
+  pieProbeSt8(pieStF, pieStEcho);
+  snprintf(buf, sizeof(buf), "pie5: st8 out=%d,%d,%d,%d (want 1111,2222,3333,4444)",
+           pieStEcho[0] & 0xffff, pieStEcho[1] & 0xffff, pieStEcho[2] & 0xffff, pieStEcho[3] & 0xffff);
   emit(buf);
   snprintf(buf, sizeof(buf), "pie5: outB=%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
            pieOutB[0], pieOutB[1], pieOutB[2], pieOutB[3], pieOutB[4], pieOutB[5], pieOutB[6],
