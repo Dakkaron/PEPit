@@ -173,7 +173,17 @@ void setup() {
   Serial.setRxBufferSize(10240);
   Serial.setTxBufferSize(1024);
   Serial.begin(115200);
-  Serial.printf("[power] boot reset reason=%d\n", (int)esp_reset_reason());
+  esp_reset_reason_t resetReason = esp_reset_reason();
+  Serial.printf("[power] boot reset reason=%d\n", (int)resetReason);
+  // A pio/esptool flash resets the chip over USB and leaves the ESP32-S3's
+  // RTC deep-sleep wake broken (only a power cycle cleared it before). One
+  // software reset clears it; esp_restart() returns as ESP_RST_SW (not matched
+  // here), so there is no reboot loop. RTC time is stale right after a flash
+  // anyway and NTP re-syncs later in setup().
+  if (resetReason == ESP_RST_USB) {
+    Serial.println("[power] USB-flash reset: one esp_restart to clear deep-sleep state");
+    esp_restart();
+  }
 
   pinMode(PWR_EN_PIN, OUTPUT);
   digitalWrite(PWR_EN_PIN, HIGH);
