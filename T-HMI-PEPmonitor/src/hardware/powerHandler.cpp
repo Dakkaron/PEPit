@@ -11,6 +11,10 @@
 #include "esp_adc/adc_cali_scheme.h"
 #include "gfx2d.hpp"
 #include "engine3d.hpp"
+#ifndef PEPIT_COMPAT
+#include "soc/rtc_cntl_reg.h"
+#include "soc/rtc_io_reg.h"
+#endif
 
 #define REGISTER_BUTTON_LISTENERS_AFTER_NUMBER_OF_CHECKS 50
 
@@ -128,6 +132,36 @@ static void endUsbConsoleBeforeSleep() {
     Serial.end();
 }
 
+// Diagnostic: dump the RTC wake-related state right before deep sleep so the
+// bad (post-esptool) and good (post-POR) states can be diffed register by
+// register. Device-only; the host build (PEPIT_COMPAT) stubs it out.
+static void dumpRtcWakeState() {
+#ifndef PEPIT_COMPAT
+    Serial.println("[rtc-dump] === RTC wake state (pre-deep-sleep) ===");
+    Serial.printf("[rtc-dump] reset reason=%d gpio21 level=%d\n",
+                  (int)esp_reset_reason(), (int)rtc_gpio_get_level(GPIO_NUM_21));
+    Serial.printf("[rtc-dump] DIG_ISO=0x%08lx DIG_PAD_HOLD=0x%08lx\n",
+                  (unsigned long)REG_READ(RTC_CNTL_DIG_ISO_REG),
+                  (unsigned long)REG_READ(RTC_CNTL_DIG_PAD_HOLD_REG));
+    Serial.printf("[rtc-dump] EXT_WAKEUP_CONF=0x%08lx EXT_WAKEUP1=0x%08lx EXT_WAKEUP1_STATUS=0x%08lx\n",
+                  (unsigned long)REG_READ(RTC_CNTL_EXT_WAKEUP_CONF_REG),
+                  (unsigned long)REG_READ(RTC_CNTL_EXT_WAKEUP1_REG),
+                  (unsigned long)REG_READ(RTC_CNTL_EXT_WAKEUP1_STATUS_REG));
+    Serial.printf("[rtc-dump] IO_EXT_WAKEUP0=0x%08lx\n",
+                  (unsigned long)REG_READ(RTC_IO_EXT_WAKEUP0_REG));
+    Serial.printf("[rtc-dump] SLP_TIMER0=0x%08lx SLP_TIMER1=0x%08lx\n",
+                  (unsigned long)REG_READ(RTC_CNTL_SLP_TIMER0_REG),
+                  (unsigned long)REG_READ(RTC_CNTL_SLP_TIMER1_REG));
+    Serial.printf("[rtc-dump] STATE0=0x%08lx OPTION1=0x%08lx SLOW_CLK_CONF=0x%08lx\n",
+                  (unsigned long)REG_READ(RTC_CNTL_STATE0_REG),
+                  (unsigned long)REG_READ(RTC_CNTL_OPTION1_REG),
+                  (unsigned long)REG_READ(RTC_CNTL_SLOW_CLK_CONF_REG));
+    Serial.println("[rtc-dump] === end ===");
+#else
+    (void)0;
+#endif
+}
+
 void deepSleepReset() {
     if (!xSemaphoreTake(resetMutex, 0)) {
         return;
@@ -156,6 +190,7 @@ void deepSleepReset() {
 
     esp_sleep_enable_timer_wakeup(1000); // Set wakeup timer as wakeup source
     Serial.println("[power] entering deep sleep");
+    dumpRtcWakeState();
     endUsbConsoleBeforeSleep();
     esp_deep_sleep_start();
 }
@@ -258,6 +293,7 @@ void power_off() {
     gpio_hold_en(GPIO_NUM_14);
     gpio_deep_sleep_hold_en();
     Serial.println("[power] about to enter deep sleep");
+    dumpRtcWakeState();
     endUsbConsoleBeforeSleep();
     esp_deep_sleep_start();
 }
