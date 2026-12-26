@@ -1,0 +1,24 @@
+#ifndef PIE_PROBE_HPP
+#define PIE_PROBE_HPP
+
+#include <stdint.h>
+
+struct PieProbeLight16 { int16_t ux, uy, uz, att, rQ, gQ, bQ, pad; };
+
+struct PieProbeResult {
+  bool ran;
+  int maxDiff;
+  int64_t scalarUs, asmUs;
+  int64_t scalarCyc, asmCyc;
+  float speedup;
+};
+
+void pieProbeScalar8(const int16_t* nv, const PieProbeLight16* L, int nl, int16_t* out);
+PieProbeResult pieProbeRun(int nl);
+
+#if defined(ESP32)
+extern "C" void pieProbeAsm8(const int16_t* nv, const PieProbeLight16* L, int nl,
+                             int16_t* out, int16_t* scratch, const int16_t* consts);
+#endif
+
+#endif

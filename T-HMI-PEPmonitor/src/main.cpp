@@ -16,6 +16,7 @@
 
 #include "hardware/gfxHandler.hpp"
 #include "hardware/engine3d.hpp"
+#include "hardware/pieProbe.hpp"
 #include "hardware/panel.hpp"
 #include "gfx2d.hpp"
 #include "hardware/pressuresensor.h"
@@ -193,6 +194,17 @@ void setup() {
     Serial.println("[power] USB-flash reset: one esp_restart to clear deep-sleep state");
     esp_restart();
   }
+
+#if W3D_PIE_PROBE
+  {
+    PieProbeResult pr = pieProbeRun(2);
+    if (pr.ran) {
+      Serial.printf("[pie] nl=2 maxdiff=%d scalar=%lldus asm=%lldus cyc/iter=%lld/%lld speedup=%.2fx\n",
+                    pr.maxDiff, (long long)pr.scalarUs, (long long)pr.asmUs,
+                    (long long)(pr.scalarCyc / 4000), (long long)(pr.asmCyc / 4000), pr.speedup);
+    }
+  }
+#endif
 
   pinMode(PWR_EN_PIN, OUTPUT);
   digitalWrite(PWR_EN_PIN, HIGH);

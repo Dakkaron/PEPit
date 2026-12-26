@@ -25,6 +25,7 @@ add_executable(pepit_tests
     test_matrix.cpp
     test_engine3d.cpp
     test_engine3d_shading.cpp
+    test_pie_probe.cpp
     test_engine3d_perf.cpp
     test_engine3d_overdraw.cpp
     test_engine3d_strip.cpp
