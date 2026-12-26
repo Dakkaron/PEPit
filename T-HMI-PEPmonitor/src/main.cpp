@@ -144,6 +144,13 @@ void recordSplashClearFrame() {
   gfx2d::gfxRecBG(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
 }
 
+// The USB CDC port enumerates too slowly for early-boot serial output to reach
+// the monitor, so the reset reason captured in setup() is logged again ~10 s
+// later (see loop()).
+static esp_reset_reason_t g_bootResetReason = ESP_RST_UNKNOWN;
+static uint32_t g_bootMs = 0;
+static bool g_bootReasonLoggedLate = false;
+
 void setup() {
   esp_log_level_set("wifi", ESP_LOG_WARN);
   pinMode(PWR_ON_PIN, OUTPUT);
@@ -174,6 +181,8 @@ void setup() {
   Serial.setTxBufferSize(1024);
   Serial.begin(115200);
   esp_reset_reason_t resetReason = esp_reset_reason();
+  g_bootResetReason = resetReason;
+  g_bootMs = millis();
   Serial.printf("[power] boot reset reason=%d\n", (int)resetReason);
   // A pio/esptool flash resets the chip over USB and leaves the ESP32-S3's
   // RTC deep-sleep wake broken (only a power cycle cleared it before). One
@@ -308,6 +317,10 @@ void setup() {
 }
 
 void loop() {
+  if (!g_bootReasonLoggedLate && millis() - g_bootMs >= 10000) {
+    g_bootReasonLoggedLate = true;
+    Serial.printf("[power] boot+10s reset reason=%d\n", (int)g_bootResetReason);
+  }
   handleSerial();
 #ifndef PEPIT_COMPAT
   handleDevServer();
