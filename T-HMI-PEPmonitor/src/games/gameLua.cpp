@@ -1471,6 +1471,12 @@ static int lua_wrapper_setEntityShadingMode(lua_State* luaState) {
   return 0;
 }
 
+static int lua_wrapper_setLightBlockMode(lua_State* luaState) {
+  setLightBlockMode3D((int)luaL_checkinteger(luaState, 1), (int)luaL_checkinteger(luaState, 2),
+                      lua_toboolean(luaState, 3) != 0);
+  return 0;
+}
+
 static int lua_wrapper_setWorld3DNormalFilter(lua_State* luaState) {
   setWorld3DNormalFilter3D(lua_toboolean(luaState, 1) != 0);
   return 0;
@@ -1684,6 +1690,7 @@ void initLua() {
   lua_register(luaState, "SetShadingMode", (lua_CFunction) &lua_wrapper_setShadingMode);
   lua_register(luaState, "GetShadingMode", (lua_CFunction) &lua_wrapper_getShadingMode);
   lua_register(luaState, "SetEntityShadingMode", (lua_CFunction) &lua_wrapper_setEntityShadingMode);
+  lua_register(luaState, "SetLightBlockMode", (lua_CFunction) &lua_wrapper_setLightBlockMode);
   lua_register(luaState, "SetWorld3DNormalFilter", (lua_CFunction) &lua_wrapper_setWorld3DNormalFilter);
   lua_register(luaState, "SetPlaneNormalTexture", (lua_CFunction) &lua_wrapper_setPlaneNormalTexture);
   lua_register(luaState, "CreateBillboard", (lua_CFunction) &lua_wrapper_createBillboard);

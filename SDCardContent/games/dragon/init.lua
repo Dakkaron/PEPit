@@ -588,6 +588,10 @@ shadeTapZone = {0, 210, 80, 30}
 zBufOn = true
 zBufTapPrev = false
 zBufTapZone = {272, 184, 44, 20}
+blockTest = 0
+blockTapPrev = false
+blockTapZone = {276, 30, 44, 16}
+BLOCK_TEST = {{1, 1, false}, {2, 2, true}, {2, 2, false}, {3, 3, true}, {3, 3, false}}
 SHADE_MODE = {0, 1, 2, 2, 2, 2, 3, 3, 3}
 SHADE_NM = {-1, -1, -1, 0, 1, 2, 0, 1, 2}
 SHADE_NAME = {"shade vertex", "shade hybrid", "shade pixel", "px nm off", "px nm bilinear", "px nm nearest", "px fp nm off", "px fp nm bilinear", "px fp nm nearest"}
@@ -599,6 +603,9 @@ if groundFallbackMesh >= 0 then
 end
 if SetShadingMode then
   SetShadingMode(shadeMode)
+end
+if SetLightBlockMode then
+  SetLightBlockMode(1, 1, false)
 end
 
 function setNmState(state)

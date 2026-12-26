@@ -438,6 +438,48 @@ TEST_CASE("engine3d: lit planes shade per-pixel with their own normal map", "[en
     resetWorld3D();
 }
 
+TEST_CASE("engine3d: WxH block lighting stays within tolerance of per-pixel", "[engine3d][shading]") {
+    std::filesystem::path root = makeSdRoot("shading_blocks");
+    writeSdFile(root, "gfx/solid64.bmp", makeBmp24(64, 64, solidColor));
+
+    resetWorld3D();
+    int16_t tex = loadTexture3D(String("/gfx/solid64.bmp"));
+    REQUIRE(tex >= 0);
+    int16_t plane = createPlane3D(tex, -1, true, 48);
+    REQUIRE(plane >= 0);
+    positionEntity3D(plane, 0, -30, 0);
+    int16_t light = createLight3D(255, 0, 255, 0, 20, 0, 150, LIGHT3D_TYPE_POINT);
+    REQUIRE(light >= 0);
+
+    setShadingMode3D(SHADING3D_PERPIXEL);
+    Display3D d;
+    d.render();
+    REQUIRE(d.litPixels() > 18000);
+
+    // Probes across the lit ground; shared light comes from the block origin,
+    // so allow the position-error gradient (range 150 at ~80 distance).
+    static const int16_t probeX[9] = {40, 160, 280, 40, 160, 280, 40, 160, 280};
+    static const int16_t probeY[9] = {150, 150, 150, 180, 180, 180, 210, 210, 210};
+    uint16_t base[9];
+    for (int i = 0; i < 9; i++) base[i] = d.pixel(probeX[i], probeY[i]);
+
+    struct Cfg { int w, h; bool nmPx; int tol; };
+    const Cfg cfgs[] = {{2, 2, false, 1}, {2, 2, true, 1}, {3, 3, false, 2}, {4, 1, false, 2}};
+    for (const Cfg& c : cfgs) {
+      setLightBlockMode3D(c.w, c.h, c.nmPx);
+      d.render();
+      for (int i = 0; i < 9; i++) {
+        uint16_t p = d.pixel(probeX[i], probeY[i]);
+        CHECK(std::abs(red5(p) - red5(base[i])) <= c.tol);
+        CHECK(std::abs(blue5(p) - blue5(base[i])) <= c.tol);
+        CHECK(std::abs(green6(p) - green6(base[i])) <= 1);
+      }
+    }
+    setLightBlockMode3D(1, 1, false);
+    setShadingMode3D(SHADING3D_VERTEX);
+    resetWorld3D();
+}
+
 TEST_CASE("engine3d: hybrid corner terms stay bound to their vertices under y-sort", "[engine3d][shading]") {
     std::filesystem::path root = makeSdRoot("shading_hybrid_perm");
     writeSdFile(root, "gfx/solid64.bmp", makeBmp24(64, 64, solidColor));

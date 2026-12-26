@@ -12,7 +12,7 @@ end
 local jx, jy = GetJoystickXY()
 local tx = GetTouchX()
 local ty = GetTouchY()
-local touching = IsTouchInZone(0, 0, 320, 240) and not IsTouchInZone(240, 210, 80, 30) and not IsTouchInZone(0, 210, 80, 30) and not IsTouchInZone(zBufTapZone[1], zBufTapZone[2], zBufTapZone[3], zBufTapZone[4])
+local touching = IsTouchInZone(0, 0, 320, 240) and not IsTouchInZone(240, 210, 80, 30) and not IsTouchInZone(0, 210, 80, 30) and not IsTouchInZone(zBufTapZone[1], zBufTapZone[2], zBufTapZone[3], zBufTapZone[4]) and not IsTouchInZone(blockTapZone[1], blockTapZone[2], blockTapZone[3], blockTapZone[4])
 
 local jb = false
 if IsJoystickPresent() ~= 0 then
@@ -64,6 +64,17 @@ if zBufTap and not zBufTapPrev then
   SerialPrintln("dragon zbuf " .. (zBufOn and "on" or "off"))
 end
 zBufTapPrev = zBufTap
+
+local blockTap = IsTouchInZone(blockTapZone[1], blockTapZone[2], blockTapZone[3], blockTapZone[4])
+if blockTap and not blockTapPrev then
+  blockTest = (blockTest + 1) % 5
+  local cfg = BLOCK_TEST[blockTest + 1]
+  if SetLightBlockMode then
+    SetLightBlockMode(cfg[1], cfg[2], cfg[3] and true or false)
+  end
+  SerialPrintln("block test " .. blockTest .. ": " .. cfg[1] .. "x" .. cfg[2] .. (cfg[3] and " nm-per-pixel" or " nm-per-block"))
+end
+blockTapPrev = blockTap
 
 local mdx = 0
 local mdz = 0
@@ -465,6 +476,13 @@ if SetZBufferEnabled then
   SetTextColor(zBufOn and rgb(150, 255, 165) or rgb(140, 140, 148))
   SetTextSize(1)
   DrawString("Z", zBufTapZone[1] + 8, zBufTapZone[2] + 4)
+end
+
+if SetLightBlockMode then
+  DrawRect(blockTapZone[1], blockTapZone[2], blockTapZone[3], blockTapZone[4], rgb(96, 96, 104))
+  SetTextColor(blockTest > 0 and rgb(255, 200, 120) or rgb(140, 140, 148))
+  SetTextSize(1)
+  DrawString("B" .. blockTest, blockTapZone[1] + 6, blockTapZone[2] + 4)
 end
 
 if DEBUG then

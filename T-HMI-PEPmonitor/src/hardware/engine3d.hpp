@@ -120,6 +120,12 @@ void setLightRange3D(int16_t handle, float range);
 // stays on the vertex pipeline.
 void setShadingMode3D(int mode);
 int getShadingMode3D();
+// W×H block-lighting test mechanism (raster mode 5); 1×1 disables it.
+// nmPerPixel: true shares only the position-dependent light terms per block
+// (nm stays per-pixel), false shares the whole light sum (block-representative
+// normal). Blocks align to the absolute screen grid; edge pixels and partial
+// row groups fall back to per-pixel.
+void setLightBlockMode3D(int w, int h, bool nmPerPixel);
 // Per-entity shading override; -1 reverts to the world default.
 void setEntityShadingMode3D(int16_t handle, int mode);
 // Normal-map texel sampling, world level and orthogonal to the shading modes:
