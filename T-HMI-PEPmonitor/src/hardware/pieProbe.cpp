@@ -4,6 +4,8 @@
 
 #if defined(ESP32)
 #include <esp_timer.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 #endif
 
 #if defined(ESP32)
@@ -155,7 +157,7 @@ __asm__(
 static int16_t pieNv[24] __attribute__((aligned(16)));
 static PieProbeLight16 pieL[8] __attribute__((aligned(16)));
 static int16_t pieOutA[24] __attribute__((aligned(16)));
-static int16_t pieOutB[24] __attribute__((aligned(16)));
+static int16_t pieOutB[40] __attribute__((aligned(16)));
 static int16_t pieScratch[64] __attribute__((aligned(16)));
 static const int16_t pieConsts[16] __attribute__((aligned(16))) = {
   1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024,
@@ -255,6 +257,25 @@ static int16_t pieStB[8] __attribute__((aligned(16))) = {1, 2, 3, 4, 5, 6, 7, 30
 static int16_t pieStC[8] __attribute__((aligned(16))) = {100, 200, 300, 400, 500, 600, 700, 1000};
 static int16_t pieStOut[4][8] __attribute__((aligned(16)));
 static int pieStSar = -1;
+/* v3: guard regions. Kernel writes scratch[0..nl*8-1] (nl=2 -> [0..15]) and
+ * all of outB[0..23]; guards [16..63] / [24..39] must stay 0x5AA5. A smashed
+ * guard = the kernel (or a runaway ZOL iteration) wrote out of bounds. */
+static int16_t pieGuardFillVal = 0x5AA5;
+#endif
+
+#if defined(ESP32)
+static void pieGuardFill() {
+  for (int i = 16; i < 64; i++) pieScratch[i] = (int16_t)pieGuardFillVal;
+  for (int i = 24; i < 40; i++) pieOutB[i] = (int16_t)pieGuardFillVal;
+}
+/* Returns -1 clean, else 1000+i (scratch) / 2000+i (outB) for the first bad. */
+static int pieGuardCheck() {
+  for (int i = 16; i < 64; i++)
+    if (pieScratch[i] != (int16_t)pieGuardFillVal) return 1000 + i;
+  for (int i = 24; i < 40; i++)
+    if (pieOutB[i] != (int16_t)pieGuardFillVal) return 2000 + i;
+  return -1;
+}
 #endif
 
 /* Staged diagnostic: each stage prints a marker, runs one tiny kernel, and
@@ -289,15 +310,58 @@ void pieProbeRunStaged(void (*emit)(const char*)) {
            pieStOut[3][0], pieStOut[3][1], pieStOut[3][2], pieStOut[3][3], pieStOut[3][4],
            pieStOut[3][5], pieStOut[3][6], pieStOut[3][7]);
   emit(buf);
-  emit("pie2: stages passed; running full kernel + bench");
-  PieProbeResult r = pieProbeFull(2);
-  if (r.ran) {
-    snprintf(buf, sizeof(buf),
-             "[pie] nl=2 maxdiff=%d scalar=%lldus asm=%lldus cyc/iter=%lld/%lld speedup=%.2fx",
-             r.maxDiff, (long long)r.scalarUs, (long long)r.asmUs,
-             (long long)(r.scalarCyc / 4000), (long long)(r.asmCyc / 4000), r.speedup);
-    emit(buf);
+  emit("pie2: stages passed");
+  pieProbeFillData(2);
+  pieProbeScalar8(pieNv, pieL, 2, pieOutA);
+  emit("pie3: F1 begin — 200x full kernel, interrupts OFF, guard check per call");
+  int firstBad = -1, badCount = 0;
+  for (int it = 0; it < 200; it++) {
+    pieGuardFill();
+    portDISABLE_INTERRUPTS();
+    pieProbeAsm8(pieNv, pieL, 2, pieOutB, pieScratch, pieConsts);
+    portENABLE_INTERRUPTS();
+    int g = pieGuardCheck();
+    if (g >= 0) {
+      if (firstBad < 0) firstBad = g;
+      badCount++;
+    }
   }
+  snprintf(buf, sizeof(buf), "pie3: F1 done firstBad=%d badCount=%d/200", firstBad, badCount);
+  emit(buf);
+  int32_t maxd = 0;
+  for (int i = 0; i < 24; i++) {
+    int32_t d = (int32_t)pieOutA[i] - (int32_t)pieOutB[i];
+    if (d < 0) d = -d;
+    if (d > maxd) maxd = d;
+  }
+  snprintf(buf, sizeof(buf), "pie3: F1 maxdiff=%d outB0-11=%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
+           maxd, pieOutB[0], pieOutB[1], pieOutB[2], pieOutB[3], pieOutB[4], pieOutB[5],
+           pieOutB[6], pieOutB[7], pieOutB[8], pieOutB[9], pieOutB[10], pieOutB[11]);
+  emit(buf);
+  emit("pie3: F2 begin — st4/st1 rerun after 200 full-kernel calls (ZOL+EE sanity)");
+  pieProbeSt4(pieStA, pieStB, pieStOut[3]);
+  pieProbeSt1(pieStA, pieStB, pieStOut[0], &pieStSar);
+  snprintf(buf, sizeof(buf), "pie3: F2 st4=%d,%d,%d,%d,%d,%d,%d,%d st1=%d,%d,%d,%d,%d,%d,%d,%d sar=%d",
+           pieStOut[3][0], pieStOut[3][1], pieStOut[3][2], pieStOut[3][3], pieStOut[3][4],
+           pieStOut[3][5], pieStOut[3][6], pieStOut[3][7],
+           pieStOut[0][0], pieStOut[0][1], pieStOut[0][2], pieStOut[0][3], pieStOut[0][4],
+           pieStOut[0][5], pieStOut[0][6], pieStOut[0][7], pieStSar);
+  emit(buf);
+  emit("pie3: F3 begin — 200x full kernel, interrupts ON, guard check per call");
+  firstBad = -1;
+  badCount = 0;
+  for (int it = 0; it < 200; it++) {
+    pieGuardFill();
+    pieProbeAsm8(pieNv, pieL, 2, pieOutB, pieScratch, pieConsts);
+    int g = pieGuardCheck();
+    if (g >= 0) {
+      if (firstBad < 0) firstBad = g;
+      badCount++;
+    }
+  }
+  snprintf(buf, sizeof(buf), "pie3: F3 done firstBad=%d badCount=%d/200", firstBad, badCount);
+  emit(buf);
+  emit("pie3: v3 done");
 #else
   (void)emit;
 #endif
