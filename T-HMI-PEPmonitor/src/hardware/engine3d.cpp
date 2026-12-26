@@ -4442,9 +4442,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2, in
         if (lr < 0) lr = 0; else if (lr > 255) lr = 255;
         if (lg < 0) lg = 0; else if (lg > 255) lg = 255;
         if (lb < 0) lb = 0; else if (lb > 255) lb = 255;
-        _Pragma("GCC unroll 2")
         for (int32_t r = 0; r < 2; r++) {
-          _Pragma("GCC unroll 2")
           for (int32_t c = 0; c < 2; c++) {
             int32_t x = xb + c;
             float f = (cur[r][2] > 1e-12f) ? fastRecip3D(cur[r][2]) : 0.0f;
@@ -4711,9 +4709,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2, in
           }
           shA[sl] = att; shX[sl] = ddx; shY[sl] = ddy; shZ[sl] = ddz; shS[sl] = (int32_t)rs;
         }
-        _Pragma("GCC unroll 3")
         for (int32_t r = 0; r < 3; r++) {
-          _Pragma("GCC unroll 3")
           for (int32_t c = 0; c < 3; c++) {
             int32_t x = xb + c;
             float f = (cur[r][2] > 1e-12f) ? fastRecip3D(cur[r][2]) : 0.0f;
@@ -5021,9 +5017,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2, in
           }
           shA[sl] = att; shX[sl] = ddx; shY[sl] = ddy; shZ[sl] = ddz; shS[sl] = (int32_t)rs;
         }
-        _Pragma("GCC unroll 4")
         for (int32_t r = 0; r < 4; r++) {
-          _Pragma("GCC unroll 4")
           for (int32_t c = 0; c < 4; c++) {
             int32_t x = xb + c;
             float f = (cur[r][2] > 1e-12f) ? fastRecip3D(cur[r][2]) : 0.0f;
