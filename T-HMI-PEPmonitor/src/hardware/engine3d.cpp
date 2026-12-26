@@ -4879,104 +4879,56 @@ static __attribute__((noinline)) void fillBlock4x4Pos5(const BlkCtx5& c) {
         uint16_t* zrow = zrowP[r];
         float cu0 = cur[r][0], cu1 = cur[r][1], cu2 = cur[r][2], cu3 = cur[r][3], cu4 = cur[r][4];
         float cd0 = delta[r][0], cd1 = delta[r][1], cd2 = delta[r][2], cd3 = delta[r][3], cd4 = delta[r][4];
-        /* Two independent pixel chains interleaved (pairs of 2): each light
-         * iteration issues two dots, the two tex/nm fetch latencies overlap —
-         * the per-pixel pipeline is latency-bound, so ILP is the lever. */
-        for (int32_t c = 0; c < 4; c += 2) {
-          int32_t x0 = xb + c, x1 = x0 + 1;
-          float fa = (cu2 > 1e-12f) ? fastRecip3D(cu2) : 0.0f;
-          float bu0 = cu0 + cd0, bv0 = cu1 + cd1, bw0 = cu2 + cd2;
-          float fb = (bw0 > 1e-12f) ? fastRecip3D(bw0) : 0.0f;
-          bool zokA = !zTestH || zPass3D(zrow, x0, fa, zWriteH);
-          bool zokB = !zTestH || zPass3D(zrow, x1, fb, zWriteH);
-          int32_t uua = (int32_t)(cu0 * fa), vva = (int32_t)(cu1 * fa);
-          int32_t uub = (int32_t)(bu0 * fb), vvb = (int32_t)(bv0 * fb);
-          int32_t txa = (uua * texW) >> 16, tya = (vva * texH) >> 16;
-          int32_t txb = (uub * texW) >> 16, tyb = (vvb * texH) >> 16;
-          if (texMask >= 0) { txa &= texMask; tya &= texMask; txb &= texMask; tyb &= texMask; }
-          else {
-            txa %= texW; if (txa < 0) txa += texW; tya %= texH; if (tya < 0) tya += texH;
-            txb %= texW; if (txb < 0) txb += texW; tyb %= texH; if (tyb < 0) tyb += texH;
-          }
-          uint32_t smpA = __builtin_bswap16(texPix[tya * texW + txa]);
-          uint32_t smpB = __builtin_bswap16(texPix[tyb * texW + txb]);
-          int32_t nvxa, nvya, nvza, nvxb, nvyb, nvzb;
-          if (nPix) {
-            uint32_t nrma = nmTexel3D(nPix, texW, texH, texMask, txa, tya, uua, vva);
-            uint32_t nrmb = nmTexel3D(nPix, texW, texH, texMask, txb, tyb, uub, vvb);
-            int32_t nxa = (((nrma >> 11) & 31) - 15) << 6;
-            int32_t nya = (((nrma >> 5) & 63) - 31) << 5;
-            int32_t nza = ((nrma & 31) - 15) << 6;
-            int32_t nxb = (((nrmb >> 11) & 31) - 15) << 6;
-            int32_t nyb = (((nrmb >> 5) & 63) - 31) << 5;
-            int32_t nzb = ((nrmb & 31) - 15) << 6;
-            const int16_t (*tb)[3] = t->tbasQ10;
-            nvxa = (tb[0][0]*nxa + tb[1][0]*nya + tb[2][0]*nza) >> 10;
-            nvya = (tb[0][1]*nxa + tb[1][1]*nya + tb[2][1]*nza) >> 10;
-            nvza = (tb[0][2]*nxa + tb[1][2]*nya + tb[2][2]*nza) >> 10;
-            nvxb = (tb[0][0]*nxb + tb[1][0]*nyb + tb[2][0]*nzb) >> 10;
-            nvyb = (tb[0][1]*nxb + tb[1][1]*nyb + tb[2][1]*nzb) >> 10;
-            nvzb = (tb[0][2]*nxb + tb[1][2]*nyb + tb[2][2]*nzb) >> 10;
-          } else {
-            nvxa = t->nrmQ10[0]; nvya = t->nrmQ10[1]; nvza = t->nrmQ10[2];
-            nvxb = nvxa; nvyb = nvya; nvzb = nvza;
-          }
-          int32_t accRa = ambR, accGa = ambG, accBa = ambB;
-          int32_t accRb = ambR, accGb = ambG, accBb = ambB;
-          const BlkL5* Lp = blkL;
-          for (int32_t li = 0; li < blkN; li++, Lp++) {
-            int32_t ux = Lp->ux, uy = Lp->uy, uz = Lp->uz, att = Lp->att;
-            int32_t da = nvxa * ux + nvya * uy + nvza * uz;
-            int32_t db = nvxb * ux + nvyb * uy + nvzb * uz;
-            int32_t nda = da >> 10;
-            int32_t ndb = db >> 10;
-            nda = nda < 0 ? 0 : (nda > 1024 ? 1024 : nda);
-            ndb = ndb < 0 ? 0 : (ndb > 1024 ? 1024 : ndb);
-            int32_t wa = (nda * att) >> 10;
-            int32_t wb = (ndb * att) >> 10;
-            accRa += Lp->rQ * wa; accGa += Lp->gQ * wa; accBa += Lp->bQ * wa;
-            accRb += Lp->rQ * wb; accGb += Lp->gQ * wb; accBb += Lp->bQ * wb;
-          }
-          for (int32_t di = 0; di < dirN; di++) {
-            const Light3D* l = &lights3D[blkDir[di]];
-            int32_t nda = (nvxa * -l->bwxQ10 + nvya * -l->bwyQ10 + nvza * -l->bwzQ10) >> 10;
-            int32_t ndb = (nvxb * -l->bwxQ10 + nvyb * -l->bwyQ10 + nvzb * -l->bwzQ10) >> 10;
-            if (nda > 0) {
-              if (nda > 1024) nda = 1024;
-              accRa += l->rQ * nda; accGa += l->gQ * nda; accBa += l->bQ * nda;
-            }
-            if (ndb > 0) {
-              if (ndb > 1024) ndb = 1024;
-              accRb += l->rQ * ndb; accGb += l->gQ * ndb; accBb += l->bQ * ndb;
+        for (int32_t c = 0; c < 4; c++) {
+          int32_t x = xb + c;
+          float f = (cu2 > 1e-12f) ? fastRecip3D(cu2) : 0.0f;
+          if (!zTestH || zPass3D(zrow, x, f, zWriteH)) {
+            int32_t uu = (int32_t)(cu0 * f), vv = (int32_t)(cu1 * f);
+            int32_t tx = (uu * texW) >> 16, ty = (vv * texH) >> 16;
+            if (texMask >= 0) { tx &= texMask; ty &= texMask; }
+            else { tx %= texW; if (tx < 0) tx += texW; ty %= texH; if (ty < 0) ty += texH; }
+            uint32_t smp = __builtin_bswap16(texPix[ty * texW + tx]);
+            if (!keyed || smp != key) {
+              int32_t nvx, nvy, nvz;
+              if (nPix) {
+                uint32_t nrm = nmTexel3D(nPix, texW, texH, texMask, tx, ty, uu, vv);
+                int32_t nx = (((nrm >> 11) & 31) - 15) << 6;
+                int32_t ny = (((nrm >> 5) & 63) - 31) << 5;
+                int32_t nz = ((nrm & 31) - 15) << 6;
+                const int16_t (*tb)[3] = t->tbasQ10;
+                nvx = (tb[0][0]*nx + tb[1][0]*ny + tb[2][0]*nz) >> 10;
+                nvy = (tb[0][1]*nx + tb[1][1]*ny + tb[2][1]*nz) >> 10;
+                nvz = (tb[0][2]*nx + tb[1][2]*ny + tb[2][2]*nz) >> 10;
+              } else { nvx = t->nrmQ10[0]; nvy = t->nrmQ10[1]; nvz = t->nrmQ10[2]; }
+              int32_t accR = ambR, accG = ambG, accB = ambB;
+              const BlkL5* Lp = blkL;
+              for (int32_t li = 0; li < blkN; li++, Lp++) {
+                int32_t dot = nvx * Lp->ux + nvy * Lp->uy + nvz * Lp->uz;
+                int32_t ndl = dot >> 10;
+                if (ndl <= 0) continue;
+                if (ndl > 1024) ndl = 1024;
+                int32_t wgt = (ndl * Lp->att) >> 10;
+                accR += Lp->rQ * wgt; accG += Lp->gQ * wgt; accB += Lp->bQ * wgt;
+              }
+              for (int32_t di = 0; di < dirN; di++) {
+                const Light3D* l = &lights3D[blkDir[di]];
+                int32_t ndl = (nvx * -l->bwxQ10 + nvy * -l->bwyQ10 + nvz * -l->bwzQ10) >> 10;
+                if (ndl <= 0) continue;
+                if (ndl > 1024) ndl = 1024;
+                accR += l->rQ * ndl; accG += l->gQ * ndl; accB += l->bQ * ndl;
+              }
+              int32_t lr = accR >> 10, lg = accG >> 10, lb = accB >> 10;
+              if (lr < 0) lr = 0; else if (lr > 255) lr = 255;
+              if (lg < 0) lg = 0; else if (lg > 255) lg = 255;
+              if (lb < 0) lb = 0; else if (lb > 255) lb = 255;
+              uint32_t r5 = (((smp >> 11) & 31) * (uint32_t)lr + 128) >> 8;
+              uint32_t g6 = (((smp >> 5) & 63) * (uint32_t)lg + 128) >> 8;
+              uint32_t b5 = ((smp & 31) * (uint32_t)lb + 128) >> 8;
+              row[x] = __builtin_bswap16((uint16_t)((r5 << 11) | (g6 << 5) | b5));
+              OVERDRAW_COUNT(row, x);
             }
           }
-          int32_t lrA = accRa >> 10, lgA = accGa >> 10, lbA = accBa >> 10;
-          int32_t lrB = accRb >> 10, lgB = accGb >> 10, lbB = accBb >> 10;
-          if (lrA < 0) lrA = 0; else if (lrA > 255) lrA = 255;
-          if (lgA < 0) lgA = 0; else if (lgA > 255) lgA = 255;
-          if (lbA < 0) lbA = 0; else if (lbA > 255) lbA = 255;
-          if (lrB < 0) lrB = 0; else if (lrB > 255) lrB = 255;
-          if (lgB < 0) lgB = 0; else if (lgB > 255) lgB = 255;
-          if (lbB < 0) lbB = 0; else if (lbB > 255) lbB = 255;
-          if (zokA && (!keyed || smpA != key)) {
-            uint32_t r5 = (((smpA >> 11) & 31) * (uint32_t)lrA + 128) >> 8;
-            uint32_t g6 = (((smpA >> 5) & 63) * (uint32_t)lgA + 128) >> 8;
-            uint32_t b5 = ((smpA & 31) * (uint32_t)lbA + 128) >> 8;
-            row[x0] = __builtin_bswap16((uint16_t)((r5 << 11) | (g6 << 5) | b5));
-            OVERDRAW_COUNT(row, x0);
-          }
-          if (zokB && (!keyed || smpB != key)) {
-            uint32_t r5 = (((smpB >> 11) & 31) * (uint32_t)lrB + 128) >> 8;
-            uint32_t g6 = (((smpB >> 5) & 63) * (uint32_t)lgB + 128) >> 8;
-            uint32_t b5 = ((smpB & 31) * (uint32_t)lbB + 128) >> 8;
-            row[x1] = __builtin_bswap16((uint16_t)((r5 << 11) | (g6 << 5) | b5));
-            OVERDRAW_COUNT(row, x1);
-          }
-          cu0 += cd0; cu0 += cd0;
-          cu1 += cd1; cu1 += cd1;
-          cu2 += cd2; cu2 += cd2;
-          cu3 += cd3; cu3 += cd3;
-          cu4 += cd4; cu4 += cd4;
+          cu0 += cd0; cu1 += cd1; cu2 += cd2; cu3 += cd3; cu4 += cd4;
         }
         cur[r][0] = cu0; cur[r][1] = cu1; cur[r][2] = cu2; cur[r][3] = cu3; cur[r][4] = cu4;
       }
