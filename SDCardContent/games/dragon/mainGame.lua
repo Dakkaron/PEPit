@@ -67,7 +67,7 @@ zBufTapPrev = zBufTap
 
 local blockTap = IsTouchInZone(blockTapZone[1], blockTapZone[2], blockTapZone[3], blockTapZone[4])
 if blockTap and not blockTapPrev then
-  blockTest = (blockTest + 1) % 5
+  blockTest = (blockTest + 1) % 4
   local cfg = BLOCK_TEST[blockTest + 1]
   if SetLightBlockMode then
     SetLightBlockMode(cfg[1], cfg[2], cfg[3] and true or false)
