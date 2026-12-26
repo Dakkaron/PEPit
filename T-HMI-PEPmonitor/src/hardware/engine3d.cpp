@@ -4578,8 +4578,10 @@ static __attribute__((noinline)) void fillBlock3x3Pos5(const BlkCtx5& c) {
 
 static __attribute__((noinline)) void fillBlock4x4Pos5(const BlkCtx5& c) {
   /* 4x4 block fill — position terms shared per block, nm + N*L per pixel.
-   * Self-contained: literal block size, walker attributes, head/block/tail
-   * ranges; row/column bodies run as xtensa hardware loops. */
+   * Light sampled at a center pixel; per-block compact in-range light list
+   * with precomputed Q10 unit directions. Self-contained: literal block
+   * size, walker attributes, head/block/tail ranges; row/column bodies run
+   * as xtensa hardware loops. */
   TriDraw3D* t = c.t;
   const int slot = c.slot;
   const uint16_t* texPix = c.texPix;
@@ -4599,7 +4601,16 @@ static __attribute__((noinline)) void fillBlock4x4Pos5(const BlkCtx5& c) {
   const float stepDnU = c.stepDnU, stepDnV = c.stepDnV, stepDnW = c.stepDnW;
   const float stepDnPX = c.stepDnPX, stepDnPY = c.stepDnPY;
 
-  int32_t shA[LIGHT3D_LIMIT], shX[LIGHT3D_LIMIT], shY[LIGHT3D_LIMIT], shZ[LIGHT3D_LIMIT], shS[LIGHT3D_LIMIT];
+  /* Per-block compact light list: only in-range lights, with the Q10 unit
+   * direction precomputed per block, so the per-pixel loop is a tight
+   * dot+accumulate — no mask iteration, no per-light type/att checks, no
+   * 64-bit multiply. Directional lights (none in dragon) ride a side list. */
+  struct BlkL5 { int32_t att, ux, uy, uz, rQ, gQ, bQ; };
+  BlkL5 blkL[LIGHT3D_LIMIT];
+  int32_t blkDir[LIGHT3D_LIMIT];
+  const int32_t ambR = t->hybAmb[0] << 10, ambG = t->hybAmb[1] << 10, ambB = t->hybAmb[2] << 10;
+  const uint32_t lightMaskH = t->lightMask;
+  const bool zTestH = zTest3D[slot], zWriteH = zWrite3D[slot];
   auto rowState5 = [&](int32_t syR, int32_t* px0o, int32_t* px1o,
                        uint16_t** rowo, uint16_t** zrowo,
                        float* seed, float* delta) {
@@ -4795,17 +4806,24 @@ static __attribute__((noinline)) void fillBlock4x4Pos5(const BlkCtx5& c) {
     }
     int32_t xb = xb0;
     while (xb <= xbN) {
-      float f0 = (cur[0][2] > 1e-12f) ? fastRecip3D(cur[0][2]) : 0.0f;
-      int32_t xQ5 = clamp3DI((int32_t)(cur[0][3] * f0 * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
-      int32_t yQ5 = clamp3DI((int32_t)(cur[0][4] * f0 * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
+      /* Sample the shared light at a center pixel (row 1, col xb+1) instead
+       * of the corner: position error stays symmetric inside the block. */
+      float sw0 = cur[1][0] + delta[1][0];
+      float sw1 = cur[1][1] + delta[1][1];
+      float sw2 = cur[1][2] + delta[1][2];
+      float sw3 = cur[1][3] + delta[1][3];
+      float sw4 = cur[1][4] + delta[1][4];
+      float f0 = (sw2 > 1e-12f) ? fastRecip3D(sw2) : 0.0f;
+      int32_t xQ5 = clamp3DI((int32_t)(sw3 * f0 * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
+      int32_t yQ5 = clamp3DI((int32_t)(sw4 * f0 * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
       int32_t zQ5 = clamp3DI((int32_t)(f0 * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
-      for (int32_t li = 0; li < LIGHT3D_LIMIT; li++) shA[li] = 0;
-      uint32_t lm = t->lightMask;
+      int32_t blkN = 0, dirN = 0;
+      uint32_t lm = lightMaskH;
       while (lm) {
         int32_t sl = __builtin_ctz(lm);
         lm &= lm - 1;
         const Light3D* l = &lights3D[sl];
-        if (l->type == LIGHT3D_TYPE_DIRECTIONAL) continue;
+        if (l->type == LIGHT3D_TYPE_DIRECTIONAL) { blkDir[dirN++] = sl; continue; }
         int32_t ddx = l->vxQ5 - xQ5;
         if (ddx > l->rangeQ5 || ddx < -l->rangeQ5) continue;
         int32_t ddy = l->vyQ5 - yQ5;
@@ -4830,14 +4848,23 @@ static __attribute__((noinline)) void fillBlock4x4Pos5(const BlkCtx5& c) {
             if (att <= 0) continue;
           }
         }
-        shA[sl] = att; shX[sl] = ddx; shY[sl] = ddy; shZ[sl] = ddz; shS[sl] = (int32_t)rs;
+        blkL[blkN].att = att;
+        blkL[blkN].ux = (int32_t)(((int64_t)ddx * rs + 8192) >> 14);
+        blkL[blkN].uy = (int32_t)(((int64_t)ddy * rs + 8192) >> 14);
+        blkL[blkN].uz = (int32_t)(((int64_t)ddz * rs + 8192) >> 14);
+        blkL[blkN].rQ = l->rQ; blkL[blkN].gQ = l->gQ; blkL[blkN].bQ = l->bQ;
+        blkN++;
       }
       for (int32_t r = 0; r < 4; r++) {
+        uint16_t* row = rowP[r];
+        uint16_t* zrow = zrowP[r];
+        float cu0 = cur[r][0], cu1 = cur[r][1], cu2 = cur[r][2], cu3 = cur[r][3], cu4 = cur[r][4];
+        float cd0 = delta[r][0], cd1 = delta[r][1], cd2 = delta[r][2], cd3 = delta[r][3], cd4 = delta[r][4];
         for (int32_t c = 0; c < 4; c++) {
           int32_t x = xb + c;
-          float f = (cur[r][2] > 1e-12f) ? fastRecip3D(cur[r][2]) : 0.0f;
-          if (!zTest3D[slot] || zPass3D(zrowP[r], x, f, zWrite3D[slot])) {
-            int32_t uu = (int32_t)(cur[r][0] * f), vv = (int32_t)(cur[r][1] * f);
+          float f = (cu2 > 1e-12f) ? fastRecip3D(cu2) : 0.0f;
+          if (!zTestH || zPass3D(zrow, x, f, zWriteH)) {
+            int32_t uu = (int32_t)(cu0 * f), vv = (int32_t)(cu1 * f);
             int32_t tx = (uu * texW) >> 16, ty = (vv * texH) >> 16;
             if (texMask >= 0) { tx &= texMask; ty &= texMask; }
             else { tx %= texW; if (tx < 0) tx += texW; ty %= texH; if (ty < 0) ty += texH; }
@@ -4854,27 +4881,22 @@ static __attribute__((noinline)) void fillBlock4x4Pos5(const BlkCtx5& c) {
                 nvy = (tb[0][1]*nx + tb[1][1]*ny + tb[2][1]*nz) >> 10;
                 nvz = (tb[0][2]*nx + tb[1][2]*ny + tb[2][2]*nz) >> 10;
               } else { nvx = t->nrmQ10[0]; nvy = t->nrmQ10[1]; nvz = t->nrmQ10[2]; }
-              int32_t accR = t->hybAmb[0] << 10, accG = t->hybAmb[1] << 10, accB = t->hybAmb[2] << 10;
-              uint32_t lm2 = t->lightMask;
-              while (lm2) {
-                int32_t sl = __builtin_ctz(lm2);
-                lm2 &= lm2 - 1;
-                const Light3D* l = &lights3D[sl];
-                if (l->type == LIGHT3D_TYPE_DIRECTIONAL) {
-                  int32_t ndl = (nvx * -l->bwxQ10 + nvy * -l->bwyQ10 + nvz * -l->bwzQ10) >> 10;
-                  if (ndl <= 0) continue;
-                  if (ndl > 1024) ndl = 1024;
-                  accR += l->rQ * ndl; accG += l->gQ * ndl; accB += l->bQ * ndl;
-                  continue;
-                }
-                int32_t att = shA[sl];
-                if (att <= 0) continue;
-                int32_t dot = nvx * shX[sl] + nvy * shY[sl] + nvz * shZ[sl];
-                int32_t ndl = (int32_t)(((int64_t)dot * shS[sl]) >> 24);
+              int32_t accR = ambR, accG = ambG, accB = ambB;
+              const BlkL5* Lp = blkL;
+              for (int32_t li = 0; li < blkN; li++, Lp++) {
+                int32_t dot = nvx * Lp->ux + nvy * Lp->uy + nvz * Lp->uz;
+                int32_t ndl = dot >> 10;
                 if (ndl <= 0) continue;
                 if (ndl > 1024) ndl = 1024;
-                int32_t wgt = (ndl * att) >> 10;
-                accR += l->rQ * wgt; accG += l->gQ * wgt; accB += l->bQ * wgt;
+                int32_t wgt = (ndl * Lp->att) >> 10;
+                accR += Lp->rQ * wgt; accG += Lp->gQ * wgt; accB += Lp->bQ * wgt;
+              }
+              for (int32_t di = 0; di < dirN; di++) {
+                const Light3D* l = &lights3D[blkDir[di]];
+                int32_t ndl = (nvx * -l->bwxQ10 + nvy * -l->bwyQ10 + nvz * -l->bwzQ10) >> 10;
+                if (ndl <= 0) continue;
+                if (ndl > 1024) ndl = 1024;
+                accR += l->rQ * ndl; accG += l->gQ * ndl; accB += l->bQ * ndl;
               }
               int32_t lr = accR >> 10, lg = accG >> 10, lb = accB >> 10;
               if (lr < 0) lr = 0; else if (lr > 255) lr = 255;
@@ -4883,13 +4905,13 @@ static __attribute__((noinline)) void fillBlock4x4Pos5(const BlkCtx5& c) {
               uint32_t r5 = (((smp >> 11) & 31) * (uint32_t)lr + 128) >> 8;
               uint32_t g6 = (((smp >> 5) & 63) * (uint32_t)lg + 128) >> 8;
               uint32_t b5 = ((smp & 31) * (uint32_t)lb + 128) >> 8;
-              rowP[r][x] = __builtin_bswap16((uint16_t)((r5 << 11) | (g6 << 5) | b5));
-              OVERDRAW_COUNT(rowP[r], x);
+              row[x] = __builtin_bswap16((uint16_t)((r5 << 11) | (g6 << 5) | b5));
+              OVERDRAW_COUNT(row, x);
             }
           }
-          cur[r][0] += delta[r][0]; cur[r][1] += delta[r][1]; cur[r][2] += delta[r][2];
-          cur[r][3] += delta[r][3]; cur[r][4] += delta[r][4];
+          cu0 += cd0; cu1 += cd1; cu2 += cd2; cu3 += cd3; cu4 += cd4;
         }
+        cur[r][0] = cu0; cur[r][1] = cu1; cur[r][2] = cu2; cur[r][3] = cu3; cur[r][4] = cu4;
       }
       xb += 4;
     }

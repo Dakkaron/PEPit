@@ -67,12 +67,12 @@ zBufTapPrev = zBufTap
 
 local blockTap = IsTouchInZone(blockTapZone[1], blockTapZone[2], blockTapZone[3], blockTapZone[4])
 if blockTap and not blockTapPrev then
-  blockTest = (blockTest + 1) % 4
+  blockTest = (blockTest + 1) % 2
   local cfg = BLOCK_TEST[blockTest + 1]
   if SetLightBlockMode then
     SetLightBlockMode(cfg[1], cfg[2], cfg[3] and true or false)
   end
-  SerialPrintln("block test " .. blockTest .. ": " .. cfg[1] .. "x" .. cfg[2] .. (cfg[3] and " nm-per-pixel" or " nm-per-block"))
+  SerialPrintln("block test " .. (blockTest == 0 and "B1" or "B3") .. ": " .. cfg[1] .. "x" .. cfg[2] .. (cfg[3] and " nm-per-pixel" or " nm-per-block"))
 end
 blockTapPrev = blockTap
 
@@ -480,9 +480,9 @@ end
 
 if SetLightBlockMode then
   DrawRect(blockTapZone[1], blockTapZone[2], blockTapZone[3], blockTapZone[4], rgb(96, 96, 104))
-  SetTextColor(blockTest > 0 and rgb(255, 200, 120) or rgb(140, 140, 148))
+  SetTextColor(rgb(255, 200, 120))
   SetTextSize(1)
-  DrawString("B" .. blockTest, blockTapZone[1] + 6, blockTapZone[2] + 4)
+  DrawString(blockTest == 0 and "B1" or "B3", blockTapZone[1] + 6, blockTapZone[2] + 4)
 end
 
 if DEBUG then
