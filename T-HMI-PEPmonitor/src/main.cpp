@@ -196,15 +196,8 @@ void setup() {
   }
   xTaskCreatePinnedToCore(bootResetReasonLogger, "bootreason", 4096, nullptr, 1, nullptr, 0);
 
-#if W3D_PIE_PROBE
-  {
-    PieProbeResult pr = pieProbeRun(2);
-    if (pr.ran) {
-      Serial.printf("[pie] nl=2 maxdiff=%d scalar=%lldus asm=%lldus cyc/iter=%lld/%lld speedup=%.2fx\n",
-                    pr.maxDiff, (long long)pr.scalarUs, (long long)pr.asmUs,
-                    (long long)(pr.scalarCyc / 4000), (long long)(pr.asmCyc / 4000), pr.speedup);
-    }
-  }
+#if W3D_PIE_PROBE && defined(ESP32)
+  pieProbeRunStaged([](const char* s) { Serial.println(s); });
 #endif
 
   pinMode(PWR_EN_PIN, OUTPUT);

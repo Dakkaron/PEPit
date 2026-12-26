@@ -15,10 +15,15 @@ struct PieProbeResult {
 
 void pieProbeScalar8(const int16_t* nv, const PieProbeLight16* L, int nl, int16_t* out);
 PieProbeResult pieProbeRun(int nl);
+void pieProbeRunStaged(void (*emit)(const char*));
 
 #if defined(ESP32)
 extern "C" void pieProbeAsm8(const int16_t* nv, const PieProbeLight16* L, int nl,
                              int16_t* out, int16_t* scratch, const int16_t* consts);
+extern "C" void pieProbeSt1(const int16_t* a, const int16_t* b, int16_t* out, int* sarOut);
+extern "C" void pieProbeSt2(const int16_t* a, const int16_t* b, int16_t* out);
+extern "C" void pieProbeSt3(const int16_t* a, const int16_t* b, int16_t* out);
+extern "C" void pieProbeSt4(const int16_t* a, const int16_t* b, int16_t* out);
 #endif
 
 #endif

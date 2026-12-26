@@ -1,4 +1,5 @@
 #include "pieProbe.hpp"
+#include <stdio.h>
 #include <string.h>
 
 #if defined(ESP32)
@@ -94,6 +95,60 @@ __asm__(
 "    ee.vmin.s16 q3, q3, q4\n"
 "    ee.vst.128.ip q3, a5, 16\n"
 "    retw\n"
+/* Diagnostic stages: isolate the instruction class that traps on silicon.
+ * st1 = plain EE load/add/store + SAR round-trip; st2 = QACC MAC + SRCMB
+ * extract; st3 = VLDBC broadcast; st4 = zero-overhead loop. Each is called
+ * between serial markers, so the last marker printed localizes a trap. */
+".align 4\n"
+".globl pieProbeSt1\n"
+".type pieProbeSt1, @function\n"
+"pieProbeSt1:\n"
+"    entry   sp, 16\n"
+"    ee.vld.128.ip q0, a2, 16\n"
+"    ee.vld.128.ip q1, a3, 16\n"
+"    ee.vadds.s16 q2, q0, q1\n"
+"    ee.vst.128.ip q2, a4, 16\n"
+"    movi    a6, 10\n"
+"    wsr.sar a6\n"
+"    rsr.sar a6\n"
+"    s32i    a6, a5, 0\n"
+"    retw\n"
+".align 4\n"
+".globl pieProbeSt2\n"
+".type pieProbeSt2, @function\n"
+"pieProbeSt2:\n"
+"    entry   sp, 16\n"
+"    movi    a6, 10\n"
+"    wsr.sar a6\n"
+"    ee.zero.qacc\n"
+"    ee.vld.128.ip q0, a2, 16\n"
+"    ee.vld.128.ip q1, a3, 16\n"
+"    ee.vmulas.s16.qacc q0, q1\n"
+"    ee.srcmb.s16.qacc q2, a6, 0\n"
+"    ee.vst.128.ip q2, a4, 16\n"
+"    retw\n"
+".align 4\n"
+".globl pieProbeSt3\n"
+".type pieProbeSt3, @function\n"
+"pieProbeSt3:\n"
+"    entry   sp, 16\n"
+"    ee.vld.128.ip q0, a2, 16\n"
+"    ee.vldbc.16 q1, a3\n"
+"    ee.vadds.s16 q2, q0, q1\n"
+"    ee.vst.128.ip q2, a4, 16\n"
+"    retw\n"
+".align 4\n"
+".globl pieProbeSt4\n"
+".type pieProbeSt4, @function\n"
+"pieProbeSt4:\n"
+"    entry   sp, 16\n"
+"    movi    a7, 1\n"
+"    loopgtz a7, 9f\n"
+"    ee.vld.128.ip q0, a2, 16\n"
+"    ee.vld.128.ip q1, a3, 16\n"
+"    ee.vadds.s16 q2, q0, q1\n"
+"    ee.vst.128.ip q2, a4, 16\n"
+"9:  retw\n"
 );
 #endif
 
@@ -156,7 +211,7 @@ void pieProbeScalar8(const int16_t* nv, const PieProbeLight16* L, int nl, int16_
   }
 }
 
-PieProbeResult pieProbeRun(int nl) {
+static PieProbeResult pieProbeFull(int nl) {
   PieProbeResult r = {};
   if (nl < 1 || nl > 8) nl = 2;
   pieProbeFillData(nl);
@@ -186,8 +241,64 @@ PieProbeResult pieProbeRun(int nl) {
   r.asmCyc = (t2 - t1) * 240;
   r.speedup = r.asmUs > 0 ? (float)r.scalarUs / (float)r.asmUs : 0.0f;
   r.ran = true;
-#else
-  r.ran = false;
 #endif
   return r;
+}
+
+PieProbeResult pieProbeRun(int nl) {
+  return pieProbeFull(nl);
+}
+
+#if defined(ESP32)
+static int16_t pieStA[8] __attribute__((aligned(16))) = {10, 20, 30, 40, 50, 60, 70, 30000};
+static int16_t pieStB[8] __attribute__((aligned(16))) = {1, 2, 3, 4, 5, 6, 7, 30000};
+static int16_t pieStC[8] __attribute__((aligned(16))) = {100, 200, 300, 400, 500, 600, 700, 1000};
+static int16_t pieStOut[4][8] __attribute__((aligned(16)));
+static int pieStSar = -1;
+#endif
+
+/* Staged diagnostic: each stage prints a marker, runs one tiny kernel, and
+ * prints its result — the last marker on serial localizes an EE.* trap.
+ * Expected (hand-computed): st1 = {11,22,33,44,55,66,77,32767} sar=10
+ * (lane 7 saturates: 30000+30000); st2 = (stC*stC)>>10 = {9,39,87,156,244,
+ * 351,478,976}; st3 = stA + stB[0] = {11,...,77,30001}; st4 = st1. */
+void pieProbeRunStaged(void (*emit)(const char*)) {
+#if defined(ESP32)
+  char buf[192];
+  emit("pie2: st1 begin (ee.vadds + sar roundtrip)");
+  pieProbeSt1(pieStA, pieStB, pieStOut[0], &pieStSar);
+  snprintf(buf, sizeof(buf), "pie2: st1 sar=%d out=%d,%d,%d,%d,%d,%d,%d,%d", pieStSar,
+           pieStOut[0][0], pieStOut[0][1], pieStOut[0][2], pieStOut[0][3], pieStOut[0][4],
+           pieStOut[0][5], pieStOut[0][6], pieStOut[0][7]);
+  emit(buf);
+  emit("pie2: st2 begin (qacc mac + srcmb extract)");
+  pieProbeSt2(pieStC, pieStC, pieStOut[1]);
+  snprintf(buf, sizeof(buf), "pie2: st2 out=%d,%d,%d,%d,%d,%d,%d,%d",
+           pieStOut[1][0], pieStOut[1][1], pieStOut[1][2], pieStOut[1][3], pieStOut[1][4],
+           pieStOut[1][5], pieStOut[1][6], pieStOut[1][7]);
+  emit(buf);
+  emit("pie2: st3 begin (vldbc broadcast)");
+  pieProbeSt3(pieStA, pieStB, pieStOut[2]);
+  snprintf(buf, sizeof(buf), "pie2: st3 out=%d,%d,%d,%d,%d,%d,%d,%d",
+           pieStOut[2][0], pieStOut[2][1], pieStOut[2][2], pieStOut[2][3], pieStOut[2][4],
+           pieStOut[2][5], pieStOut[2][6], pieStOut[2][7]);
+  emit(buf);
+  emit("pie2: st4 begin (zero-overhead loop)");
+  pieProbeSt4(pieStA, pieStB, pieStOut[3]);
+  snprintf(buf, sizeof(buf), "pie2: st4 out=%d,%d,%d,%d,%d,%d,%d,%d",
+           pieStOut[3][0], pieStOut[3][1], pieStOut[3][2], pieStOut[3][3], pieStOut[3][4],
+           pieStOut[3][5], pieStOut[3][6], pieStOut[3][7]);
+  emit(buf);
+  emit("pie2: stages passed; running full kernel + bench");
+  PieProbeResult r = pieProbeFull(2);
+  if (r.ran) {
+    snprintf(buf, sizeof(buf),
+             "[pie] nl=2 maxdiff=%d scalar=%lldus asm=%lldus cyc/iter=%lld/%lld speedup=%.2fx",
+             r.maxDiff, (long long)r.scalarUs, (long long)r.asmUs,
+             (long long)(r.scalarCyc / 4000), (long long)(r.asmCyc / 4000), r.speedup);
+    emit(buf);
+  }
+#else
+  (void)emit;
+#endif
 }
