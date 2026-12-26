@@ -408,7 +408,6 @@ static int16_t pieStN[8] __attribute__((aligned(16))) = {1024, 1024, 1024, 1024,
 static int16_t pieStF[8] __attribute__((aligned(16))) = {1111, 2222, 3333, 4444, 5555, 6666, 7777, 8888};
 static int32_t pieStEcho[4];
 static int16_t pieStX[8] __attribute__((aligned(16)));
-static int16_t pieStX[8] __attribute__((aligned(16)));
 static int16_t pieStOut[4][8] __attribute__((aligned(16)));
 static int pieStSar = -1;
 /* v3: guard regions. Kernel writes scratch[0..nl*8-1] (nl=2 -> [0..15]) and
