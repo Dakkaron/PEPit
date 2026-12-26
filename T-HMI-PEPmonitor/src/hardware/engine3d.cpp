@@ -4397,6 +4397,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2, in
         curUw += dUw * distF; curVw += dVw * distF; curW += dW * distF;
         curXw += dXw * distF; curYw += dYw * distF;
         const uint16_t* nPix = normCache3D;
+        int32_t carR = 0, carG = 0, carB = 0;  // carried light for pixels that skip the loop
         for (int32_t x = px0; x <= px1; x++) {
           float f = (curW > 1e-12f) ? fastRecip3D(curW) : 0.0f;
           if (zTest3D[slot] && !zPass3D(zrow, x, f, zWrite3D[slot])) {
@@ -4417,68 +4418,81 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2, in
               continue;
             }
           }
-          int32_t xQ5 = clamp3DI((int32_t)(curXw * f * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
-          int32_t yQ5 = clamp3DI((int32_t)(curYw * f * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
-          int32_t zQ5 = clamp3DI((int32_t)(f * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
-          int32_t nvx, nvy, nvz;
-          if (nPix) {
-            uint32_t nrm = nmTexel3D(nPix, texW, texH, texMask, tx, ty, uu, vv);
-            int32_t nx = (((nrm >> 11) & 31) - 15) << 6;
-            int32_t ny = (((nrm >> 5) & 63) - 31) << 5;
-            int32_t nz = ((nrm & 31) - 15) << 6;
-            const int16_t (*tb)[3] = t->tbasQ10;
-            nvx = (tb[0][0]*nx + tb[1][0]*ny + tb[2][0]*nz) >> 10;
-            nvy = (tb[0][1]*nx + tb[1][1]*ny + tb[2][1]*nz) >> 10;
-            nvz = (tb[0][2]*nx + tb[1][2]*ny + tb[2][2]*nz) >> 10;
-          } else { nvx = t->nrmQ10[0]; nvy = t->nrmQ10[1]; nvz = t->nrmQ10[2]; }
-          int32_t accR = t->hybAmb[0] << 10;
-          int32_t accG = t->hybAmb[1] << 10;
-          int32_t accB = t->hybAmb[2] << 10;
-          uint32_t lm = t->lightMask;
-          while (lm) {
-            int32_t slot = __builtin_ctz(lm);
-            lm &= lm - 1;            const Light3D* l = &lights3D[slot];
-            if (l->type == LIGHT3D_TYPE_DIRECTIONAL) {
-              int32_t ndl = (nvx * -l->bwxQ10 + nvy * -l->bwyQ10 + nvz * -l->bwzQ10) >> 10;
+#if W3D_LIGHT_EVERY > 1
+          // Span starts always compute: a carried value from another span/row
+          // would seam instead of stepping.
+          const bool lit3D = (x == px0) || ((x & (W3D_LIGHT_EVERY - 1)) == 0);
+#else
+          const bool lit3D = true;
+#endif
+          int32_t lr, lg, lb;
+          if (!lit3D) {
+            lr = carR; lg = carG; lb = carB;
+          } else {
+            int32_t xQ5 = clamp3DI((int32_t)(curXw * f * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
+            int32_t yQ5 = clamp3DI((int32_t)(curYw * f * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
+            int32_t zQ5 = clamp3DI((int32_t)(f * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
+            int32_t nvx, nvy, nvz;
+            if (nPix) {
+              uint32_t nrm = nmTexel3D(nPix, texW, texH, texMask, tx, ty, uu, vv);
+              int32_t nx = (((nrm >> 11) & 31) - 15) << 6;
+              int32_t ny = (((nrm >> 5) & 63) - 31) << 5;
+              int32_t nz = ((nrm & 31) - 15) << 6;
+              const int16_t (*tb)[3] = t->tbasQ10;
+              nvx = (tb[0][0]*nx + tb[1][0]*ny + tb[2][0]*nz) >> 10;
+              nvy = (tb[0][1]*nx + tb[1][1]*ny + tb[2][1]*nz) >> 10;
+              nvz = (tb[0][2]*nx + tb[1][2]*ny + tb[2][2]*nz) >> 10;
+            } else { nvx = t->nrmQ10[0]; nvy = t->nrmQ10[1]; nvz = t->nrmQ10[2]; }
+            int32_t accR = t->hybAmb[0] << 10;
+            int32_t accG = t->hybAmb[1] << 10;
+            int32_t accB = t->hybAmb[2] << 10;
+            uint32_t lm = t->lightMask;
+            while (lm) {
+              int32_t slot = __builtin_ctz(lm);
+              lm &= lm - 1;            const Light3D* l = &lights3D[slot];
+              if (l->type == LIGHT3D_TYPE_DIRECTIONAL) {
+                int32_t ndl = (nvx * -l->bwxQ10 + nvy * -l->bwyQ10 + nvz * -l->bwzQ10) >> 10;
+                if (ndl <= 0) continue;
+                if (ndl > 1024) ndl = 1024;
+                accR += l->rQ * ndl; accG += l->gQ * ndl; accB += l->bQ * ndl;
+                continue;
+              }
+              int32_t dx = l->vxQ5 - xQ5;
+              if (dx > l->rangeQ5 || dx < -l->rangeQ5) continue;
+              int32_t dy = l->vyQ5 - yQ5;
+              if (dy > l->rangeQ5 || dy < -l->rangeQ5) continue;
+              int32_t dz = l->vzQ5 - zQ5;
+              if (dz > l->rangeQ5 || dz < -l->rangeQ5) continue;
+              uint32_t d2Q10 = (uint32_t)(dx*dx) + (uint32_t)(dy*dy) + (uint32_t)(dz*dz);            if (d2Q10 >= (uint32_t)l->rangeSqQ10) continue;
+              uint32_t rs = w3dRsqrtQ24(d2Q10);
+              int32_t distQ5 = (int32_t)(((int64_t)d2Q10 * rs) >> 24);
+              int32_t att = 1024 - (int32_t)(((int64_t)distQ5 * l->invRangeQ15) >> 10);
+              if (att <= 0) continue;
+              if (l->type == LIGHT3D_TYPE_SPOT) {
+                int64_t db = (int64_t)dx * l->bwxQ10 + (int64_t)dy * l->bwyQ10 + (int64_t)dz * l->bwzQ10;
+                int32_t ca = (int32_t)((-db * rs) >> 24); // (d.b)/dist as a Q10 cosine
+                if (ca <= l->cosOuterQ10) continue;
+                if (ca < l->cosInnerQ10) {
+                  int32_t ct = ((ca - l->cosOuterQ10) * l->cosInvDeltaQ10) >> 10;
+                  if (ct < 0) ct = 0; else if (ct > 1024) ct = 1024;
+                  int32_t ct2 = (ct * ct) >> 10;
+                  att = (att * ((ct2 * (3072 - 2 * ct)) >> 10)) >> 10;
+                  if (att <= 0) continue;
+                }
+              }
+              int32_t dot = nvx * dx + nvy * dy + nvz * dz;
+              int32_t ndl = (int32_t)(((int64_t)dot * rs) >> 24);
               if (ndl <= 0) continue;
               if (ndl > 1024) ndl = 1024;
-              accR += l->rQ * ndl; accG += l->gQ * ndl; accB += l->bQ * ndl;
-              continue;
+              int32_t w = (ndl * att) >> 10;            accR += l->rQ * w; accG += l->gQ * w; accB += l->bQ * w;
             }
-            int32_t dx = l->vxQ5 - xQ5;
-            if (dx > l->rangeQ5 || dx < -l->rangeQ5) continue;
-            int32_t dy = l->vyQ5 - yQ5;
-            if (dy > l->rangeQ5 || dy < -l->rangeQ5) continue;
-            int32_t dz = l->vzQ5 - zQ5;
-            if (dz > l->rangeQ5 || dz < -l->rangeQ5) continue;
-            uint32_t d2Q10 = (uint32_t)(dx*dx) + (uint32_t)(dy*dy) + (uint32_t)(dz*dz);            if (d2Q10 >= (uint32_t)l->rangeSqQ10) continue;
-            uint32_t rs = w3dRsqrtQ24(d2Q10);
-            int32_t distQ5 = (int32_t)(((int64_t)d2Q10 * rs) >> 24);
-            int32_t att = 1024 - (int32_t)(((int64_t)distQ5 * l->invRangeQ15) >> 10);
-            if (att <= 0) continue;
-            if (l->type == LIGHT3D_TYPE_SPOT) {
-              int64_t db = (int64_t)dx * l->bwxQ10 + (int64_t)dy * l->bwyQ10 + (int64_t)dz * l->bwzQ10;
-              int32_t ca = (int32_t)((-db * rs) >> 24); // (d.b)/dist as a Q10 cosine
-              if (ca <= l->cosOuterQ10) continue;
-              if (ca < l->cosInnerQ10) {
-                int32_t ct = ((ca - l->cosOuterQ10) * l->cosInvDeltaQ10) >> 10;
-                if (ct < 0) ct = 0; else if (ct > 1024) ct = 1024;
-                int32_t ct2 = (ct * ct) >> 10;
-                att = (att * ((ct2 * (3072 - 2 * ct)) >> 10)) >> 10;
-                if (att <= 0) continue;
-              }
-            }
-            int32_t dot = nvx * dx + nvy * dy + nvz * dz;
-            int32_t ndl = (int32_t)(((int64_t)dot * rs) >> 24);
-            if (ndl <= 0) continue;
-            if (ndl > 1024) ndl = 1024;
-            int32_t w = (ndl * att) >> 10;            accR += l->rQ * w; accG += l->gQ * w; accB += l->bQ * w;
+            lr = accR >> 10;
+            lg = accG >> 10;
+            lb = accB >> 10;          if (lr < 0) lr = 0; else if (lr > 255) lr = 255;
+            if (lg < 0) lg = 0; else if (lg > 255) lg = 255;
+            if (lb < 0) lb = 0; else if (lb > 255) lb = 255;
+            carR = lr; carG = lg; carB = lb;
           }
-          int32_t lr = accR >> 10;
-          int32_t lg = accG >> 10;
-          int32_t lb = accB >> 10;          if (lr < 0) lr = 0; else if (lr > 255) lr = 255;
-          if (lg < 0) lg = 0; else if (lg > 255) lg = 255;
-          if (lb < 0) lb = 0; else if (lb > 255) lb = 255;
           uint32_t r5 = (((smp >> 11) & 31) * (uint32_t)lr + 128) >> 8;
           uint32_t g6 = (((smp >> 5) & 63) * (uint32_t)lg + 128) >> 8;
           uint32_t b5 = ((smp & 31) * (uint32_t)lb + 128) >> 8;

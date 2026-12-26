@@ -20,6 +20,9 @@
 #ifndef W3D_PERF_DEBUG
 #define W3D_PERF_DEBUG 1  // 1 = per-second engine3d perf breakdown on serial
 #endif
+#ifndef W3D_LIGHT_EVERY
+#define W3D_LIGHT_EVERY 1  // N>=2 (power of 2): run the per-pixel light loop every Nth x, carry lr/lg/lb to the rest (mode 5 only)
+#endif
 
 #define LAST_BLOW_SUCCEEDED 0B00000001
 #define LAST_BLOW_FAILED    0B00000010
