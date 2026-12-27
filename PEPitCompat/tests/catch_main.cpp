@@ -59,8 +59,17 @@ int main(int argc, char* argv[]) {
 
     Catch::Session session;
     int cliResult = session.applyCommandLine(argc, argv);
+    int result;
     if (cliResult != 0) {
-        return cliResult;  // --list / --help / bad arguments were requested
+        result = cliResult;  // --list / --help / bad arguments were requested
+    } else {
+        result = session.run();
     }
-    return session.run();
+    // The per-process temp root leaks into /tmp otherwise; every run left
+    // behind a pepit_test_main_<pid> dir. Only remove the one we created.
+    if (!(dataDir && *dataDir)) {
+        std::error_code ec;
+        std::filesystem::remove_all(std::filesystem::path(root), ec);
+    }
+    return result;
 }

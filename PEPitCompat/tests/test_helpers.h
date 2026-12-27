@@ -9,9 +9,11 @@
 #define TEST_HELPERS_H
 
 #include <unistd.h>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
 
 #include "Arduino.h"  // String class (shim)
 #include "SD_MMC.h"   // SD_MMC shim
@@ -20,14 +22,39 @@
 namespace pepit_test {
 
 /**
+ * Per-test temp dirs were never removed after use, leaking thousands of
+ * pepit_test_<pid>_<n>_<name> dirs into /tmp; atexit removes them all.
+ */
+inline std::vector<std::filesystem::path>& fixtureRoots() {
+    // Leaked on purpose: the atexit cleanup must run before any static
+    // destructor order can invalidate this vector.
+    static std::vector<std::filesystem::path>* roots = new std::vector<std::filesystem::path>();
+    return *roots;
+}
+
+inline void removeFixtureRoots() {
+    for (const auto& dir : fixtureRoots()) {
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+    fixtureRoots().clear();
+}
+
+/**
  * Safe to call multiple times per test file — each call replaces the previous
  * root and the directory is recreated fresh.
  */
 inline std::filesystem::path makeSdRoot(const std::string& name) {
     static int counter = 0;
+    static bool cleanupRegistered = false;
     counter++;
     std::filesystem::path dir = std::filesystem::temp_directory_path() /
         ("pepit_test_" + std::to_string(::getpid()) + "_" + std::to_string(counter) + "_" + name);
+    if (!cleanupRegistered) {
+        std::atexit(removeFixtureRoots);
+        cleanupRegistered = true;
+    }
+    fixtureRoots().push_back(dir);
     std::filesystem::remove_all(dir);
     std::filesystem::create_directories(dir);
     std::string root = dir.generic_string();
