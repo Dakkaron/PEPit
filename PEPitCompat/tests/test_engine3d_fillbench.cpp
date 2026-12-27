@@ -72,3 +72,43 @@ TEST_CASE("engine3d fillbench: dragon per-pixel B3 draw timing", "[fillbench][.d
     CHECK(benchDrawMs > 0.0);
     resetWorld3D();
 }
+TEST_CASE("engine3d fillbench: B5 (2-iter NR) vs B3 full-frame diff on dragon", "[fillbench][.disabled]") {
+    dragon_scene::seedSd("engine3d_fillbench_diff");
+    dragon_scene::buildDragonScene(true);
+    setShadingMode3D(SHADING3D_PERPIXEL);
+    initSDLBuffer();
+    REQUIRE(sdl_tft_buffer != nullptr);
+
+    struct Stats { int diffPx; int maxCh; long long chSum; long long chN; };
+    for (int nearest = 0; nearest <= 1; nearest++) {
+        setWorld3DNormalFilter3D(nearest != 0);
+        setLightBlockMode3D(4, 4, true);  // B3
+        updateWorld3D();
+        drawWorld3D();
+        std::vector<uint16_t> a(sdl_tft_buffer, sdl_tft_buffer + 320 * 240);
+        setLightBlockMode3D(4, 4, true, false, true);  // B5
+        updateWorld3D();
+        drawWorld3D();
+        Stats st{0, 0, 0, 0};
+        for (int i = 0; i < 320 * 240; i++) {
+            uint16_t pa = __builtin_bswap16(a[i]), pb = __builtin_bswap16(sdl_tft_buffer[i]);
+            if (pa == pb) continue;
+            st.diffPx++;
+            int dr = std::abs((int)((pa >> 11) & 31) - (int)((pb >> 11) & 31));
+            int dg = std::abs((int)((pa >> 5) & 63) - (int)((pb >> 5) & 63));
+            int db = std::abs((int)(pa & 31) - (int)(pb & 31));
+            st.maxCh = std::max(st.maxCh, std::max(dr, std::max(dg, db)));
+            st.chSum += dr + dg + db;
+            st.chN += 3;
+        }
+        printf("B3-vs-B5 (%s nm): diffPx=%d (%.3f%%)  maxChDiff=%d  meanChDiff=%.4f\n",
+               nearest ? "nearest" : "bilinear", st.diffPx,
+               100.0 * st.diffPx / (320 * 240), st.maxCh,
+               st.chN ? (double)st.chSum / st.chN : 0.0);
+        fflush(stdout);
+        CHECK(st.maxCh <= 2);          // measured: 1 (bilinear + nearest)
+        CHECK(st.diffPx * 100 < 320 * 240);  // measured: 0.033% / 0.014%
+    }
+    setWorld3DNormalFilter3D(false);
+    resetWorld3D();
+}

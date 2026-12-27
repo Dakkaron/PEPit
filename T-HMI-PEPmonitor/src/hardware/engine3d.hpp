@@ -125,7 +125,7 @@ int getShadingMode3D();
 // (nm stays per-pixel), false shares the whole light sum (block-representative
 // normal). Blocks align to the absolute screen grid; edge pixels and partial
 // row groups fall back to per-pixel.
-void setLightBlockMode3D(int w, int h, bool nmPerPixel, bool simd = false);
+void setLightBlockMode3D(int w, int h, bool nmPerPixel, bool simd = false, bool nr2 = false);
 // Per-entity shading override; -1 reverts to the world default.
 void setEntityShadingMode3D(int16_t handle, int mode);
 // Normal-map texel sampling, world level and orthogonal to the shading modes:

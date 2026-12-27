@@ -1495,7 +1495,8 @@ static int lua_wrapper_setEntityShadingMode(lua_State* luaState) {
 static int lua_wrapper_setLightBlockMode(lua_State* luaState) {
   setLightBlockMode3D((int)luaL_checkinteger(luaState, 1), (int)luaL_checkinteger(luaState, 2),
                       lua_toboolean(luaState, 3) != 0,
-                      lua_gettop(luaState) >= 4 && lua_toboolean(luaState, 4));
+                      lua_gettop(luaState) >= 4 && lua_toboolean(luaState, 4),
+                      lua_gettop(luaState) >= 5 && lua_toboolean(luaState, 5));
   return 0;
 }
 

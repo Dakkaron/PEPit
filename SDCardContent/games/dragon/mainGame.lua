@@ -67,13 +67,13 @@ zBufTapPrev = zBufTap
 
 local blockTap = IsTouchInZone(blockTapZone[1], blockTapZone[2], blockTapZone[3], blockTapZone[4])
 if blockTap and not blockTapPrev then
-  blockTest = (blockTest + 1) % 3
+  blockTest = (blockTest + 1) % 4
   local cfg = BLOCK_TEST[blockTest + 1]
   if SetLightBlockMode then
-    SetLightBlockMode(cfg[1], cfg[2], cfg[3] and true or false, cfg[4] and true or false)
+    SetLightBlockMode(cfg[1], cfg[2], cfg[3] and true or false, cfg[4] and true or false, cfg[5] and true or false)
   end
-  local bname = blockTest == 0 and "B1" or (blockTest == 1 and "B3" or "B4")
-  SerialPrintln("block test " .. bname .. ": " .. cfg[1] .. "x" .. cfg[2] .. (cfg[3] and " nm-per-pixel" or " nm-per-block") .. (cfg[4] and " SIMD" or ""))
+  local bname = blockTest == 0 and "B1" or (blockTest == 1 and "B3" or (blockTest == 2 and "B4" or "B5"))
+  SerialPrintln("block test " .. bname .. ": " .. cfg[1] .. "x" .. cfg[2] .. (cfg[3] and " nm-per-pixel" or " nm-per-block") .. (cfg[4] and " SIMD" or "") .. (cfg[5] and " NR2" or ""))
 end
 blockTapPrev = blockTap
 

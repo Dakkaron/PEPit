@@ -463,10 +463,12 @@ TEST_CASE("engine3d: hardcoded block lighting (2x2 sum / 3x3+4x4 pos-share / 4x4
     uint16_t base[9];
     for (int i = 0; i < 9; i++) base[i] = d.pixel(probeX[i], probeY[i]);
 
-    struct Cfg { int w, h; bool nmPx; int tol; bool simd; };
-    const Cfg cfgs[] = {{2, 2, false, 1, false}, {3, 3, true, 2, false}, {4, 4, true, 3, false}, {4, 4, true, 3, true}};
+    struct Cfg { int w, h; bool nmPx; int tol; bool simd; bool nr2; };
+    const Cfg cfgs[] = {{2, 2, false, 1, false, false}, {3, 3, true, 2, false, false},
+                        {4, 4, true, 3, false, false}, {4, 4, true, 3, true, false},
+                        {4, 4, true, 2, false, true}};
     for (const Cfg& c : cfgs) {
-      setLightBlockMode3D(c.w, c.h, c.nmPx, c.simd);
+      setLightBlockMode3D(c.w, c.h, c.nmPx, c.simd, c.nr2);
       d.render();
       for (int i = 0; i < 9; i++) {
         uint16_t p = d.pixel(probeX[i], probeY[i]);
