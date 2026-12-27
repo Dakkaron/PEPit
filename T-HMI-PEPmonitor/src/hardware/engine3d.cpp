@@ -5016,44 +5016,14 @@ static __attribute__((noinline)) void fillBlock4x4PosNr2(const BlkCtx5& c) {
                 nvz = ((nrm & 31) - 15) << 6;
               } else { nvx = nTanX; nvy = nTanY; nvz = nTanZ; }
               int32_t accR = ambR, accG = ambG, accB = ambB;
-              /* blkN 1-2 unrolled (dragon's typical per-block load); identical
-               * arithmetic to the loop — bit-exact by construction. */
-              if (blkN == 1) {
-                const BlkL5* Lp = blkL;
+              const BlkL5* Lp = blkL;
+              for (int32_t li = 0; li < blkN; li++, Lp++) {
                 int32_t dot = nvx * Lp->ux + nvy * Lp->uy + nvz * Lp->uz;
                 int32_t ndl = dot >> 10;
-                if (ndl > 0) {
-                  if (ndl > 1024) ndl = 1024;
-                  int32_t wgt = (ndl * Lp->att) >> 10;
-                  accR += Lp->rQ * wgt; accG += Lp->gQ * wgt; accB += Lp->bQ * wgt;
-                }
-              } else if (blkN == 2) {
-                const BlkL5* L0 = blkL;
-                const BlkL5* L1 = blkL + 1;
-                int32_t dot0 = nvx * L0->ux + nvy * L0->uy + nvz * L0->uz;
-                int32_t ndl0 = dot0 >> 10;
-                if (ndl0 > 0) {
-                  if (ndl0 > 1024) ndl0 = 1024;
-                  int32_t wgt0 = (ndl0 * L0->att) >> 10;
-                  accR += L0->rQ * wgt0; accG += L0->gQ * wgt0; accB += L0->bQ * wgt0;
-                }
-                int32_t dot1 = nvx * L1->ux + nvy * L1->uy + nvz * L1->uz;
-                int32_t ndl1 = dot1 >> 10;
-                if (ndl1 > 0) {
-                  if (ndl1 > 1024) ndl1 = 1024;
-                  int32_t wgt1 = (ndl1 * L1->att) >> 10;
-                  accR += L1->rQ * wgt1; accG += L1->gQ * wgt1; accB += L1->bQ * wgt1;
-                }
-              } else {
-                const BlkL5* Lp = blkL;
-                for (int32_t li = 0; li < blkN; li++, Lp++) {
-                  int32_t dot = nvx * Lp->ux + nvy * Lp->uy + nvz * Lp->uz;
-                  int32_t ndl = dot >> 10;
-                  if (ndl <= 0) continue;
-                  if (ndl > 1024) ndl = 1024;
-                  int32_t wgt = (ndl * Lp->att) >> 10;
-                  accR += Lp->rQ * wgt; accG += Lp->gQ * wgt; accB += Lp->bQ * wgt;
-                }
+                if (ndl <= 0) continue;
+                if (ndl > 1024) ndl = 1024;
+                int32_t wgt = (ndl * Lp->att) >> 10;
+                accR += Lp->rQ * wgt; accG += Lp->gQ * wgt; accB += Lp->bQ * wgt;
               }
               int32_t lr = accR >> 10, lg = accG >> 10, lb = accB >> 10;
               if (lr < 0) lr = 0; else if (lr > 255) lr = 255;
@@ -5402,44 +5372,14 @@ static __attribute__((noinline)) void fillBlock4x4Pos5(const BlkCtx5& c) {
                 nvz = ((nrm & 31) - 15) << 6;
               } else { nvx = nTanX; nvy = nTanY; nvz = nTanZ; }
               int32_t accR = ambR, accG = ambG, accB = ambB;
-              /* blkN 1-2 unrolled (dragon's typical per-block load); identical
-               * arithmetic to the loop — bit-exact by construction. */
-              if (blkN == 1) {
-                const BlkL5* Lp = blkL;
+              const BlkL5* Lp = blkL;
+              for (int32_t li = 0; li < blkN; li++, Lp++) {
                 int32_t dot = nvx * Lp->ux + nvy * Lp->uy + nvz * Lp->uz;
                 int32_t ndl = dot >> 10;
-                if (ndl > 0) {
-                  if (ndl > 1024) ndl = 1024;
-                  int32_t wgt = (ndl * Lp->att) >> 10;
-                  accR += Lp->rQ * wgt; accG += Lp->gQ * wgt; accB += Lp->bQ * wgt;
-                }
-              } else if (blkN == 2) {
-                const BlkL5* L0 = blkL;
-                const BlkL5* L1 = blkL + 1;
-                int32_t dot0 = nvx * L0->ux + nvy * L0->uy + nvz * L0->uz;
-                int32_t ndl0 = dot0 >> 10;
-                if (ndl0 > 0) {
-                  if (ndl0 > 1024) ndl0 = 1024;
-                  int32_t wgt0 = (ndl0 * L0->att) >> 10;
-                  accR += L0->rQ * wgt0; accG += L0->gQ * wgt0; accB += L0->bQ * wgt0;
-                }
-                int32_t dot1 = nvx * L1->ux + nvy * L1->uy + nvz * L1->uz;
-                int32_t ndl1 = dot1 >> 10;
-                if (ndl1 > 0) {
-                  if (ndl1 > 1024) ndl1 = 1024;
-                  int32_t wgt1 = (ndl1 * L1->att) >> 10;
-                  accR += L1->rQ * wgt1; accG += L1->gQ * wgt1; accB += L1->bQ * wgt1;
-                }
-              } else {
-                const BlkL5* Lp = blkL;
-                for (int32_t li = 0; li < blkN; li++, Lp++) {
-                  int32_t dot = nvx * Lp->ux + nvy * Lp->uy + nvz * Lp->uz;
-                  int32_t ndl = dot >> 10;
-                  if (ndl <= 0) continue;
-                  if (ndl > 1024) ndl = 1024;
-                  int32_t wgt = (ndl * Lp->att) >> 10;
-                  accR += Lp->rQ * wgt; accG += Lp->gQ * wgt; accB += Lp->bQ * wgt;
-                }
+                if (ndl <= 0) continue;
+                if (ndl > 1024) ndl = 1024;
+                int32_t wgt = (ndl * Lp->att) >> 10;
+                accR += Lp->rQ * wgt; accG += Lp->gQ * wgt; accB += Lp->bQ * wgt;
               }
               int32_t lr = accR >> 10, lg = accG >> 10, lb = accB >> 10;
               if (lr < 0) lr = 0; else if (lr > 255) lr = 255;
