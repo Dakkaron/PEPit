@@ -44,17 +44,20 @@ __asm__(
 "1:  ee.zero.qacc\n"
 "    ee.vldbc.16 q3, a3\n"
 "    ee.vmulas.s16.qacc q0, q3\n"
+"    addi    a3, a3, 2\n"
 "    ee.vldbc.16 q3, a3\n"
 "    ee.vmulas.s16.qacc q1, q3\n"
+"    addi    a3, a3, 2\n"
 "    ee.vldbc.16 q3, a3\n"
 "    ee.vmulas.s16.qacc q2, q3\n"
+"    addi    a3, a3, 2\n"
 "    ee.srcmb.s16.qacc q3, a8, 0\n"
 "    ee.vmax.s16 q3, q3, q6\n"
 "    ee.vmin.s16 q3, q3, q4\n"
 "    ee.vldbc.16 q7, a3\n"
 "    ee.vmul.s16 q5, q3, q7\n"
 "    ee.vst.128.ip q5, a6, 16\n"
-"    addi    a3, a3, 8\n"
+"    addi    a3, a3, 10\n"
 "2:  addi    a7, a7, 16\n"
 "    ee.vld.128.ip q4, a7, 16\n"
 "    l32i    a6, a1, 0\n"
@@ -65,7 +68,7 @@ __asm__(
 "3:  ee.vld.128.ip q5, a6, 16\n"
 "    ee.vldbc.16 q7, a3\n"
 "    ee.vmulas.s16.qacc q5, q7\n"
-"    addi    a3, a3, 14\n"
+"    addi    a3, a3, 16\n"
 "4:  ee.srcmb.s16.qacc q3, a8, 0\n"
 "    ee.vmax.s16 q3, q3, q6\n"
 "    ee.vmin.s16 q3, q3, q4\n"
@@ -78,7 +81,7 @@ __asm__(
 "5:  ee.vld.128.ip q5, a6, 16\n"
 "    ee.vldbc.16 q7, a3\n"
 "    ee.vmulas.s16.qacc q5, q7\n"
-"    addi    a3, a3, 14\n"
+"    addi    a3, a3, 16\n"
 "6:  ee.srcmb.s16.qacc q3, a8, 0\n"
 "    ee.vmax.s16 q3, q3, q6\n"
 "    ee.vmin.s16 q3, q3, q4\n"
@@ -91,7 +94,7 @@ __asm__(
 "7:  ee.vld.128.ip q5, a6, 16\n"
 "    ee.vldbc.16 q7, a3\n"
 "    ee.vmulas.s16.qacc q5, q7\n"
-"    addi    a3, a3, 14\n"
+"    addi    a3, a3, 16\n"
 "8:  ee.srcmb.s16.qacc q3, a8, 0\n"
 "    ee.vmax.s16 q3, q3, q6\n"
 "    ee.vmin.s16 q3, q3, q4\n"
@@ -234,17 +237,20 @@ __asm__(
 "1:  ee.zero.qacc\n"
 "    ee.vldbc.16 q3, a3\n"
 "    ee.vmulas.s16.qacc q0, q3\n"
+"    addi    a3, a3, 2\n"
 "    ee.vldbc.16 q3, a3\n"
 "    ee.vmulas.s16.qacc q1, q3\n"
+"    addi    a3, a3, 2\n"
 "    ee.vldbc.16 q3, a3\n"
 "    ee.vmulas.s16.qacc q2, q3\n"
+"    addi    a3, a3, 2\n"
 "    ee.srcmb.s16.qacc q3, a8, 0\n"
 "    ee.vmax.s16 q3, q3, q6\n"
 "    ee.vmin.s16 q3, q3, q4\n"
 "    ee.vldbc.16 q7, a3\n"
 "    ee.vmul.s16 q5, q3, q7\n"
 "    ee.vst.128.ip q5, a6, 16\n"
-"    addi    a3, a3, 8\n"
+"    addi    a3, a3, 10\n"
 "    addi    a4, a4, -1\n"
 "    bnez    a4, 1b\n"
 "2:  addi    a7, a7, 16\n"
@@ -258,7 +264,7 @@ __asm__(
 "3:  ee.vld.128.ip q5, a6, 16\n"
 "    ee.vldbc.16 q7, a3\n"
 "    ee.vmulas.s16.qacc q5, q7\n"
-"    addi    a3, a3, 14\n"
+"    addi    a3, a3, 16\n"
 "    addi    a4, a4, -1\n"
 "    bnez    a4, 3b\n"
 "4:  ee.srcmb.s16.qacc q3, a8, 0\n"
@@ -274,7 +280,7 @@ __asm__(
 "5:  ee.vld.128.ip q5, a6, 16\n"
 "    ee.vldbc.16 q7, a3\n"
 "    ee.vmulas.s16.qacc q5, q7\n"
-"    addi    a3, a3, 14\n"
+"    addi    a3, a3, 16\n"
 "    addi    a4, a4, -1\n"
 "    bnez    a4, 5b\n"
 "6:  ee.srcmb.s16.qacc q3, a8, 0\n"
@@ -290,13 +296,36 @@ __asm__(
 "7:  ee.vld.128.ip q5, a6, 16\n"
 "    ee.vldbc.16 q7, a3\n"
 "    ee.vmulas.s16.qacc q5, q7\n"
-"    addi    a3, a3, 14\n"
+"    addi    a3, a3, 16\n"
 "    addi    a4, a4, -1\n"
 "    bnez    a4, 7b\n"
 "8:  ee.srcmb.s16.qacc q3, a8, 0\n"
 "    ee.vmax.s16 q3, q3, q6\n"
 "    ee.vmin.s16 q3, q3, q4\n"
 "    ee.vst.128.ip q3, a5, 16\n"
+"    retw\n"
+/* st9: color-pass sequence standalone — zero.qacc, wgt x color-broadcast MAC,
+ * SRCMB >>10 extract, vmax/vmin clamp, store. a2=wgt vec, a3=color scalar,
+ * a4=out, a5=consts (v255 at +16). Wants 48x8 for wgt=100,color=500 and
+ * 0x8 for wgt=-100 (clamp). */
+".align 4\n"
+".globl pieProbeSt9\n"
+".type pieProbeSt9, @function\n"
+"pieProbeSt9:\n"
+"    entry   sp, 16\n"
+"    movi    a8, 10\n"
+"    wsr.sar a8\n"
+"    ee.zero.q q6\n"
+"    addi    a5, a5, 16\n"
+"    ee.vld.128.ip q4, a5, 16\n"
+"    ee.vld.128.ip q5, a2, 16\n"
+"    ee.vldbc.16 q7, a3\n"
+"    ee.zero.qacc\n"
+"    ee.vmulas.s16.qacc q5, q7\n"
+"    ee.srcmb.s16.qacc q3, a8, 0\n"
+"    ee.vmax.s16 q3, q3, q6\n"
+"    ee.vmin.s16 q3, q3, q4\n"
+"    ee.vst.128.ip q3, a4, 16\n"
 "    retw\n"
 );
 #endif
@@ -407,6 +436,9 @@ static int16_t pieStM[8] __attribute__((aligned(16))) = {1024, 512, 256, 100, -1
 static int16_t pieStN[8] __attribute__((aligned(16))) = {1024, 1024, 1024, 1024, 1024, 1024, 1024, 512};
 static int16_t pieStF[8] __attribute__((aligned(16))) = {1111, 2222, 3333, 4444, 5555, 6666, 7777, 8888};
 static int32_t pieStEcho[4];
+static int16_t pieStW100[8] __attribute__((aligned(16))) = {100, 100, 100, 100, 100, 100, 100, 100};
+static int16_t pieStWn100[8] __attribute__((aligned(16))) = {-100, -100, -100, -100, -100, -100, -100, -100};
+static int16_t pieStC500[2] __attribute__((aligned(16))) = {500, 0};
 static int16_t pieStX[8] __attribute__((aligned(16)));
 static int16_t pieStOut[4][8] __attribute__((aligned(16)));
 static int pieStSar = -1;
@@ -508,6 +540,15 @@ void pieProbeRunStaged(void (*emit)(const char*)) {
   snprintf(buf, sizeof(buf), "pie5: st8 out=%d,%d,%d,%d (want 1111,2222,3333,4444)",
            pieStEcho[0] & 0xffff, pieStEcho[1] & 0xffff, pieStEcho[2] & 0xffff, pieStEcho[3] & 0xffff);
   emit(buf);
+  emit("pie6: st9 — color-pass sequence standalone");
+  pieProbeSt9(pieStW100, pieStC500, pieStX, pieConsts);
+  snprintf(buf, sizeof(buf), "pie6: st9a out=%d,%d,%d,%d,%d,%d,%d,%d (want 48 x8)",
+           pieStX[0], pieStX[1], pieStX[2], pieStX[3], pieStX[4], pieStX[5], pieStX[6], pieStX[7]);
+  emit(buf);
+  pieProbeSt9(pieStWn100, pieStC500, pieStX, pieConsts);
+  snprintf(buf, sizeof(buf), "pie6: st9b out=%d,%d,%d,%d,%d,%d,%d,%d (want 0 x8)",
+           pieStX[0], pieStX[1], pieStX[2], pieStX[3], pieStX[4], pieStX[5], pieStX[6], pieStX[7]);
+  emit(buf);
   snprintf(buf, sizeof(buf), "pie5: outB=%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
            pieOutB[0], pieOutB[1], pieOutB[2], pieOutB[3], pieOutB[4], pieOutB[5], pieOutB[6],
            pieOutB[7], pieOutB[8], pieOutB[9], pieOutB[10], pieOutB[11]);
@@ -534,6 +575,25 @@ void pieProbeRunStaged(void (*emit)(const char*)) {
            maxd, pieOutB[0], pieOutB[1], pieOutB[2], pieOutB[3], pieOutB[4], pieOutB[5],
            pieOutB[6], pieOutB[7], pieOutB[8], pieOutB[9], pieOutB[10], pieOutB[11]);
   emit(buf);
+  if (maxd == 0) {
+    const int K = 4000;
+    volatile int32_t sink = 0;
+    int64_t t0 = esp_timer_get_time();
+    for (int i = 0; i < K; i++) pieProbeScalar8(pieNv, pieL, 2, pieOutA);
+    sink += pieOutA[0];
+    int64_t t1 = esp_timer_get_time();
+    for (int i = 0; i < K; i++) pieProbeAsm8NoZol(pieNv, pieL, 2, pieOutB, pieScratch, pieConsts);
+    sink += pieOutB[0];
+    int64_t t2 = esp_timer_get_time();
+    (void)sink;
+    snprintf(buf, sizeof(buf), "pie6: bench scalar=%lldus asm=%lldus cyc/iter=%lld/%lld speedup=%.2fx",
+             (long long)(t1 - t0), (long long)(t2 - t1),
+             (long long)((t1 - t0) * 240 / K), (long long)((t2 - t1) * 240 / K),
+             (t2 - t1) > 0 ? (float)(t1 - t0) / (float)(t2 - t1) : 0.0f);
+    emit(buf);
+  } else {
+    emit("pie6: bench skipped (maxdiff != 0)");
+  }
   emit("pie4: F2 begin — st4/st1 rerun after 200 NoZol calls");
   pieProbeSt4(pieStA, pieStB, pieStOut[3]);
   pieProbeSt1(pieStA, pieStB, pieStOut[0], &pieStSar);
