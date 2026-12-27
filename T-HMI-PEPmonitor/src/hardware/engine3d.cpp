@@ -3943,6 +3943,86 @@ struct BlkCtx5 {
   float stepDnU, stepDnV, stepDnW, stepDnPX, stepDnPY;
 };
 
+/* ---- B4 SIMD light phase (ESP32-S3 PIE) ----
+ * One QACC session per call — the only pattern this silicon handles reliably
+ * (multiple zero->vmulas->srcmb sessions inside ONE call corrupt
+ * deterministically; see TASK_INFO 15-perf-recovery v7/v8). Consumes BlkL5
+ * directly: int32 fields, 28-byte stride, every value fits s16 so EE.VLDBC.16
+ * reads the low half at the field's byte offset (att@0 ux@4 uy@8 uz@12
+ * rQ@16 gQ@20 bQ@24). VLDBC.16 does NOT auto-increment on the S3, so each
+ * broadcast carries its own explicit address. Ambient enters QACC as
+ * hybAmb*1024 via one VMULAS (bit-exact with scalar acc=amb; acc+=col*wgt).
+ * phase1: dots -> ndl (clamp 0..1024) -> wgt -> scratch[]. color8: ambient +
+ * per-light color*wgt accumulation -> srcmb >>10 -> clamp 0..255 -> out[]. */
+#if defined(ESP32)
+extern "C" {
+void w3dPhase1(const int16_t* nvBase, const void* blkL, int nl, int16_t* scratch, const int16_t* consts);
+void w3dColor8(const int16_t* scratch, const void* blkLc, int nl, const int16_t* ambPtr, const int16_t* consts, int16_t* out);
+}
+__asm__(
+".text\n"
+".align 4\n"
+".globl w3dPhase1\n"
+".type w3dPhase1, @function\n"
+"w3dPhase1:\n"
+"    entry   sp, 16\n"
+"    movi    a8, 10\n"
+"    wsr.sar a8\n"
+"    ee.vld.128.ip q0, a2, 16\n"
+"    ee.vld.128.ip q1, a2, 16\n"
+"    ee.vld.128.ip q2, a2, 16\n"
+"    ee.vld.128.ip q4, a6, 16\n"
+"    ee.zero.q q6\n"
+"    beqz    a4, 2f\n"
+"1:  ee.zero.qacc\n"
+"    addi    a9, a3, 4\n"
+"    ee.vldbc.16 q3, a9\n"
+"    ee.vmulas.s16.qacc q0, q3\n"
+"    addi    a9, a9, 4\n"
+"    ee.vldbc.16 q3, a9\n"
+"    ee.vmulas.s16.qacc q1, q3\n"
+"    addi    a9, a9, 4\n"
+"    ee.vldbc.16 q3, a9\n"
+"    ee.vmulas.s16.qacc q2, q3\n"
+"    ee.srcmb.s16.qacc q3, a8, 0\n"
+"    ee.vmax.s16 q3, q3, q6\n"
+"    ee.vmin.s16 q3, q3, q4\n"
+"    ee.vldbc.16 q7, a3\n"
+"    ee.vmul.s16 q5, q3, q7\n"
+"    ee.vst.128.ip q5, a5, 16\n"
+"    addi    a3, a3, 28\n"
+"    addi    a4, a4, -1\n"
+"    bnez    a4, 1b\n"
+"2:  retw\n"
+".align 4\n"
+".globl w3dColor8\n"
+".type w3dColor8, @function\n"
+"w3dColor8:\n"
+"    entry   sp, 16\n"
+"    movi    a8, 10\n"
+"    wsr.sar a8\n"
+"    ee.zero.q q6\n"
+"    addi    a9, a6, 16\n"
+"    ee.vld.128.ip q4, a9, 16\n"
+"    ee.vldbc.16 q3, a5\n"
+"    ee.vldbc.16 q7, a6\n"
+"    ee.zero.qacc\n"
+"    ee.vmulas.s16.qacc q3, q7\n"
+"    beqz    a4, 2f\n"
+"1:  ee.vld.128.ip q5, a2, 16\n"
+"    ee.vldbc.16 q3, a3\n"
+"    ee.vmulas.s16.qacc q5, q3\n"
+"    addi    a3, a3, 28\n"
+"    addi    a4, a4, -1\n"
+"    bnez    a4, 1b\n"
+"2:  ee.srcmb.s16.qacc q3, a8, 0\n"
+"    ee.vmax.s16 q3, q3, q6\n"
+"    ee.vmin.s16 q3, q3, q4\n"
+"    ee.vst.128.ip q3, a7, 16\n"
+"    retw\n"
+);
+#endif
+
 
 static __attribute__((noinline)) void fillBlock2x2Sum5(const BlkCtx5& c) {
   /* 2x2 block fill — whole light sum shared per block (block-representative
