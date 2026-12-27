@@ -4939,11 +4939,10 @@ static __attribute__((noinline)) void fillBlock4x4PosNr2(const BlkCtx5& c) {
     while (xb <= xbN) {
       /* Sample the shared light at a center pixel (row 1, col xb+1) instead
        * of the corner: position error stays symmetric inside the block. */
-      float sw0 = cur[1][0] + delta[1][0];
-      float sw1 = cur[1][1] + delta[1][1];
-      float sw2 = cur[1][2] + delta[1][2];
-      float sw3 = cur[1][3] + delta[1][3];
-      float sw4 = cur[1][4] + delta[1][4];
+      int32_t cOff = xb + 1 - px0[1];
+      float sw2 = seed[1][2] + (float)cOff * delta[1][2];
+      float sw3 = seed[1][3] + (float)cOff * delta[1][3];
+      float sw4 = seed[1][4] + (float)cOff * delta[1][4];
       float f0 = (sw2 > 1e-12f) ? fastRecip3D2(sw2) : 0.0f;
       int32_t xQ5 = clamp3DI((int32_t)(sw3 * f0 * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
       int32_t yQ5 = clamp3DI((int32_t)(sw4 * f0 * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
@@ -4997,8 +4996,8 @@ static __attribute__((noinline)) void fillBlock4x4PosNr2(const BlkCtx5& c) {
       for (int32_t r = 0; r < 4; r++) {
         uint16_t* row = rowP[r];
         uint16_t* zrow = zrowP[r];
-        float cu0 = cur[r][0], cu1 = cur[r][1], cu2 = cur[r][2], cu3 = cur[r][3], cu4 = cur[r][4];
-        float cd0 = delta[r][0], cd1 = delta[r][1], cd2 = delta[r][2], cd3 = delta[r][3], cd4 = delta[r][4];
+        float cu0 = cur[r][0], cu1 = cur[r][1], cu2 = cur[r][2];
+        float cd0 = delta[r][0], cd1 = delta[r][1], cd2 = delta[r][2];
         for (int32_t c = 0; c < 4; c++) {
           int32_t x = xb + c;
           float f = (cu2 > 1e-12f) ? fastRecip3D2(cu2) : 0.0f;
@@ -5037,14 +5036,19 @@ static __attribute__((noinline)) void fillBlock4x4PosNr2(const BlkCtx5& c) {
               OVERDRAW_COUNT(row, x);
             }
           }
-          cu0 += cd0; cu1 += cd1; cu2 += cd2; cu3 += cd3; cu4 += cd4;
+          cu0 += cd0; cu1 += cd1; cu2 += cd2;
         }
-        cur[r][0] = cu0; cur[r][1] = cu1; cur[r][2] = cu2; cur[r][3] = cu3; cur[r][4] = cu4;
+        cur[r][0] = cu0; cur[r][1] = cu1; cur[r][2] = cu2;
       }
       xb += 4;
     }
     for (int32_t r = 0; r < 4; r++) {
-      if (xbN + 4 <= px1[r]) fillFull5(rowP[r], zrowP[r], xbN + 4, px1[r], cur[r], delta[r]);
+      if (xbN + 4 <= px1[r]) {
+        float tOff = (float)(xbN + 4 - px0[r]);
+        cur[r][3] = seed[r][3] + tOff * delta[r][3];
+        cur[r][4] = seed[r][4] + tOff * delta[r][4];
+        fillFull5(rowP[r], zrowP[r], xbN + 4, px1[r], cur[r], delta[r]);
+      }
     }
     sy += 4;
   }
@@ -5291,11 +5295,10 @@ static __attribute__((noinline)) void fillBlock4x4Pos5(const BlkCtx5& c) {
     while (xb <= xbN) {
       /* Sample the shared light at a center pixel (row 1, col xb+1) instead
        * of the corner: position error stays symmetric inside the block. */
-      float sw0 = cur[1][0] + delta[1][0];
-      float sw1 = cur[1][1] + delta[1][1];
-      float sw2 = cur[1][2] + delta[1][2];
-      float sw3 = cur[1][3] + delta[1][3];
-      float sw4 = cur[1][4] + delta[1][4];
+      int32_t cOff = xb + 1 - px0[1];
+      float sw2 = seed[1][2] + (float)cOff * delta[1][2];
+      float sw3 = seed[1][3] + (float)cOff * delta[1][3];
+      float sw4 = seed[1][4] + (float)cOff * delta[1][4];
       float f0 = (sw2 > 1e-12f) ? fastRecip3D(sw2) : 0.0f;
       int32_t xQ5 = clamp3DI((int32_t)(sw3 * f0 * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
       int32_t yQ5 = clamp3DI((int32_t)(sw4 * f0 * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
@@ -5349,8 +5352,8 @@ static __attribute__((noinline)) void fillBlock4x4Pos5(const BlkCtx5& c) {
       for (int32_t r = 0; r < 4; r++) {
         uint16_t* row = rowP[r];
         uint16_t* zrow = zrowP[r];
-        float cu0 = cur[r][0], cu1 = cur[r][1], cu2 = cur[r][2], cu3 = cur[r][3], cu4 = cur[r][4];
-        float cd0 = delta[r][0], cd1 = delta[r][1], cd2 = delta[r][2], cd3 = delta[r][3], cd4 = delta[r][4];
+        float cu0 = cur[r][0], cu1 = cur[r][1], cu2 = cur[r][2];
+        float cd0 = delta[r][0], cd1 = delta[r][1], cd2 = delta[r][2];
         for (int32_t c = 0; c < 4; c++) {
           int32_t x = xb + c;
           float f = (cu2 > 1e-12f) ? fastRecip3D(cu2) : 0.0f;
@@ -5389,14 +5392,19 @@ static __attribute__((noinline)) void fillBlock4x4Pos5(const BlkCtx5& c) {
               OVERDRAW_COUNT(row, x);
             }
           }
-          cu0 += cd0; cu1 += cd1; cu2 += cd2; cu3 += cd3; cu4 += cd4;
+          cu0 += cd0; cu1 += cd1; cu2 += cd2;
         }
-        cur[r][0] = cu0; cur[r][1] = cu1; cur[r][2] = cu2; cur[r][3] = cu3; cur[r][4] = cu4;
+        cur[r][0] = cu0; cur[r][1] = cu1; cur[r][2] = cu2;
       }
       xb += 4;
     }
     for (int32_t r = 0; r < 4; r++) {
-      if (xbN + 4 <= px1[r]) fillFull5(rowP[r], zrowP[r], xbN + 4, px1[r], cur[r], delta[r]);
+      if (xbN + 4 <= px1[r]) {
+        float tOff = (float)(xbN + 4 - px0[r]);
+        cur[r][3] = seed[r][3] + tOff * delta[r][3];
+        cur[r][4] = seed[r][4] + tOff * delta[r][4];
+        fillFull5(rowP[r], zrowP[r], xbN + 4, px1[r], cur[r], delta[r]);
+      }
     }
     sy += 4;
   }

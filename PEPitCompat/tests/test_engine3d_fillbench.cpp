@@ -12,6 +12,7 @@
 #include "catch_amalgamated.hpp"
 
 #include <chrono>
+#include <fstream>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -110,5 +111,25 @@ TEST_CASE("engine3d fillbench: B5 (2-iter NR) vs B3 full-frame diff on dragon", 
         CHECK(st.diffPx * 100 < 320 * 240);  // measured: 0.033% / 0.014%
     }
     setWorld3DNormalFilter3D(false);
+    resetWorld3D();
+}
+
+TEST_CASE("engine3d fillbench: B3 dragon snapshot dump (regression baseline)", "[fillbench][.disabled]") {
+    dragon_scene::seedSd("engine3d_fillbench_dump");
+    dragon_scene::buildDragonScene(true);
+    setShadingMode3D(SHADING3D_PERPIXEL);
+    setLightBlockMode3D(4, 4, true);
+    initSDLBuffer();
+    REQUIRE(sdl_tft_buffer != nullptr);
+    updateWorld3D();
+    drawWorld3D();
+    std::ofstream out("/tmp/opencode/b3_dump.bin", std::ios::binary);
+    if (!out.is_open()) SKIP("dump path /tmp/opencode unavailable");
+    out.write((const char*)sdl_tft_buffer, 320 * 240 * 2);
+    out.close();
+    printf("dumped B3 dragon frame to /tmp/opencode/b3_dump.bin\n");
+    int litDump = 0;
+    for (int i = 0; i < 320 * 240; i++) if (sdl_tft_buffer[i]) litDump++;
+    CHECK(litDump > 1000);
     resetWorld3D();
 }
