@@ -327,6 +327,74 @@ __asm__(
 "    ee.vmin.s16 q3, q3, q4\n"
 "    ee.vst.128.ip q3, a4, 16\n"
 "    retw\n"
+/* st10: TWO-light color accumulation standalone (the untested gap): zero,
+ * wgt0 x color0 MAC, wgt1 x color1 MAC, one srcmb, clamp, store.
+ * a2=wgt0, a3=wgt1, a4=colors{c0,c1}, a5=out, a6=consts(v255@+16).
+ * Real data: wgt0/wgt1 = device scr, colors = rQ L0/L1 -> want outR
+ * {255,0,255,22,4,0,10,0}. */
+".align 4\n"
+".globl pieProbeSt10\n"
+".type pieProbeSt10, @function\n"
+"pieProbeSt10:\n"
+"    entry   sp, 16\n"
+"    movi    a8, 10\n"
+"    wsr.sar a8\n"
+"    ee.zero.q q6\n"
+"    addi    a6, a6, 16\n"
+"    ee.vld.128.ip q4, a6, 16\n"
+"    ee.vld.128.ip q5, a2, 16\n"
+"    ee.vldbc.16 q7, a4\n"
+"    ee.zero.qacc\n"
+"    ee.vmulas.s16.qacc q5, q7\n"
+"    ee.vld.128.ip q5, a3, 16\n"
+"    addi    a4, a4, 2\n"
+"    ee.vldbc.16 q7, a4\n"
+"    ee.vmulas.s16.qacc q5, q7\n"
+"    ee.srcmb.s16.qacc q3, a8, 0\n"
+"    ee.vmax.s16 q3, q3, q6\n"
+"    ee.vmin.s16 q3, q3, q4\n"
+"    ee.vst.128.ip q3, a5, 16\n"
+"    retw\n"
+/* st11: TWO-pass sequence (R then G) with zero.qacc between — tests SRCMB
+ * writeback carry-over across passes. a2=wgt0, a3=wgt1, a4=colors
+ * {cR0,cR1,cG0,cG1}, a5=out(2x8), a6=consts. Real data -> want outR
+ * {255,0,255,22,4,0,10,0} + outG {76,0,76,7,0,0,3,0}. */
+".align 4\n"
+".globl pieProbeSt11\n"
+".type pieProbeSt11, @function\n"
+"pieProbeSt11:\n"
+"    entry   sp, 16\n"
+"    movi    a8, 10\n"
+"    wsr.sar a8\n"
+"    ee.zero.q q6\n"
+"    addi    a6, a6, 16\n"
+"    ee.vld.128.ip q4, a6, 16\n"
+"    ee.vld.128.ip q5, a2, 16\n"
+"    ee.vldbc.16 q7, a4\n"
+"    ee.zero.qacc\n"
+"    ee.vmulas.s16.qacc q5, q7\n"
+"    ee.vld.128.ip q5, a3, 16\n"
+"    addi    a4, a4, 2\n"
+"    ee.vldbc.16 q7, a4\n"
+"    ee.vmulas.s16.qacc q5, q7\n"
+"    ee.srcmb.s16.qacc q3, a8, 0\n"
+"    ee.vmax.s16 q3, q3, q6\n"
+"    ee.vmin.s16 q3, q3, q4\n"
+"    ee.vst.128.ip q3, a5, 16\n"
+"    ee.zero.qacc\n"
+"    ee.vld.128.ip q5, a2, 16\n"
+"    addi    a4, a4, 2\n"
+"    ee.vldbc.16 q7, a4\n"
+"    ee.vmulas.s16.qacc q5, q7\n"
+"    ee.vld.128.ip q5, a3, 16\n"
+"    addi    a4, a4, 2\n"
+"    ee.vldbc.16 q7, a4\n"
+"    ee.vmulas.s16.qacc q5, q7\n"
+"    ee.srcmb.s16.qacc q3, a8, 0\n"
+"    ee.vmax.s16 q3, q3, q6\n"
+"    ee.vmin.s16 q3, q3, q4\n"
+"    ee.vst.128.ip q3, a5, 16\n"
+"    retw\n"
 );
 #endif
 
@@ -439,6 +507,10 @@ static int32_t pieStEcho[4];
 static int16_t pieStW100[8] __attribute__((aligned(16))) = {100, 100, 100, 100, 100, 100, 100, 100};
 static int16_t pieStWn100[8] __attribute__((aligned(16))) = {-100, -100, -100, -100, -100, -100, -100, -100};
 static int16_t pieStC500[2] __attribute__((aligned(16))) = {500, 0};
+static int16_t pieStWG0[8] __attribute__((aligned(16))) = {646, 0, 646, 0, 6, 0, 0, 0};
+static int16_t pieStWG1[8] __attribute__((aligned(16))) = {193, 0, 193, 88, 0, 0, 41, 0};
+static int16_t pieStCG[4] __attribute__((aligned(16))) = {805, 262, 93, 92};
+static int16_t pieStXY[16] __attribute__((aligned(16)));
 static int16_t pieStX[8] __attribute__((aligned(16)));
 static int16_t pieStOut[4][8] __attribute__((aligned(16)));
 static int pieStSar = -1;
@@ -548,6 +620,21 @@ void pieProbeRunStaged(void (*emit)(const char*)) {
   pieProbeSt9(pieStWn100, pieStC500, pieStX, pieConsts);
   snprintf(buf, sizeof(buf), "pie6: st9b out=%d,%d,%d,%d,%d,%d,%d,%d (want 0 x8)",
            pieStX[0], pieStX[1], pieStX[2], pieStX[3], pieStX[4], pieStX[5], pieStX[6], pieStX[7]);
+  emit(buf);
+  emit("pie7: st10 — 2-light accumulation standalone (real scr wgt + real colors)");
+  pieProbeSt10(pieStWG0, pieStWG1, pieStCG, pieStX, pieConsts);
+  snprintf(buf, sizeof(buf), "pie7: st10 out=%d,%d,%d,%d,%d,%d,%d,%d (want 255,0,255,22,4,0,10,0)",
+           pieStX[0], pieStX[1], pieStX[2], pieStX[3], pieStX[4], pieStX[5], pieStX[6], pieStX[7]);
+  emit(buf);
+  emit("pie7: st11 — 2-pass R+G with zero.qacc between (writeback carry-over test)");
+  pieProbeSt11(pieStWG0, pieStWG1, pieStCG, pieStXY, pieConsts);
+  snprintf(buf, sizeof(buf), "pie7: st11 R=%d,%d,%d,%d,%d,%d,%d,%d (want 255,0,255,22,4,0,10,0)",
+           pieStXY[0], pieStXY[1], pieStXY[2], pieStXY[3], pieStXY[4], pieStXY[5],
+           pieStXY[6], pieStXY[7]);
+  emit(buf);
+  snprintf(buf, sizeof(buf), "pie7: st11 G=%d,%d,%d,%d,%d,%d,%d,%d (want 76,0,76,7,0,0,3,0)",
+           pieStXY[8], pieStXY[9], pieStXY[10], pieStXY[11], pieStXY[12], pieStXY[13],
+           pieStXY[14], pieStXY[15]);
   emit(buf);
   snprintf(buf, sizeof(buf), "pie5: outB=%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
            pieOutB[0], pieOutB[1], pieOutB[2], pieOutB[3], pieOutB[4], pieOutB[5], pieOutB[6],

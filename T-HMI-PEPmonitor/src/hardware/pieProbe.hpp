@@ -31,6 +31,10 @@ extern "C" void pieProbeSt6(const int16_t* a, const int16_t* b, int16_t* out);
 extern "C" void pieProbeSt8(const int16_t* f, int32_t* out4);
 extern "C" void pieProbeSt9(const int16_t* wgt, const int16_t* color, int16_t* out,
                             const int16_t* consts);
+extern "C" void pieProbeSt10(const int16_t* wgt0, const int16_t* wgt1, const int16_t* colors,
+                             int16_t* out, const int16_t* consts);
+extern "C" void pieProbeSt11(const int16_t* wgt0, const int16_t* wgt1, const int16_t* colors,
+                             int16_t* out2, const int16_t* consts);
 extern "C" void pieProbeEcho6(const int16_t* nv, const PieProbeLight16* L, int nl,
                               int16_t* out, int16_t* scratch, const int16_t* consts);
 #endif
