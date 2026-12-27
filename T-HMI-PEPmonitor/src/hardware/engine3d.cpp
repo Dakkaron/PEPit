@@ -254,6 +254,8 @@ static bool world3DNormalNearest3D = false;   // nm sampler: bilinear 4-texel bl
  * bodies). setLightBlockMode3D maps the (w, h, nmPerPixel) triple onto
  * these; any other combination disables blocking. */
 static int32_t g_blkMode3D = 0;
+static uint32_t g_b4SimdBatches = 0;
+static uint32_t g_b4ScalarBlocks = 0;
 
 void setLightBlockMode3D(int w, int h, bool nmPerPixel, bool simd) {
   if (w == 2 && h == 2 && !nmPerPixel) g_blkMode3D = 1;
@@ -2297,6 +2299,8 @@ void reportWorld3DFrame3D(int32_t pushUs) {
                 d.vertsTransformed / f, d.trisSubmitted / f, d.trisClipped / f, d.spans / f, d.pixels / f,
                 (double)d.pairs, d.gapPx / f, d.sensorUs / 1000.0 / f,
                 d.texMissCount / f, d.texMissBytes / f, d.texMissUs / 1000.0 / f);
+  Serial.printf("engine3d diag: blkMode=%d b4simd=%u b4fall=%u\n",
+            (int)g_blkMode3D, (unsigned)g_b4SimdBatches, (unsigned)g_b4ScalarBlocks);
   perf3DReportMs3D = now + 1000;
 }
 
@@ -5312,6 +5316,7 @@ static __attribute__((noinline)) void fillBlock4x4PosSimd5(const BlkCtx5& c) {
         blkN++;
       }
       if (dirN > 0) {
+        g_b4ScalarBlocks++;
       for (int32_t r = 0; r < 4; r++) {
         uint16_t* row = rowP[r];
         uint16_t* zrow = zrowP[r];
@@ -5371,6 +5376,7 @@ static __attribute__((noinline)) void fillBlock4x4PosSimd5(const BlkCtx5& c) {
         cur[r][0] = cu0; cur[r][1] = cu1; cur[r][2] = cu2; cur[r][3] = cu3; cur[r][4] = cu4;
       }
       } else {
+        g_b4SimdBatches++;
         /* B4: 16-px block as 2 batches of 8 (rows 0-1, rows 2-3). Compute
          * pass writes normals straight into the aligned SIMD arrays (no
          * gather); one lighting call-set per batch; apply pass stores. No
