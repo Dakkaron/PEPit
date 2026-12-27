@@ -395,6 +395,88 @@ __asm__(
 "    ee.vmin.s16 q3, q3, q4\n"
 "    ee.vst.128.ip q3, a5, 16\n"
 "    retw\n"
+/* st12: st11 + a 4-instruction gap between the R pass store and the G pass
+ * zero.qacc — tests the srcmb-writeback commit-gap hazard. Same data/wants
+ * as st11 (R {255,...} + G {76,...}). */
+".align 4\n"
+".globl pieProbeSt12\n"
+".type pieProbeSt12, @function\n"
+"pieProbeSt12:\n"
+"    entry   sp, 16\n"
+"    movi    a8, 10\n"
+"    wsr.sar a8\n"
+"    ee.zero.q q6\n"
+"    addi    a6, a6, 16\n"
+"    ee.vld.128.ip q4, a6, 16\n"
+"    ee.vld.128.ip q5, a2, 16\n"
+"    ee.vldbc.16 q7, a4\n"
+"    ee.zero.qacc\n"
+"    ee.vmulas.s16.qacc q5, q7\n"
+"    ee.vld.128.ip q5, a3, 16\n"
+"    addi    a4, a4, 2\n"
+"    ee.vldbc.16 q7, a4\n"
+"    ee.vmulas.s16.qacc q5, q7\n"
+"    ee.srcmb.s16.qacc q3, a8, 0\n"
+"    ee.vmax.s16 q3, q3, q6\n"
+"    ee.vmin.s16 q3, q3, q4\n"
+"    ee.vst.128.ip q3, a5, 16\n"
+"    movi    a7, 0\n"
+"    movi    a7, 0\n"
+"    movi    a7, 0\n"
+"    movi    a7, 0\n"
+"    ee.zero.qacc\n"
+"    ee.vld.128.ip q5, a2, 16\n"
+"    addi    a4, a4, 2\n"
+"    ee.vldbc.16 q7, a4\n"
+"    ee.vmulas.s16.qacc q5, q7\n"
+"    ee.vld.128.ip q5, a3, 16\n"
+"    addi    a4, a4, 2\n"
+"    ee.vldbc.16 q7, a4\n"
+"    ee.vmulas.s16.qacc q5, q7\n"
+"    ee.srcmb.s16.qacc q3, a8, 0\n"
+"    ee.vmax.s16 q3, q3, q6\n"
+"    ee.vmin.s16 q3, q3, q4\n"
+"    ee.vst.128.ip q3, a5, 16\n"
+"    retw\n"
+/* st13: st11 but G pass opens with a DOUBLE zero.qacc — tests whether two
+ * clears force the writeback commit. Same data/wants as st11. */
+".align 4\n"
+".globl pieProbeSt13\n"
+".type pieProbeSt13, @function\n"
+"pieProbeSt13:\n"
+"    entry   sp, 16\n"
+"    movi    a8, 10\n"
+"    wsr.sar a8\n"
+"    ee.zero.q q6\n"
+"    addi    a6, a6, 16\n"
+"    ee.vld.128.ip q4, a6, 16\n"
+"    ee.vld.128.ip q5, a2, 16\n"
+"    ee.vldbc.16 q7, a4\n"
+"    ee.zero.qacc\n"
+"    ee.vmulas.s16.qacc q5, q7\n"
+"    ee.vld.128.ip q5, a3, 16\n"
+"    addi    a4, a4, 2\n"
+"    ee.vldbc.16 q7, a4\n"
+"    ee.vmulas.s16.qacc q5, q7\n"
+"    ee.srcmb.s16.qacc q3, a8, 0\n"
+"    ee.vmax.s16 q3, q3, q6\n"
+"    ee.vmin.s16 q3, q3, q4\n"
+"    ee.vst.128.ip q3, a5, 16\n"
+"    ee.zero.qacc\n"
+"    ee.zero.qacc\n"
+"    ee.vld.128.ip q5, a2, 16\n"
+"    addi    a4, a4, 2\n"
+"    ee.vldbc.16 q7, a4\n"
+"    ee.vmulas.s16.qacc q5, q7\n"
+"    ee.vld.128.ip q5, a3, 16\n"
+"    addi    a4, a4, 2\n"
+"    ee.vldbc.16 q7, a4\n"
+"    ee.vmulas.s16.qacc q5, q7\n"
+"    ee.srcmb.s16.qacc q3, a8, 0\n"
+"    ee.vmax.s16 q3, q3, q6\n"
+"    ee.vmin.s16 q3, q3, q4\n"
+"    ee.vst.128.ip q3, a5, 16\n"
+"    retw\n"
 );
 #endif
 
@@ -635,6 +717,18 @@ void pieProbeRunStaged(void (*emit)(const char*)) {
   snprintf(buf, sizeof(buf), "pie7: st11 G=%d,%d,%d,%d,%d,%d,%d,%d (want 76,0,76,7,0,0,3,0)",
            pieStXY[8], pieStXY[9], pieStXY[10], pieStXY[11], pieStXY[12], pieStXY[13],
            pieStXY[14], pieStXY[15]);
+  emit(buf);
+  emit("pie8: st12 — st11 + 4-insn gap between passes (commit-gap hazard test)");
+  pieProbeSt12(pieStWG0, pieStWG1, pieStCG, pieStXY, pieConsts);
+  snprintf(buf, sizeof(buf), "pie8: st12 R=%d,%d,%d,%d,%d,%d,%d,%d G=%d,%d,%d,%d,%d,%d,%d,%d (want R 255,0,255,22,4,0,10,0 + G 76,0,76,7,0,0,3,0)",
+           pieStXY[0], pieStXY[1], pieStXY[2], pieStXY[3], pieStXY[4], pieStXY[5], pieStXY[6], pieStXY[7],
+           pieStXY[8], pieStXY[9], pieStXY[10], pieStXY[11], pieStXY[12], pieStXY[13], pieStXY[14], pieStXY[15]);
+  emit(buf);
+  emit("pie8: st13 — st11 + double zero.qacc before G pass");
+  pieProbeSt13(pieStWG0, pieStWG1, pieStCG, pieStXY, pieConsts);
+  snprintf(buf, sizeof(buf), "pie8: st13 R=%d,%d,%d,%d,%d,%d,%d,%d G=%d,%d,%d,%d,%d,%d,%d,%d (want same)",
+           pieStXY[0], pieStXY[1], pieStXY[2], pieStXY[3], pieStXY[4], pieStXY[5], pieStXY[6], pieStXY[7],
+           pieStXY[8], pieStXY[9], pieStXY[10], pieStXY[11], pieStXY[12], pieStXY[13], pieStXY[14], pieStXY[15]);
   emit(buf);
   snprintf(buf, sizeof(buf), "pie5: outB=%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
            pieOutB[0], pieOutB[1], pieOutB[2], pieOutB[3], pieOutB[4], pieOutB[5], pieOutB[6],
