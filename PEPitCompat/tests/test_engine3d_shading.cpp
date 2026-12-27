@@ -438,7 +438,7 @@ TEST_CASE("engine3d: lit planes shade per-pixel with their own normal map", "[en
     resetWorld3D();
 }
 
-TEST_CASE("engine3d: hardcoded block lighting (2x2 sum / 3x3+4x4 pos-share) stays within tolerance of per-pixel", "[engine3d][shading]") {
+TEST_CASE("engine3d: hardcoded block lighting (2x2 sum / 3x3+4x4 pos-share / 4x4 SIMD-batched) stays within tolerance of per-pixel", "[engine3d][shading]") {
     std::filesystem::path root = makeSdRoot("shading_blocks");
     writeSdFile(root, "gfx/solid64.bmp", makeBmp24(64, 64, solidColor));
 
@@ -463,10 +463,10 @@ TEST_CASE("engine3d: hardcoded block lighting (2x2 sum / 3x3+4x4 pos-share) stay
     uint16_t base[9];
     for (int i = 0; i < 9; i++) base[i] = d.pixel(probeX[i], probeY[i]);
 
-    struct Cfg { int w, h; bool nmPx; int tol; };
-    const Cfg cfgs[] = {{2, 2, false, 1}, {3, 3, true, 2}, {4, 4, true, 3}};
+    struct Cfg { int w, h; bool nmPx; int tol; bool simd; };
+    const Cfg cfgs[] = {{2, 2, false, 1, false}, {3, 3, true, 2, false}, {4, 4, true, 3, false}, {4, 4, true, 3, true}};
     for (const Cfg& c : cfgs) {
-      setLightBlockMode3D(c.w, c.h, c.nmPx);
+      setLightBlockMode3D(c.w, c.h, c.nmPx, c.simd);
       d.render();
       for (int i = 0; i < 9; i++) {
         uint16_t p = d.pixel(probeX[i], probeY[i]);
