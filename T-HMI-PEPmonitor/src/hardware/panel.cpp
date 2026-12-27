@@ -279,13 +279,13 @@ static bool i80InitBus() {
   if (!i80DoneSem) i80DoneSem = xSemaphoreCreateCounting(16, 0); // one credit per completed chunk
   if (!i80DoneSem) { Serial.println("panel i80: done semaphore alloc failed"); return false; }
   esp_lcd_i80_bus_config_t bus_cfg = {};
-  bus_cfg.dc_gpio_num = PANEL_DC;
-  bus_cfg.wr_gpio_num = PANEL_WR;
+  bus_cfg.dc_gpio_num = (gpio_num_t)PANEL_DC;
+  bus_cfg.wr_gpio_num = (gpio_num_t)PANEL_WR;
   bus_cfg.clk_src = LCD_CLK_SRC_DEFAULT;
   bus_cfg.bus_width = 8;
   bus_cfg.max_transfer_bytes = I80_MAX_CHUNK;
   const int dataPins[8] = { PANEL_D0, PANEL_D1, PANEL_D2, PANEL_D3, PANEL_D4, PANEL_D5, PANEL_D6, PANEL_D7 };
-  for (int i = 0; i < 8; i++) bus_cfg.data_gpio_nums[i] = dataPins[i];
+  for (int i = 0; i < 8; i++) bus_cfg.data_gpio_nums[i] = (gpio_num_t)dataPins[i];
   esp_err_t err = esp_lcd_new_i80_bus(&bus_cfg, &i80Bus);
   i80RoutePins(false); // bus creation ends by routing the pads to peripheral signals; restore so bit-banging works no matter what
   if (err != ESP_OK) {
@@ -294,7 +294,7 @@ static bool i80InitBus() {
     return false;
   }
   esp_lcd_panel_io_i80_config_t io_cfg = {};
-  io_cfg.cs_gpio_num = -1;            // CS stays under manual control
+  io_cfg.cs_gpio_num = (gpio_num_t)-1; // CS stays under manual control
   io_cfg.pclk_hz = I80_PCLK_HZ;
   io_cfg.trans_queue_depth = 2;       // lets the CPU keep one chunk queued ahead of the DMA
   io_cfg.on_color_trans_done = i80TransDoneCb;
