@@ -483,7 +483,7 @@ if SetLightBlockMode then
   DrawRect(blockTapZone[1], blockTapZone[2], blockTapZone[3], blockTapZone[4], rgb(96, 96, 104))
   SetTextColor(rgb(255, 200, 120))
   SetTextSize(1)
-  DrawString(blockTest == 0 and "B1" or (blockTest == 1 and "B3" or "B4"), blockTapZone[1] + 6, blockTapZone[2] + 4)
+  DrawString(blockTest == 0 and "B1" or (blockTest == 1 and "B3" or (blockTest == 2 and "B4" or "B5")), blockTapZone[1] + 6, blockTapZone[2] + 4)
 end
 
 if DEBUG then
