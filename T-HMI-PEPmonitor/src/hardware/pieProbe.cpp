@@ -477,6 +477,69 @@ __asm__(
 "    ee.vmin.s16 q3, q3, q4\n"
 "    ee.vst.128.ip q3, a5, 16\n"
 "    retw\n"
+/* v9: restructured light phase — ONE QACC session per call, the pattern the
+ * silicon handles reliably (st9->st10 proved cross-call correctness).
+ * phase1: dots -> wgt[] (per-light sessions, the proven phase-1 pattern).
+ * color8: ONE channel's accumulation (zero -> per-light vmulas -> srcmb ->
+ * clamp -> store). The runner calls color8 three times (R/G/B via chOff
+ * 8/10/12), each a fresh single-session call. NoZol throughout. */
+".align 4\n"
+".globl pieProbePhase1\n"
+".type pieProbePhase1, @function\n"
+"pieProbePhase1:\n"
+"    entry   sp, 16\n"
+"    movi    a8, 10\n"
+"    wsr.sar a8\n"
+"    ee.vld.128.ip q0, a2, 16\n"
+"    ee.vld.128.ip q1, a2, 16\n"
+"    ee.vld.128.ip q2, a2, 16\n"
+"    ee.vld.128.ip q4, a6, 16\n"
+"    ee.zero.q q6\n"
+"    beqz    a4, 2f\n"
+"1:  ee.zero.qacc\n"
+"    ee.vldbc.16 q3, a3\n"
+"    ee.vmulas.s16.qacc q0, q3\n"
+"    addi    a3, a3, 2\n"
+"    ee.vldbc.16 q3, a3\n"
+"    ee.vmulas.s16.qacc q1, q3\n"
+"    addi    a3, a3, 2\n"
+"    ee.vldbc.16 q3, a3\n"
+"    ee.vmulas.s16.qacc q2, q3\n"
+"    addi    a3, a3, 2\n"
+"    ee.srcmb.s16.qacc q3, a8, 0\n"
+"    ee.vmax.s16 q3, q3, q6\n"
+"    ee.vmin.s16 q3, q3, q4\n"
+"    ee.vldbc.16 q7, a3\n"
+"    ee.vmul.s16 q5, q3, q7\n"
+"    ee.vst.128.ip q5, a5, 16\n"
+"    addi    a3, a3, 10\n"
+"    addi    a4, a4, -1\n"
+"    bnez    a4, 1b\n"
+"2:  retw\n"
+".align 4\n"
+".globl pieProbeColor8\n"
+".type pieProbeColor8, @function\n"
+"pieProbeColor8:\n"
+"    entry   sp, 16\n"
+"    movi    a8, 10\n"
+"    wsr.sar a8\n"
+"    ee.zero.q q6\n"
+"    addi    a7, a7, 16\n"
+"    ee.vld.128.ip q4, a7, 16\n"
+"    add     a3, a3, a5\n"
+"    ee.zero.qacc\n"
+"    beqz    a4, 2f\n"
+"1:  ee.vld.128.ip q5, a2, 16\n"
+"    ee.vldbc.16 q7, a3\n"
+"    ee.vmulas.s16.qacc q5, q7\n"
+"    addi    a3, a3, 16\n"
+"    addi    a4, a4, -1\n"
+"    bnez    a4, 1b\n"
+"2:  ee.srcmb.s16.qacc q3, a8, 0\n"
+"    ee.vmax.s16 q3, q3, q6\n"
+"    ee.vmin.s16 q3, q3, q4\n"
+"    ee.vst.128.ip q3, a6, 16\n"
+"    retw\n"
 );
 #endif
 
@@ -660,91 +723,24 @@ void pieProbeRunStaged(void (*emit)(const char*)) {
   snprintf(buf, sizeof(buf), "pie4: st6 out=%d,%d,%d,%d,%d,%d,%d,%d (want 1024,512,256,100,-1024,1023,700,512)",
            pieStX[0], pieStX[1], pieStX[2], pieStX[3], pieStX[4], pieStX[5], pieStX[6], pieStX[7]);
   emit(buf);
-  emit("pie4: F1' begin — 200x NoZol kernel, interrupts ON, guards per call");
+  emit("pie9: st10 — single-session 2-light proof (real data)");
+  pieProbeSt10(pieStWG0, pieStWG1, pieStCG, pieStX, pieConsts);
+  snprintf(buf, sizeof(buf), "pie9: st10 out=%d,%d,%d,%d,%d,%d,%d,%d (want 255,0,255,22,4,0,10,0)",
+           pieStX[0], pieStX[1], pieStX[2], pieStX[3], pieStX[4], pieStX[5], pieStX[6], pieStX[7]);
+  emit(buf);
+  emit("pie9: restructured — phase1 + 3x color8 (one QACC session per call)");
   pieProbeFillData(2);
   pieProbeScalar8(pieNv, pieL, 2, pieOutA);
-  int firstBad = -1, badCount = 0;
-  for (int it = 0; it < 200; it++) {
-    pieGuardFill();
-    pieProbeAsm8NoZol(pieNv, pieL, 2, pieOutB, pieScratch, pieConsts);
-    int g = pieGuardCheck();
-    if (g >= 0) {
-      if (firstBad < 0) firstBad = g;
-      badCount++;
-    }
-  }
-  snprintf(buf, sizeof(buf), "pie4: F1' done firstBad=%d badCount=%d/200", firstBad, badCount);
-  emit(buf);
-  emit("pie5: dumps — scr(wgt L0|L1) / outB(asm) / outA(scalar)");
-  snprintf(buf, sizeof(buf), "pie5: scr=%d,%d,%d,%d,%d,%d,%d,%d | %d,%d,%d,%d,%d,%d,%d,%d",
-           pieScratch[0], pieScratch[1], pieScratch[2], pieScratch[3], pieScratch[4], pieScratch[5],
-           pieScratch[6], pieScratch[7], pieScratch[8], pieScratch[9], pieScratch[10], pieScratch[11],
+  pieGuardFill();
+  pieProbePhase1(pieNv, pieL, 2, pieScratch, pieConsts);
+  pieProbeColor8(pieScratch, pieL, 2, 8, pieOutB, pieConsts);
+  pieProbeColor8(pieScratch, pieL, 2, 10, pieOutB + 8, pieConsts);
+  pieProbeColor8(pieScratch, pieL, 2, 12, pieOutB + 16, pieConsts);
+  snprintf(buf, sizeof(buf), "pie9: guards firstBad=%d scr=%d,%d,%d,%d,%d,%d,%d,%d | %d,%d,%d,%d,%d,%d,%d,%d",
+           pieGuardCheck(), pieScratch[0], pieScratch[1], pieScratch[2], pieScratch[3],
+           pieScratch[4], pieScratch[5], pieScratch[6], pieScratch[7],
+           pieScratch[8], pieScratch[9], pieScratch[10], pieScratch[11],
            pieScratch[12], pieScratch[13], pieScratch[14], pieScratch[15]);
-  emit(buf);
-  emit("pie5: echo6 — 6-arg delivery (want pieNv, pieL, 2, pieOutB, pieScratch, pieConsts)");
-  pieProbeEcho6(pieNv, pieL, 2, pieOutB, pieScratch, pieConsts);
-  {
-    const int32_t* eb = (const int32_t*)pieScratch;
-    snprintf(buf, sizeof(buf), "pie5: echo6 a2=%08x a3=%08x a4=%d a5=%08x a6=%08x a7=%08x",
-             (unsigned)eb[0], (unsigned)eb[1], eb[2], (unsigned)eb[3], (unsigned)eb[4], (unsigned)eb[5]);
-    emit(buf);
-  }
-  emit("pie5: st8 — VLDBC.16 chaining");
-  pieProbeSt8(pieStF, pieStEcho);
-  snprintf(buf, sizeof(buf), "pie5: st8 out=%d,%d,%d,%d (want 1111,2222,3333,4444)",
-           pieStEcho[0] & 0xffff, pieStEcho[1] & 0xffff, pieStEcho[2] & 0xffff, pieStEcho[3] & 0xffff);
-  emit(buf);
-  emit("pie6: st9 — color-pass sequence standalone");
-  pieProbeSt9(pieStW100, pieStC500, pieStX, pieConsts);
-  snprintf(buf, sizeof(buf), "pie6: st9a out=%d,%d,%d,%d,%d,%d,%d,%d (want 48 x8)",
-           pieStX[0], pieStX[1], pieStX[2], pieStX[3], pieStX[4], pieStX[5], pieStX[6], pieStX[7]);
-  emit(buf);
-  pieProbeSt9(pieStWn100, pieStC500, pieStX, pieConsts);
-  snprintf(buf, sizeof(buf), "pie6: st9b out=%d,%d,%d,%d,%d,%d,%d,%d (want 0 x8)",
-           pieStX[0], pieStX[1], pieStX[2], pieStX[3], pieStX[4], pieStX[5], pieStX[6], pieStX[7]);
-  emit(buf);
-  emit("pie7: st10 — 2-light accumulation standalone (real scr wgt + real colors)");
-  pieProbeSt10(pieStWG0, pieStWG1, pieStCG, pieStX, pieConsts);
-  snprintf(buf, sizeof(buf), "pie7: st10 out=%d,%d,%d,%d,%d,%d,%d,%d (want 255,0,255,22,4,0,10,0)",
-           pieStX[0], pieStX[1], pieStX[2], pieStX[3], pieStX[4], pieStX[5], pieStX[6], pieStX[7]);
-  emit(buf);
-  emit("pie7: st11 — 2-pass R+G with zero.qacc between (writeback carry-over test)");
-  pieProbeSt11(pieStWG0, pieStWG1, pieStCG, pieStXY, pieConsts);
-  snprintf(buf, sizeof(buf), "pie7: st11 R=%d,%d,%d,%d,%d,%d,%d,%d (want 255,0,255,22,4,0,10,0)",
-           pieStXY[0], pieStXY[1], pieStXY[2], pieStXY[3], pieStXY[4], pieStXY[5],
-           pieStXY[6], pieStXY[7]);
-  emit(buf);
-  snprintf(buf, sizeof(buf), "pie7: st11 G=%d,%d,%d,%d,%d,%d,%d,%d (want 76,0,76,7,0,0,3,0)",
-           pieStXY[8], pieStXY[9], pieStXY[10], pieStXY[11], pieStXY[12], pieStXY[13],
-           pieStXY[14], pieStXY[15]);
-  emit(buf);
-  emit("pie8: st12 — st11 + 4-insn gap between passes (commit-gap hazard test)");
-  pieProbeSt12(pieStWG0, pieStWG1, pieStCG, pieStXY, pieConsts);
-  snprintf(buf, sizeof(buf), "pie8: st12 R=%d,%d,%d,%d,%d,%d,%d,%d G=%d,%d,%d,%d,%d,%d,%d,%d (want R 255,0,255,22,4,0,10,0 + G 76,0,76,7,0,0,3,0)",
-           pieStXY[0], pieStXY[1], pieStXY[2], pieStXY[3], pieStXY[4], pieStXY[5], pieStXY[6], pieStXY[7],
-           pieStXY[8], pieStXY[9], pieStXY[10], pieStXY[11], pieStXY[12], pieStXY[13], pieStXY[14], pieStXY[15]);
-  emit(buf);
-  emit("pie8: st13 — st11 + double zero.qacc before G pass");
-  pieProbeSt13(pieStWG0, pieStWG1, pieStCG, pieStXY, pieConsts);
-  snprintf(buf, sizeof(buf), "pie8: st13 R=%d,%d,%d,%d,%d,%d,%d,%d G=%d,%d,%d,%d,%d,%d,%d,%d (want same)",
-           pieStXY[0], pieStXY[1], pieStXY[2], pieStXY[3], pieStXY[4], pieStXY[5], pieStXY[6], pieStXY[7],
-           pieStXY[8], pieStXY[9], pieStXY[10], pieStXY[11], pieStXY[12], pieStXY[13], pieStXY[14], pieStXY[15]);
-  emit(buf);
-  snprintf(buf, sizeof(buf), "pie5: outB=%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
-           pieOutB[0], pieOutB[1], pieOutB[2], pieOutB[3], pieOutB[4], pieOutB[5], pieOutB[6],
-           pieOutB[7], pieOutB[8], pieOutB[9], pieOutB[10], pieOutB[11]);
-  emit(buf);
-  snprintf(buf, sizeof(buf), "pie5: outB2=%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
-           pieOutB[12], pieOutB[13], pieOutB[14], pieOutB[15], pieOutB[16], pieOutB[17], pieOutB[18],
-           pieOutB[19], pieOutB[20], pieOutB[21], pieOutB[22], pieOutB[23]);
-  emit(buf);
-  snprintf(buf, sizeof(buf), "pie5: outA=%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
-           pieOutA[0], pieOutA[1], pieOutA[2], pieOutA[3], pieOutA[4], pieOutA[5], pieOutA[6],
-           pieOutA[7], pieOutA[8], pieOutA[9], pieOutA[10], pieOutA[11]);
-  emit(buf);
-  snprintf(buf, sizeof(buf), "pie5: outA2=%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
-           pieOutA[12], pieOutA[13], pieOutA[14], pieOutA[15], pieOutA[16], pieOutA[17], pieOutA[18],
-           pieOutA[19], pieOutA[20], pieOutA[21], pieOutA[22], pieOutA[23]);
   emit(buf);
   int32_t maxd = 0;
   for (int i = 0; i < 24; i++) {
@@ -752,9 +748,11 @@ void pieProbeRunStaged(void (*emit)(const char*)) {
     if (d < 0) d = -d;
     if (d > maxd) maxd = d;
   }
-  snprintf(buf, sizeof(buf), "pie4: F1' maxdiff=%d outB0-11=%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
+  snprintf(buf, sizeof(buf), "pie9: maxdiff=%d outB=%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
            maxd, pieOutB[0], pieOutB[1], pieOutB[2], pieOutB[3], pieOutB[4], pieOutB[5],
-           pieOutB[6], pieOutB[7], pieOutB[8], pieOutB[9], pieOutB[10], pieOutB[11]);
+           pieOutB[6], pieOutB[7], pieOutB[8], pieOutB[9], pieOutB[10], pieOutB[11],
+           pieOutB[12], pieOutB[13], pieOutB[14], pieOutB[15], pieOutB[16], pieOutB[17],
+           pieOutB[18], pieOutB[19], pieOutB[20], pieOutB[21], pieOutB[22], pieOutB[23]);
   emit(buf);
   if (maxd == 0) {
     const int K = 4000;
@@ -763,32 +761,24 @@ void pieProbeRunStaged(void (*emit)(const char*)) {
     for (int i = 0; i < K; i++) pieProbeScalar8(pieNv, pieL, 2, pieOutA);
     sink += pieOutA[0];
     int64_t t1 = esp_timer_get_time();
-    for (int i = 0; i < K; i++) pieProbeAsm8NoZol(pieNv, pieL, 2, pieOutB, pieScratch, pieConsts);
+    for (int i = 0; i < K; i++) {
+      pieProbePhase1(pieNv, pieL, 2, pieScratch, pieConsts);
+      pieProbeColor8(pieScratch, pieL, 2, 8, pieOutB, pieConsts);
+      pieProbeColor8(pieScratch, pieL, 2, 10, pieOutB + 8, pieConsts);
+      pieProbeColor8(pieScratch, pieL, 2, 12, pieOutB + 16, pieConsts);
+    }
     sink += pieOutB[0];
     int64_t t2 = esp_timer_get_time();
     (void)sink;
-    snprintf(buf, sizeof(buf), "pie6: bench scalar=%lldus asm=%lldus cyc/iter=%lld/%lld speedup=%.2fx",
+    snprintf(buf, sizeof(buf), "pie9: bench scalar=%lldus simd=%lldus cyc/iter=%lld/%lld speedup=%.2fx",
              (long long)(t1 - t0), (long long)(t2 - t1),
              (long long)((t1 - t0) * 240 / K), (long long)((t2 - t1) * 240 / K),
              (t2 - t1) > 0 ? (float)(t1 - t0) / (float)(t2 - t1) : 0.0f);
     emit(buf);
   } else {
-    emit("pie6: bench skipped (maxdiff != 0)");
+    emit("pie9: bench skipped (maxdiff != 0)");
   }
-  emit("pie4: F2 begin — st4/st1 rerun after 200 NoZol calls");
-  pieProbeSt4(pieStA, pieStB, pieStOut[3]);
-  pieProbeSt1(pieStA, pieStB, pieStOut[0], &pieStSar);
-  snprintf(buf, sizeof(buf), "pie4: F2 st4=%d,%d,%d,%d,%d,%d,%d,%d st1=%d,%d,%d,%d,%d,%d,%d,%d sar=%d",
-           pieStOut[3][0], pieStOut[3][1], pieStOut[3][2], pieStOut[3][3], pieStOut[3][4],
-           pieStOut[3][5], pieStOut[3][6], pieStOut[3][7],
-           pieStOut[0][0], pieStOut[0][1], pieStOut[0][2], pieStOut[0][3], pieStOut[0][4],
-           pieStOut[0][5], pieStOut[0][6], pieStOut[0][7], pieStSar);
-  emit(buf);
-  UBaseType_t hw = uxTaskGetStackHighWaterMark(NULL);
-  snprintf(buf, sizeof(buf), "pie4: stack high-water=%u (x4=%u bytes free at peak)",
-           (unsigned)hw, (unsigned)(hw * 4));
-  emit(buf);
-  emit("pie4: v4 done");
+  emit("pie9: v9 done");
 #else
   (void)emit;
 #endif
