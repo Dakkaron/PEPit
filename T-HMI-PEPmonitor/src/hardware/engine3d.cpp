@@ -674,7 +674,7 @@ static inline float emissiveLight3D(int16_t entityValue, uint8_t meshValue) {
  * bit-hack seed plus Newton iterations below keep the hot path entirely in
  * FPU instructions. The bit view uses a union pun because the memcpy idiom is
  * not equivalent on this target — Xtensa -Os emits real memcpy calls.
- * Worst-case relative error over 0.001..3000: 1.6e-6 (reciprocal),
+ * Worst-case relative error over 0.001..3000: 1.8e-7 (reciprocal),
  * 4.7e-6 (reciprocal sqrt) — below RGB565 resolution.
  */
 union FloatBits32 { float f; uint32_t u; };
@@ -684,7 +684,7 @@ static inline float fastRecip3D(float x) {
   b.f = x;
   uint32_t exponent = (b.u >> 23) & 0xFF;
   if (exponent == 0 || exponent >= 254) return 1.0f / x; // zero, denormal, inf, nan
-  b.u = 0x7ED00000u - b.u;
+  b.u = 0x7EF311C2u - b.u;
   float y = b.f;
   y *= 2.0f - x * y;
   y *= 2.0f - x * y;
