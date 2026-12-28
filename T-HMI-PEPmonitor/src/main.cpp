@@ -199,12 +199,11 @@ void setup() {
   Serial.setRxBufferSize(10240);
   Serial.setTxBufferSize(1024);
   Serial.begin(115200);
-  // tx_timeout_ms=0 → write() drops instantly when the TX ring is full instead of
-  // retrying 20×100ms (2s): killing the monitor with the cable still plugged keeps
-  // isPlugged() true and stalls the game loop. Normal output fits the 1024B ring;
-  // only extreme bursts drop. Monitor connect/reconnect unaffected (writes succeed
-  // whenever the ring has space).
-  Serial.setTxTimeoutMs(0);
+  // tx_timeout_ms=1 → bounded ~20ms budget (20 retries × 1ms) when the TX ring is full,
+  // not 20×100ms (2s): killing the monitor with the cable plugged keeps isPlugged() true
+  // and stalls the game. The small wait rescues burst output; normal output fits the
+  // 1024B ring. Monitor connect/reconnect unaffected (writes succeed when ring has space).
+  Serial.setTxTimeoutMs(1);
   esp_reset_reason_t resetReason = esp_reset_reason();
   // A pio/esptool flash resets the chip over USB and leaves the ESP32-S3's
   // RTC deep-sleep wake broken (only a power cycle cleared it before). One
