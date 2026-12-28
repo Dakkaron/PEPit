@@ -36,6 +36,7 @@ add_executable(pepit_tests
     test_engine3d_clipstress.cpp
     test_lua_recorder.cpp
     test_lua_game_frame.cpp
+    test_dragon_lua_frame.cpp
     test_cpp_game_frame.cpp
     test_menu_page.cpp
     test_monster_migration.cpp
@@ -54,6 +55,10 @@ target_compile_definitions(pepit_tests PRIVATE
 )
 
 target_link_libraries(pepit_tests PRIVATE pepit_core)
+
+# Non-PIE: the dragon-Lua profiler dumps raw signal PCs for offline
+# addr2line; PIE load bases under proot proved unreliable.
+target_link_options(pepit_tests PRIVATE -no-pie)
 
 # CTest integration (enable_testing() is called in the top-level CMakeLists)
 
