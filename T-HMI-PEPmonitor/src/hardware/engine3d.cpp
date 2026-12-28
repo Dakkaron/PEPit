@@ -2339,10 +2339,14 @@ void reportWorld3DFrame3D(int32_t pushUs) {
                 d.billboardUs / 1000.0 / f, d.planeUs / 1000.0 / f, d.sortUs / 1000.0 / f,
                 d.chainUs / 1000.0 / f, d.texRebuildUs / 1000.0 / f);
   {
-    double luaMs3D = d.luaUs / 1000.0 / f, blowMs3D = d.blowUs / 1000.0 / f;
+    // luaUs wraps the game-script run INCLUDING RenderWorld, while "other"
+    // excludes update — report the lua part net of update so the parts sum
+    // against "other" (rest = leftover idle/serial/loop overhead).
+    double luaMs3D = (d.luaUs - d.updateUs) / 1000.0 / f;
+    double blowMs3D = d.blowUs / 1000.0 / f;
     double hudMs3D = d.hudUs / 1000.0 / f, sysMs3D = d.sysUs / 1000.0 / f;
     double taskMs3D = d.taskUs / 1000.0 / f;
-    Serial.printf("engine3d perf: other parts: lua=%.2f(incl update) blow=%.2f hud=%.2f"
+    Serial.printf("engine3d perf: other parts: lua=%.2f(net of update) blow=%.2f hud=%.2f"
                   " sys=%.2f task=%.2f(incl sensor) rest=%.2f\n",
                   luaMs3D, blowMs3D, hudMs3D, sysMs3D, taskMs3D,
                   otherMs - luaMs3D - blowMs3D - hudMs3D - sysMs3D - taskMs3D);

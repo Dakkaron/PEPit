@@ -1783,6 +1783,20 @@ void initGames_lua(String gamePath, GameConfig* pGameConfig, String* errorMessag
   lua_dofile(luaGamePath + "init.lua");
 }
 
+// Global setters for the framework's per-frame game-data feeds. The old path
+// built a ~700-char String (26 heap round-trips) and lua_dostring'd it — the
+// chunk compile+parse ran EVERY frame (blow=1.28ms measured). Same globals,
+// same types; Pressure keeps full float precision instead of String(float)'s
+// 2-decimal rounding (a sub-0.005 behavior delta, strictly more accurate).
+static void blowGlobalBool(const char* name, bool v) {
+  lua_pushboolean(luaState, v);
+  lua_setglobal(luaState, name);
+}
+static void blowGlobalInt(const char* name, long long v) {
+  lua_pushinteger(luaState, (lua_Integer)v);
+  lua_setglobal(luaState, name);
+}
+
 void updateBlowData(BlowData* blowData) {
   int64_t blowT0 = esp_timer_get_time();
   static uint32_t lastMs = 0;
@@ -1790,34 +1804,35 @@ void updateBlowData(BlowData* blowData) {
   static uint32_t lastRepetition = 0;
   int32_t taskNumber = blowData->taskNumber + blowData->cycleNumber * blowData->totalTaskNumber;
   bool isNewTask = taskNumber != lastKnownTaskNumber;
-  String blowDataString = "CurrentlyBlowing="+String(blowData->currentlyBlowing ? "true\n" : "false\n")+\
-                          "Ms="+String(blowData->ms)+"\n"+\
-                          "MsDelta="+String(isNewTask ? 1 : blowData->ms - lastMs)+"\n"+\
-                          "BlowStartMs="+String(blowData->blowStartMs)+"\n"+\
-                          "BlowEndMs="+String(blowData->blowEndMs)+"\n"+\
-                          "TargetDurationMs="+String(blowData->targetDurationMs)+"\n"+\
-                          "CycleNumber="+String(blowData->cycleNumber)+"\n"+\
-                          "TotalCycleNumber="+String(blowData->totalCycleNumber)+"\n"+\
-                          "CurrentRepetition="+String(blowData->blowCount)+"\n"+\
-                          "NewRepetition="+String((blowData->blowCount>lastRepetition) ? "true" : "false")+"\n"+\
-                          "Repetitions="+String(blowData->totalBlowCount)+"\n"+\
-                          "Pressure="+String(blowData->pressure)+"\n"+\
-                          "PeakPressure="+String(blowData->peakPressure)+"\n"+\
-                          "MinPressure="+String(blowData->minPressure)+"\n"+\
-                          "CumulativeError="+String(blowData->cumulativeError)+"\n"+\
-                          "Fails="+String(blowData->fails)+"\n"+\
-                          "TaskType="+String(blowData->taskType)+"\n"+\
-                          "LastBlowStatus="+String(blowData->lastBlowStatus)+"\n"+\
-                          "TotalTimeSpentBreathing="+String(blowData->totalTimeSpentBreathing)+"\n"+\
-                          "TaskStartMs="+String(blowData->taskStartMs)+"\n"+\
-                          "CumulatedTaskNumber="+String(blowData->taskNumber + blowData->cycleNumber * blowData->totalTaskNumber)+"\n"+\
-                          "TaskNumber="+String(taskNumber)+"\n"+\
-                          "TotalTaskNumber="+String(blowData->totalTaskNumber)+"\n"+\
-                          "IsNewTask="+String(isNewTask ? "true\n" : "false\n")+\
-                          "BreathingScore="+String(blowData->breathingScore)+"\n"+\
-                          "LeftHandedMode="+String(systemConfig.leftHandMode ? "true\n" : "false\n");
+  blowGlobalBool("CurrentlyBlowing", blowData->currentlyBlowing);
+  blowGlobalInt("Ms", blowData->ms);
+  blowGlobalInt("MsDelta", isNewTask ? 1 : (long long)(blowData->ms - lastMs));
+  blowGlobalInt("BlowStartMs", blowData->blowStartMs);
+  blowGlobalInt("BlowEndMs", blowData->blowEndMs);
+  blowGlobalInt("TargetDurationMs", blowData->targetDurationMs);
+  blowGlobalInt("CycleNumber", blowData->cycleNumber);
+  blowGlobalInt("TotalCycleNumber", blowData->totalCycleNumber);
+  blowGlobalInt("CurrentRepetition", blowData->blowCount);
+  blowGlobalBool("NewRepetition", blowData->blowCount > lastRepetition);
+  blowGlobalInt("Repetitions", blowData->totalBlowCount);
+  lua_pushnumber(luaState, blowData->pressure);
+  lua_setglobal(luaState, "Pressure");
+  blowGlobalInt("PeakPressure", blowData->peakPressure);
+  blowGlobalInt("MinPressure", blowData->minPressure);
+  blowGlobalInt("CumulativeError", blowData->cumulativeError);
+  blowGlobalInt("Fails", blowData->fails);
+  blowGlobalInt("TaskType", blowData->taskType);
+  blowGlobalInt("LastBlowStatus", blowData->lastBlowStatus);
+  blowGlobalInt("TotalTimeSpentBreathing", blowData->totalTimeSpentBreathing);
+  blowGlobalInt("TaskStartMs", blowData->taskStartMs);
+  blowGlobalInt("CumulatedTaskNumber",
+               blowData->taskNumber + blowData->cycleNumber * blowData->totalTaskNumber);
+  blowGlobalInt("TaskNumber", taskNumber);
+  blowGlobalInt("TotalTaskNumber", blowData->totalTaskNumber);
+  blowGlobalBool("IsNewTask", isNewTask);
+  blowGlobalInt("BreathingScore", blowData->breathingScore);
+  blowGlobalBool("LeftHandedMode", systemConfig.leftHandMode);
   lastKnownTaskNumber = taskNumber;
-  lua_dostring(blowDataString.c_str(), "updateBlowData()");
   lastMs = blowData->ms;
   lastRepetition = blowData->blowCount;
   addWorld3DPartUs3D(W3D_PART_BLOW, (int32_t)(esp_timer_get_time() - blowT0));
@@ -1835,24 +1850,24 @@ void updateJumpData(JumpData* jumpData) {
   if (jumpData->jumpCount > lastRepetition) {
     lastJumpMs = jumpData->ms;
   }
-  String jumpDataString = "Ms="+String(jumpData->ms)+"\n"+\
-                          "MsDelta="+String(isNewTask ? 1 : jumpData->ms - lastMs)+"\n"+\
-                          "CycleNumber="+String(jumpData->cycleNumber)+"\n"+\
-                          "TotalCycleNumber="+String(jumpData->totalCycleNumber)+"\n"+\
-                          "CumulatedTaskNumber="+String(jumpData->taskNumber + jumpData->cycleNumber * jumpData->totalTaskNumber)+"\n"+\
-                          "TaskNumber="+String(taskNumber)+"\n"+\
-                          "TotalTaskNumber="+String(jumpData->totalTaskNumber)+"\n"+\
-                          "TaskType="+String(PROFILE_TASK_TYPE_TRAMPOLINE)+"\n"+\
-                          "CurrentRepetition="+String(jumpData->jumpCount)+"\n"+\
-                          "CurrentBonusRepetition="+String(jumpData->bonusJumpCount)+"\n"+\
-                          "CurrentlyJumping="+String(jumpData->currentlyJumping ? "true" : "false")+"\n"+\
-                          "NewRepetition="+String((jumpData->jumpCount>lastRepetition) ? "true" : "false")+"\n"+\
-                          "NewBonusRepetition="+String((jumpData->bonusJumpCount>lastBonusRepetition) ? "true" : "false")+"\n"+\
-                          "MsLeft="+String(jumpData->msLeft)+"\n"+\
-                          "LastJumpMs="+String(lastJumpMs)+"\n"+\
-                          "LeftHandedMode="+String(systemConfig.leftHandMode ? "true\n" : "false\n");
+  blowGlobalInt("Ms", jumpData->ms);
+  blowGlobalInt("MsDelta", isNewTask ? 1 : (long long)(jumpData->ms - lastMs));
+  blowGlobalInt("CycleNumber", jumpData->cycleNumber);
+  blowGlobalInt("TotalCycleNumber", jumpData->totalCycleNumber);
+  blowGlobalInt("CumulatedTaskNumber",
+               jumpData->taskNumber + jumpData->cycleNumber * jumpData->totalTaskNumber);
+  blowGlobalInt("TaskNumber", taskNumber);
+  blowGlobalInt("TotalTaskNumber", jumpData->totalTaskNumber);
+  blowGlobalInt("TaskType", PROFILE_TASK_TYPE_TRAMPOLINE);
+  blowGlobalInt("CurrentRepetition", jumpData->jumpCount);
+  blowGlobalInt("CurrentBonusRepetition", jumpData->bonusJumpCount);
+  blowGlobalBool("CurrentlyJumping", jumpData->currentlyJumping);
+  blowGlobalBool("NewRepetition", jumpData->jumpCount > lastRepetition);
+  blowGlobalBool("NewBonusRepetition", jumpData->bonusJumpCount > lastBonusRepetition);
+  blowGlobalInt("MsLeft", jumpData->msLeft);
+  blowGlobalInt("LastJumpMs", lastJumpMs);
+  blowGlobalBool("LeftHandedMode", systemConfig.leftHandMode);
   lastKnownTaskNumber = taskNumber;
-  lua_dostring(jumpDataString.c_str(), "updateJumpData()");
   lastMs = jumpData->ms;
   lastRepetition = jumpData->jumpCount;
   addWorld3DPartUs3D(W3D_PART_BLOW, (int32_t)(esp_timer_get_time() - blowT0));

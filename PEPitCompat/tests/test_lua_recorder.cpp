@@ -24,6 +24,8 @@
 #include "gfx2d.hpp"
 #include "gfx_backend.h"
 #include "gameLua.h"
+#include "constants.h"
+#include "systemconfig.h"
 #include "sdl_panel.hpp"
 #include "engine3d.hpp"
 #include "hardware/gfxHandler.hpp"
@@ -32,6 +34,11 @@
 #include <unistd.h>
 
 extern ForkTextState* luaFramebuffer;
+
+// TU-local in gameLua.cpp (no header decl): declared here so the blow/jump
+// global-feed contract can be pinned by a test.
+void updateBlowData(BlowData* blowData);
+void updateJumpData(JumpData* jumpData);
 
 namespace {
 
@@ -328,4 +335,126 @@ TEST_CASE("lua recorder: native Mode7/Race op parity (full-frame + band-clipped)
   compare(A.px, C.px,
           "native ops: full-frame replay vs band-clipped replay");
 
+}
+
+// The framework feeds per-frame game data by setting Lua globals; the old
+// path built a ~700-char String and lua_dostring'd it EVERY frame (chunk
+// compile + parse; blow=1.28ms measured on device). This case pins the
+// direct-set contract: exact global names, stable types (bool/number), and
+// the delta semantics (MsDelta/IsNewTask/NewRepetition) across frames.
+TEST_CASE("lua framework: blow/jump globals are set directly with stable types",
+          "[lua][blowdata]") {
+  initLua();
+
+  auto globalIsBool = [](const char* n, bool v) {
+    lua_getglobal(luaState, n);
+    REQUIRE(lua_type(luaState, -1) == LUA_TBOOLEAN);
+    REQUIRE(lua_toboolean(luaState, -1) == (v ? 1 : 0));
+    lua_pop(luaState, 1);
+  };
+  auto globalIsNum = [](const char* n, double v) {
+    lua_getglobal(luaState, n);
+    REQUIRE(lua_type(luaState, -1) == LUA_TNUMBER);
+    REQUIRE(lua_tonumber(luaState, -1) == v);
+    lua_pop(luaState, 1);
+  };
+
+  BlowData bd = {};
+  bd.currentlyBlowing = true;
+  bd.ms = 1234;
+  bd.blowStartMs = 1000;
+  bd.blowEndMs = 1100;
+  bd.targetDurationMs = 5000;
+  bd.totalTimeSpentBreathing = 400;
+  bd.taskStartMs = 900;
+  bd.breathingScore = 150;
+  bd.cycleNumber = 2;
+  bd.totalCycleNumber = 3;
+  bd.taskNumber = 1;
+  bd.totalTaskNumber = 4;
+  bd.blowCount = 5;
+  bd.totalBlowCount = 6;
+  bd.pressure = 12.5f;
+  bd.peakPressure = 99;
+  bd.minPressure = 10;
+  bd.cumulativeError = 7;
+  bd.fails = 1;
+  bd.taskType = 3;
+  bd.lastBlowStatus = 2;
+
+  updateBlowData(&bd);  // first call in the process: new task -> delta 1
+
+  globalIsBool("CurrentlyBlowing", true);
+  globalIsNum("Ms", 1234);
+  globalIsNum("MsDelta", 1);
+  globalIsNum("BlowStartMs", 1000);
+  globalIsNum("BlowEndMs", 1100);
+  globalIsNum("TargetDurationMs", 5000);
+  globalIsNum("CycleNumber", 2);
+  globalIsNum("TotalCycleNumber", 3);
+  globalIsNum("CurrentRepetition", 5);
+  globalIsBool("NewRepetition", true);
+  globalIsNum("Repetitions", 6);
+  globalIsNum("Pressure", 12.5);
+  globalIsNum("PeakPressure", 99);
+  globalIsNum("MinPressure", 10);
+  globalIsNum("CumulativeError", 7);
+  globalIsNum("Fails", 1);
+  globalIsNum("TaskType", 3);
+  globalIsNum("LastBlowStatus", 2);
+  globalIsNum("TotalTimeSpentBreathing", 400);
+  globalIsNum("TaskStartMs", 900);
+  globalIsNum("CumulatedTaskNumber", 9);
+  globalIsNum("TaskNumber", 9);
+  globalIsNum("TotalTaskNumber", 4);
+  globalIsBool("IsNewTask", true);
+  globalIsNum("BreathingScore", 150);
+  globalIsBool("LeftHandedMode", systemConfig.leftHandMode);
+
+  bd.ms = 2000;  // same task, next frame
+  updateBlowData(&bd);
+  globalIsNum("Ms", 2000);
+  globalIsNum("MsDelta", 766);
+  globalIsBool("IsNewTask", false);
+  globalIsBool("NewRepetition", false);
+
+  JumpData jd = {};
+  jd.ms = 500;
+  jd.cycleNumber = 1;
+  jd.totalCycleNumber = 2;
+  jd.taskNumber = 0;
+  jd.totalTaskNumber = 3;
+  jd.jumpCount = 4;
+  jd.bonusJumpCount = 1;
+  jd.currentlyJumping = true;
+  jd.msLeft = -250;
+  updateJumpData(&jd);  // new trampoline task -> delta 1, fresh repetitions
+
+  globalIsNum("Ms", 500);
+  globalIsNum("MsDelta", 1);
+  globalIsNum("CycleNumber", 1);
+  globalIsNum("TotalCycleNumber", 2);
+  globalIsNum("CumulatedTaskNumber", 3);
+  globalIsNum("TaskNumber", 3);
+  globalIsNum("TotalTaskNumber", 3);
+  globalIsNum("TaskType", PROFILE_TASK_TYPE_TRAMPOLINE);
+  globalIsNum("CurrentRepetition", 4);
+  globalIsNum("CurrentBonusRepetition", 1);
+  globalIsBool("CurrentlyJumping", true);
+  globalIsBool("NewRepetition", true);
+  globalIsBool("NewBonusRepetition", true);
+  globalIsNum("MsLeft", -250);
+  globalIsNum("LastJumpMs", 500);
+  globalIsBool("LeftHandedMode", systemConfig.leftHandMode);
+
+  jd.ms = 900;  // same counts: no new repetition, LastJumpMs held
+  updateJumpData(&jd);
+  globalIsNum("MsDelta", 400);
+  globalIsBool("NewRepetition", false);
+  // Pre-existing quirk preserved: updateJumpData never advances
+  // lastBonusRepetition, so NewBonusRepetition stays true once a bonus
+  // happened. The string->setglobal replacement is behavior-preserving;
+  // fixing the quirk is a separate (game-visible) decision.
+  globalIsBool("NewBonusRepetition", true);
+  globalIsNum("LastJumpMs", 500);
 }
