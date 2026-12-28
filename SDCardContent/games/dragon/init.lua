@@ -581,14 +581,14 @@ else
   groundFallbackMesh = gm
 end
 
-shadeMode = 0
+shadeMode = 5
 shadeBtnPrev = false
 shadeTapPrev = false
 shadeTapZone = {0, 210, 80, 30}
 zBufOn = true
 zBufTapPrev = false
 zBufTapZone = {272, 184, 44, 20}
-blockTest = 0
+blockTest = 3
 blockTapPrev = false
 blockTapZone = {276, 30, 44, 16}
 BLOCK_TEST = {{2, 2, false, false}, {4, 4, true, false}, {4, 4, true, true}, {4, 4, true, false, true}}
@@ -600,12 +600,6 @@ nmMeshList = {bodyMesh, tailMesh, headMesh, armMesh, legMesh, wingLMesh, wingRMe
   rubbleAMesh, rubbleBMesh, rubbleCMesh, rubbleDMesh}
 if groundFallbackMesh >= 0 then
   nmMeshList[#nmMeshList + 1] = groundFallbackMesh
-end
-if SetShadingMode then
-  SetShadingMode(shadeMode)
-end
-if SetLightBlockMode then
-  SetLightBlockMode(2, 2, false)
 end
 
 function setNmState(state)
@@ -624,6 +618,26 @@ function setNmState(state)
   if SetWorld3DNormalFilter then
     SetWorld3DNormalFilter(state == 2)
   end
+end
+
+if SetShadingMode then
+  if shadeMode >= 2 then
+    SetShadingMode(0)
+  else
+    SetShadingMode(SHADE_MODE[shadeMode + 1])
+  end
+end
+if SetEntityShadingMode and groundEnt >= 0 and shadeMode >= 2 then
+  SetEntityShadingMode(groundEnt, shadeMode >= 6 and 3 or 2)
+end
+local nmBoot = SHADE_NM[shadeMode + 1]
+if nmBoot >= 0 then
+  setNmState(nmBoot)
+end
+if SetLightBlockMode then
+  local cfg = BLOCK_TEST[blockTest + 1]
+  SetLightBlockMode(cfg[1], cfg[2], cfg[3] and true or false,
+                    cfg[4] and true or false, cfg[5] and true or false)
 end
 
 function snapGrid()
