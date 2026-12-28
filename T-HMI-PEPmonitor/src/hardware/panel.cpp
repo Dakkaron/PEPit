@@ -79,7 +79,9 @@
 #define MAD_BGR 0x08
 
 #define I80_PCLK_HZ    20000000  // ST7789 8080 WR cycle minimum is 450 ns
-#define I80_MAX_CHUNK  24576     // GDMA chunk size and bounce buffer size
+#define I80_MAX_CHUNK  8192      // GDMA chunk size and bounce buffer size. 24576 cost ~97.5KB
+                                 // internal (2x bounce + GDMA) at first present and starved the
+                                 // BLE controller+NimBLE host on IDF 5.5.5; present is bus-bound.
 
 static int32_t panelW = 240;  // set by panelSetRotation (init runs portrait first)
 static int32_t panelH = 320;
@@ -308,7 +310,7 @@ static bool i80InitBus() {
     Serial.printf("panel i80: panel io create failed (%s)\n", esp_err_to_name(err));
     return false;
   }
-  const size_t chunkSizes[3] = { I80_MAX_CHUNK, 16384, 8192 }; // smaller fallbacks for a fragmented internal heap
+  const size_t chunkSizes[3] = { I80_MAX_CHUNK, 4096, 2048 }; // smaller fallbacks for a fragmented internal heap
   for (int c = 0; c < 3 && !i80Bounce[0]; c++) {
     i80ChunkBytes = chunkSizes[c];
     i80Bounce[0] = (uint8_t*)esp_lcd_i80_alloc_draw_buffer(i80Io, i80ChunkBytes, MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);

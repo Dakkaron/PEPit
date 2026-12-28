@@ -36,10 +36,10 @@
 #include "hardware/joystickHandler.h"
 #include "hardware/prefsHandler.h"
 
-#include <esp_heap_caps.h>
-
 // [heap-dump] boot-stage heap diagnostics for the 55.03.312-1 internal-RAM OOM
 // (BLE_INIT Malloc failed / sdmmc DMA NO_MEM). Remove after root-causing.
+#ifndef PEPIT_COMPAT
+#include <esp_heap_caps.h>
 static void heapDumpBoot(const char* stage) {
   Serial.printf("[heap-dump] %s: int_free=%u int_largest=%u psram_free=%u\n",
                 stage,
@@ -47,6 +47,9 @@ static void heapDumpBoot(const char* stage) {
                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
 }
+#else
+static inline void heapDumpBoot(const char* stage) { (void)stage; }
+#endif
 
 #define LEDC_TIMER              LEDC_TIMER_0
 #define LEDC_MODE               LEDC_LOW_SPEED_MODE
