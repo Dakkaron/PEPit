@@ -242,6 +242,11 @@ static inline size_t meshVtxSpan3D(uint16_t vc) {
 static TriDraw3D* drawList3D = nullptr;
 static int16_t* bucketHeads3D = nullptr;
 static int16_t* bucketRevHeads3D = nullptr;
+// Used-bucket bitmap (512 B internal): the bucket arrays live in PSRAM and a
+// frame fills well under a quarter of the 4096 buckets, so the chain build and
+// the raster walks skip empty buckets through this cache-resident bitmap
+// instead of paying a PSRAM miss per empty bucket.
+static uint32_t bucketUsed3D[BUCKET3D_COUNT / 32] = {0};
 static int32_t drawCount3D = 0;
 static float ambient3D[3] = {0.5f, 0.5f, 0.5f};
 static int8_t shadingMode3D = SHADING3D_VERTEX; // world default; -1 on an entity inherits it
@@ -3509,23 +3514,29 @@ static void buildRevAndStripChains3D() {
       off3D += cnt3D;
     }
   }
-  for (int32_t b = BUCKET3D_COUNT - 1; b >= 0; b--) {
-    int16_t idx = bucketHeads3D[b];
-    int16_t revHead = -1;
-    while (idx >= 0) {
-      drawList3D[idx].nextRev = revHead;
-      revHead = idx;
-      if (chainsOk3D) {
-        int32_t row0, row1;
-        if (triStripRows3D(&drawList3D[idx], &row0, &row1)) {
-          for (int32_t s = row0 / H_STRIP3D, sEnd = row1 / H_STRIP3D; s <= sEnd; s++) {
-            stripChain3D[stripChainCnt3D[s]++] = (uint16_t)idx;
+  for (int32_t w = BUCKET3D_COUNT / 32 - 1; w >= 0; w--) {
+    uint32_t bits = bucketUsed3D[w];
+    while (bits) {
+      const int32_t msb = 31 - __builtin_clz(bits);
+      const int32_t b = (w << 5) + msb;
+      bits &= ~(1u << msb);
+      int16_t idx = bucketHeads3D[b];
+      int16_t revHead = -1;
+      while (idx >= 0) {
+        drawList3D[idx].nextRev = revHead;
+        revHead = idx;
+        if (chainsOk3D) {
+          int32_t row0, row1;
+          if (triStripRows3D(&drawList3D[idx], &row0, &row1)) {
+            for (int32_t s = row0 / H_STRIP3D, sEnd = row1 / H_STRIP3D; s <= sEnd; s++) {
+              stripChain3D[stripChainCnt3D[s]++] = (uint16_t)idx;
+            }
           }
         }
+        idx = drawList3D[idx].next;
       }
-      idx = drawList3D[idx].next;
+      bucketRevHeads3D[b] = revHead;
     }
-    bucketRevHeads3D[b] = revHead;
   }
   stripChainsReady3D = chainsOk3D;
 }
@@ -3608,6 +3619,7 @@ void updateWorld3D() {
 
   memset(bucketHeads3D, 0xFF, sizeof(int16_t) * BUCKET3D_COUNT);
   memset(bucketRevHeads3D, 0xFF, sizeof(int16_t) * BUCKET3D_COUNT);
+  memset(bucketUsed3D, 0, sizeof(bucketUsed3D));
   // Buckets span the actually-drawn depth range, not near..far: with a large
   // farPlane the bucket width exceeds the gap between adjacent surfaces and
   // small view rotations flip draw order (flicker).
@@ -3836,6 +3848,7 @@ void updateWorld3D() {
     }
     d->next = bucketHeads3D[bucket];
     bucketHeads3D[bucket] = (int16_t)i;
+    bucketUsed3D[bucket >> 5] |= 1u << (bucket & 31);
     // Strip counts ride this sequential pass: the sy[] reads stay cache-warm
     // here, so the chain walk below is the frame's only PSRAM pointer chase.
     int32_t row0, row1;
