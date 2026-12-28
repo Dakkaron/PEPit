@@ -1,5 +1,6 @@
 #include "gameLua.h"
 #include "constants.h"
+#include <esp_timer.h>
 #include "hardware/sdHandler.h"
 #include "hardware/gfxHandler.hpp"
 #include "hardware/higherLevelGfxHandler.hpp"
@@ -56,6 +57,15 @@ static void luaFrameStart() {
   // the reset below clears the list each frame.
   gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
   gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
+}
+
+// Times the per-frame game-script run for the engine3d "other" breakdown
+// (W3D_PART_LUA). The script is compile-cached, so this is pure VM time and
+// includes the RenderWorld call (counted separately as the engine update).
+static void runTimedGameScript(const String& path) {
+  int64_t t0 = esp_timer_get_time();
+  lua_dofile(path);
+  addWorld3DPartUs3D(W3D_PART_LUA, (int32_t)(esp_timer_get_time() - t0));
 }
 
 RoadColors roadColors;
@@ -1774,6 +1784,7 @@ void initGames_lua(String gamePath, GameConfig* pGameConfig, String* errorMessag
 }
 
 void updateBlowData(BlowData* blowData) {
+  int64_t blowT0 = esp_timer_get_time();
   static uint32_t lastMs = 0;
   static int32_t lastKnownTaskNumber = -1;
   static uint32_t lastRepetition = 0;
@@ -1809,9 +1820,11 @@ void updateBlowData(BlowData* blowData) {
   lua_dostring(blowDataString.c_str(), "updateBlowData()");
   lastMs = blowData->ms;
   lastRepetition = blowData->blowCount;
+  addWorld3DPartUs3D(W3D_PART_BLOW, (int32_t)(esp_timer_get_time() - blowT0));
 }
 
 void updateJumpData(JumpData* jumpData) {
+  int64_t blowT0 = esp_timer_get_time();
   static uint32_t lastMs = 0;
   static int32_t lastKnownTaskNumber = -1;
   static uint32_t lastRepetition = 0;
@@ -1842,6 +1855,7 @@ void updateJumpData(JumpData* jumpData) {
   lua_dostring(jumpDataString.c_str(), "updateJumpData()");
   lastMs = jumpData->ms;
   lastRepetition = jumpData->jumpCount;
+  addWorld3DPartUs3D(W3D_PART_BLOW, (int32_t)(esp_timer_get_time() - blowT0));
 }
 
 void drawShortBlowGame_lua(ForkTextState* display, BlowData* blowData, String* errorMessage) {
@@ -1851,7 +1865,7 @@ void drawShortBlowGame_lua(ForkTextState* display, BlowData* blowData, String* e
     luaDisplay = display;
   }
   updateBlowData(blowData);
-  lua_dofile(luaGamePath + gameConfig.pepShortScriptPath);
+  runTimedGameScript(luaGamePath + gameConfig.pepShortScriptPath);
 }
 
 void drawLongBlowGame_lua(ForkTextState* display, BlowData* blowData, String* errorMessage) {
@@ -1861,7 +1875,7 @@ void drawLongBlowGame_lua(ForkTextState* display, BlowData* blowData, String* er
     luaDisplay = display;
   }
   updateBlowData(blowData);
-  lua_dofile(luaGamePath + gameConfig.pepLongScriptPath);
+  runTimedGameScript(luaGamePath + gameConfig.pepLongScriptPath);
 }
 
 void drawEqualBlowGame_lua(ForkTextState* display, BlowData* blowData, String* errorMessage) {
@@ -1871,7 +1885,7 @@ void drawEqualBlowGame_lua(ForkTextState* display, BlowData* blowData, String* e
     luaDisplay = display;
   }
   updateBlowData(blowData);
-  lua_dofile(luaGamePath + gameConfig.pepEqualScriptPath);
+  runTimedGameScript(luaGamePath + gameConfig.pepEqualScriptPath);
 }
 
 void drawTrampolineGame_lua(ForkTextState* display, JumpData* jumpData, String* errorMessage) {
@@ -1881,7 +1895,7 @@ void drawTrampolineGame_lua(ForkTextState* display, JumpData* jumpData, String* 
     luaDisplay = display;
   }
   updateJumpData(jumpData);
-  lua_dofile(luaGamePath + gameConfig.trampolineScriptPath);
+  runTimedGameScript(luaGamePath + gameConfig.trampolineScriptPath);
 }
 
 void drawInhalationGame_lua(ForkTextState* display, BlowData* blowData, String* errorMessage) {
@@ -1891,7 +1905,7 @@ void drawInhalationGame_lua(ForkTextState* display, BlowData* blowData, String* 
     luaDisplay = display;
   }
   updateBlowData(blowData);
-  lua_dofile(luaGamePath + gameConfig.inhalationScriptPath);
+  runTimedGameScript(luaGamePath + gameConfig.inhalationScriptPath);
 }
 
 void drawInhalationBlowGame_lua(ForkTextState* display, BlowData* blowData, String* errorMessage) {
@@ -1901,7 +1915,7 @@ void drawInhalationBlowGame_lua(ForkTextState* display, BlowData* blowData, Stri
     luaDisplay = display;
   }
   updateBlowData(blowData);
-  lua_dofile(luaGamePath + gameConfig.inhalationPepScriptPath);
+  runTimedGameScript(luaGamePath + gameConfig.inhalationPepScriptPath);
 }
 
 bool displayProgressionMenu_lua(ForkTextState* display, String *errorMessage) {

@@ -380,6 +380,7 @@ static void drawPEPDisplayRecorded() {
     case PROFILE_TASK_TYPE_INHALATIONPEP:
       drawInhalationBlowGame(&forkText, &blowData, &errorMessage);break;
   }
+  int64_t hudT0 = esp_timer_get_time();
   drawProgressBar(&forkText, blowData.currentlyBlowing ? (100 * (blowData.ms - blowData.blowStartMs) / blowData.targetDurationMs) : 0, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y+25, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
   checkFailWithMessage(errorMessage);
 
@@ -405,7 +406,10 @@ static void drawPEPDisplayRecorded() {
     }
   }
 
+  addWorld3DPartUs3D(W3D_PART_HUD, (int32_t)(esp_timer_get_time() - hudT0));
+  int64_t sysT0 = esp_timer_get_time();
   doSystemTasks();
+  addWorld3DPartUs3D(W3D_PART_SYS, (int32_t)(esp_timer_get_time() - sysT0));
   blitWorld3DFrame3D();
   gfx2d::gfxRecorderReset(rec);
 }
@@ -722,6 +726,7 @@ inline static bool isPepTask() {
 void handlePhysioTask() {
   static uint32_t taskFinishedTimeout = 0;
   static bool touchBlocked = false;
+  int64_t taskT0 = esp_timer_get_time();
   lastMs = blowData.ms;
   blowData.ms = millis();
   jumpData.ms = blowData.ms;
@@ -879,6 +884,7 @@ void handlePhysioTask() {
     }
   }
 
+  addWorld3DPartUs3D(W3D_PART_TASK, (int32_t)(esp_timer_get_time() - taskT0));
   if (systemConfig.manometerMode) {
     drawManometerModeDisplay();
   } else if (isPepTask() || isInhalationPEPTask()) {

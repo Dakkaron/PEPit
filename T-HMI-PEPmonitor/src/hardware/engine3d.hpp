@@ -184,6 +184,15 @@ typedef struct {
   int32_t presentUs;
   int32_t sensorUs;
   int32_t frameUs;       // wall time between end-of-frame blits
+  // "other" breakdown: frame time the engine timers do not cover, split by
+  // the framework around the Lua game frame. luaUs includes the RenderWorld
+  // call (updateUs), so the pure-Lua part is luaUs - updateUs. taskUs
+  // includes sensorUs.
+  int32_t luaUs;
+  int32_t blowUs;        // updateBlowData/updateJumpData: string build + chunk eval
+  int32_t hudUs;         // framework HUD around the game draw (bars, labels)
+  int32_t sysUs;         // doSystemTasks()
+  int32_t taskUs;        // handlePhysioTask pre-draw section (task logic + sensor)
   int32_t xfUs;          // updateUs breakdown: vertex transform + lighting
   int32_t faceUs;        // updateUs breakdown: face cull/clip/draw-list submit
   int32_t bucketUs;      // updateUs breakdown: depth bucket sort
@@ -209,6 +218,15 @@ typedef struct {
 void setWorld3DDebug3D(bool enabled);
 void getWorld3DPerf3D(World3DPerf3D* out);
 void resetWorld3DPerf3D();
+// "other"-breakdown accumulators (see World3DPerf3D); no-ops when perf is off.
+enum World3DPerfPart3D {
+  W3D_PART_LUA = 0,  // game-script run (includes the RenderWorld/update call)
+  W3D_PART_BLOW,     // updateBlowData/updateJumpData string build + eval
+  W3D_PART_HUD,      // framework HUD around the game draw
+  W3D_PART_SYS,      // doSystemTasks()
+  W3D_PART_TASK      // handlePhysioTask pre-draw section
+};
+void addWorld3DPartUs3D(int part, int32_t us);
 // Measurement build (ENGINE3D_OVERDRAW_STATS): per-pixel count of scene-raster
 // writes in the last frame — sizes the 3D-on-3D overdraw that per-strip early-Z
 // would cut (TASK_INFO/stripstreaming Phase 0 gate). Zeroes when built with

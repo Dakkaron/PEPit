@@ -2263,6 +2263,18 @@ void addWorld3DSensorUs3D(int32_t us) {
   perf3D.sensorUs += us;
 }
 
+void addWorld3DPartUs3D(int part, int32_t us) {
+  if (!perf3DEnabled) return;
+  switch (part) {
+    case W3D_PART_LUA: perf3D.luaUs += us; break;
+    case W3D_PART_BLOW: perf3D.blowUs += us; break;
+    case W3D_PART_HUD: perf3D.hudUs += us; break;
+    case W3D_PART_SYS: perf3D.sysUs += us; break;
+    case W3D_PART_TASK: perf3D.taskUs += us; break;
+    default: break;
+  }
+}
+
 void reportWorld3DFrame3D(int32_t pushUs) {
   if (!perf3DEnabled) return;
   int64_t frameT = esp_timer_get_time();
@@ -2299,6 +2311,11 @@ void reportWorld3DFrame3D(int32_t pushUs) {
   d.frames -= perf3DReportBase3D.frames;
   d.sensorUs -= perf3DReportBase3D.sensorUs;
   d.frameUs -= perf3DReportBase3D.frameUs;
+  d.luaUs -= perf3DReportBase3D.luaUs;
+  d.blowUs -= perf3DReportBase3D.blowUs;
+  d.hudUs -= perf3DReportBase3D.hudUs;
+  d.sysUs -= perf3DReportBase3D.sysUs;
+  d.taskUs -= perf3DReportBase3D.taskUs;
   d.gapUs -= perf3DReportBase3D.gapUs;
   d.gapPx -= perf3DReportBase3D.gapPx;
   perf3DReportBase3D = perf3D;
@@ -2321,6 +2338,15 @@ void reportWorld3DFrame3D(int32_t pushUs) {
   Serial.printf("engine3d perf: bucket parts: billboard=%.2f plane=%.2f sort=%.2f chain=%.2f texrebuild=%.2f\n",
                 d.billboardUs / 1000.0 / f, d.planeUs / 1000.0 / f, d.sortUs / 1000.0 / f,
                 d.chainUs / 1000.0 / f, d.texRebuildUs / 1000.0 / f);
+  {
+    double luaMs3D = d.luaUs / 1000.0 / f, blowMs3D = d.blowUs / 1000.0 / f;
+    double hudMs3D = d.hudUs / 1000.0 / f, sysMs3D = d.sysUs / 1000.0 / f;
+    double taskMs3D = d.taskUs / 1000.0 / f;
+    Serial.printf("engine3d perf: other parts: lua=%.2f(incl update) blow=%.2f hud=%.2f"
+                  " sys=%.2f task=%.2f(incl sensor) rest=%.2f\n",
+                  luaMs3D, blowMs3D, hudMs3D, sysMs3D, taskMs3D,
+                  otherMs - luaMs3D - blowMs3D - hudMs3D - sysMs3D - taskMs3D);
+  }
   Serial.printf("engine3d perf: verts=%.0f  tris=%.0f  clipped=%.0f  spans=%.0f  px=%.0f  pairs=%.0f  gappx=%.0f  sensor=%.2fms  texmiss=%.0f  texbytes=%.0f  texus=%.2fms (per frame)\n",
                 d.vertsTransformed / f, d.trisSubmitted / f, d.trisClipped / f, d.spans / f, d.pixels / f,
                 (double)d.pairs, d.gapPx / f, d.sensorUs / 1000.0 / f,
