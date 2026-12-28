@@ -66,6 +66,8 @@ set(ORIGINAL_SOURCES
     src/hardware/wifiHandler.h
     src/hardware/bluetoothHandler.cpp
     src/hardware/bluetoothHandler.h
+    src/hardware/bleNus.cpp
+    src/hardware/bleNus.h
     src/hardware/serialHandler.cpp
     src/hardware/serialHandler.h
     src/hardware/powerHandler.cpp
