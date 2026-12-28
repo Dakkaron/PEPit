@@ -36,6 +36,18 @@
 #include "hardware/joystickHandler.h"
 #include "hardware/prefsHandler.h"
 
+#include <esp_heap_caps.h>
+
+// [heap-dump] boot-stage heap diagnostics for the 55.03.312-1 internal-RAM OOM
+// (BLE_INIT Malloc failed / sdmmc DMA NO_MEM). Remove after root-causing.
+static void heapDumpBoot(const char* stage) {
+  Serial.printf("[heap-dump] %s: int_free=%u int_largest=%u psram_free=%u\n",
+                stage,
+                (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+                (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+}
+
 #define LEDC_TIMER              LEDC_TIMER_0
 #define LEDC_MODE               LEDC_LOW_SPEED_MODE
 #define LEDC_OUTPUT_IO          BK_LIGHT_PIN // Define the output GPIO
@@ -194,6 +206,7 @@ void setup() {
     Serial.println("[power] USB-flash reset: one esp_restart to clear deep-sleep state");
     esp_restart();
   }
+  heapDumpBoot("boot-start");
   xTaskCreatePinnedToCore(bootResetReasonLogger, "bootreason", 4096, nullptr, 1, nullptr, 0);
 
 #if W3D_PIE_PROBE && defined(ESP32)
@@ -204,16 +217,19 @@ void setup() {
   digitalWrite(PWR_EN_PIN, HIGH);
 
   getSystemUpdateAvailableStatus(); // Trigger connecting to Wifi
+  heapDumpBoot("after-wifi-trigger");
   panelInit();
   panelFillScreen(TFT_BLACK);
 
   initGfxHandler();
   gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+  heapDumpBoot("after-gfx-recorder");
   forkText.setTextSize(2);
   if (!isSkipSplashScreen()) {
     recordSplashGreetingFrame();
     presentRecordedFrame3D();
   }
+  heapDumpBoot("after-splash");
   String errorMessage;
   initPressureSensor(&errorMessage);
   buttonPwr.attachClick(power_off);
@@ -225,7 +241,9 @@ void setup() {
 
   randomSeed(analogRead(0));
   
+  heapDumpBoot("pre-sd");
   initSD(&errorMessage);
+  heapDumpBoot("post-sd");
   checkFailWithMessage(errorMessage);
   
   panelFillScreen(TFT_BLACK);
@@ -283,7 +301,9 @@ void setup() {
   Serial.println(isJoystickPresent());
 
   Serial.println("Connecting to trampoline...");
+  heapDumpBoot("pre-ble");
   connectToTrampoline(false);
+  heapDumpBoot("post-ble");
   Serial.println("MARKER DONE");
   setSystemState(STATE_PROFILE_SELECTION);
   #ifdef INIT_MODE
