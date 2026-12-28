@@ -1,9 +1,6 @@
 #include "bluetoothHandler.h"
-#include "bleNus.h"
+#include <NuSerial.hpp>
 #include <NimBLEDevice.h>
-#if __has_include(<esp32-hal-alloc-ble-mem.h>)
-#include <esp32-hal-alloc-ble-mem.h>
-#endif
 #include "systemconfig.h"
 #include "gfxHandler.hpp"
 #include "systemStateHandler.h"
@@ -20,41 +17,42 @@ bool connectToTrampoline(bool blocking) {
     Serial.println("Simulating trampoline connection");
     return true;
   } else {
-    if (bleNus.isConnected()) {
+    if (NuSerial.isConnected()) {
       Serial.println("Already connected to trampoline");
-      bleNus.print("MINJUMPHEIGHT 0.3");
-      bleNus.print("MAXJUMPHEIGHT 2.0");
+      NuSerial.print("MINJUMPHEIGHT 0.3");
+      NuSerial.print("MAXJUMPHEIGHT 2.0");
       return true;
     }
     Serial.printf("Connecting to BT device named \"%s\"\n", DEVICE_NAME);
     NimBLEDevice::init(HOST_NAME);
     NimBLEDevice::getAdvertising()->setName(HOST_NAME);
     //NimBLEDevice::setSecurityPasskey(123456);
-    bleNus.begin(115200);
+    NuSerial.begin(115200);
+    NimBLEServer *pServer = NimBLEDevice::getServer();
     if (blocking) {
       Serial.print("Waiting for trampoline connection");
-      while (!bleNus.isConnected()) {
+      while (!NuSerial.isConnected()) {
         displayFullscreenMessage("Warte auf Verbindung...\nTrampolinsensor einschalten!");
         Serial.print(".");
         delay(500);
       }
       Serial.println(" connected.");
     } else {
-      if (bleNus.isConnected()) {
+      if (NuSerial.isConnected()) {
         Serial.println("Bluetooth connection established");
-        bleNus.print("MINJUMPHEIGHT 0.3");
-        bleNus.print("MAXJUMPHEIGHT 2.0");
+        NuSerial.print("MINJUMPHEIGHT 0.3");
+        NuSerial.print("MAXJUMPHEIGHT 2.0");
       }
     }
   }
-  return bleNus.isConnected();
+  return NuSerial.isConnected();
 }
 
 unsigned long simulateStartMs = 0;
 static String btSerialIncoming = "";
 
 void getJumpData(JumpData* jumpData, ProfileData* profileData, uint32_t currentTask) {
-  if (!systemConfig.simulateTrampoline && !bleNus.isConnected()) {
+  if (!systemConfig.simulateTrampoline && !NuSerial.isConnected()) {
     Serial.println("Trampoline not connected!");
     displayFullscreenMessage("Warte auf Verbindung...\nTrampolinsensor einschalten!");
     connectToTrampoline(true);
@@ -69,8 +67,8 @@ void getJumpData(JumpData* jumpData, ProfileData* profileData, uint32_t currentT
     jumpData->msLeft = simulateStartMs + jumpData->totalTime - jumpData->ms;
     jumpData->misses = 0;
   } else {
-    while (bleNus.available() && !btSerialIncoming.endsWith("\n")) {
-      btSerialIncoming += (char)bleNus.read();
+    while (NuSerial.available() && !btSerialIncoming.endsWith("\n")) {
+      btSerialIncoming += (char)NuSerial.read();
     }
 
     jumpData->ms = millis();
@@ -121,6 +119,8 @@ void getJumpData(JumpData* jumpData, ProfileData* profileData, uint32_t currentT
 }
 
 void disableBluetooth() {
-  bleNus.end();
+  if (NuSerial.isConnected()) {
+    NuSerial.end();
+  }
   NimBLEDevice::deinit(true);
 }
