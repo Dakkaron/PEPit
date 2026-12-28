@@ -150,24 +150,30 @@ typedef struct {
 } Light3D;
 
 typedef struct {
-  int32_t sx[4], sy[4];
+  /* Painter-chain hot set: bucket insertion, the chain build and the early-Z
+   * reverse walk read/write nothing outside these 32 bytes, so one cache line
+   * per node covers them — before, the sort/chain passes streamed the whole
+   * ~290 B entry per draw out of PSRAM. */
+  int16_t next;
+  int16_t nextRev;          // early-Z near->far walk: insertion-order chain per bucket
+  int32_t keyColor;       // RGB565 texel skipped as transparent, -1 = no keying
+  int32_t sy[4];
+  uint8_t vertexCount;    // 4 only after near plane clipping
+  uint8_t mode;           // 0 flat, 1 gouraud, 2 gouraud+texture, 3 texture uniform light,
+                          // 4 texture+hybrid normal map, 5 texture+full per-pixel lights,
+                          // 6 texture+per-pixel lights, fixed-point interpolation
+  uint8_t zBand;            // 1 = plane quad: binned in the reserved high bucket band
+  int8_t orderOff;
+  float zKey;
+  // Raster hot set.
+  int32_t sx[4];
   // Screen-linear uv times 1/viewZ; dividing ru/rz gives perspective-correct uv.
   float ru[4], rv[4];
   float rz[4];
   uint32_t color[4];
   const uint16_t* tex;    // null unless textured
   int16_t texW, texH, texMask;
-  int16_t next;
-  int16_t nextRev;          // early-Z near->far walk: insertion-order chain per bucket
-  float zKey;
-  int8_t orderOff;
-  uint8_t zBand;            // 1 = plane quad: binned in the reserved high bucket band
   uint32_t flatColor;
-  int32_t keyColor;       // RGB565 texel skipped as transparent, -1 = no keying
-  uint8_t vertexCount;    // 4 only after near plane clipping
-  uint8_t mode;           // 0 flat, 1 gouraud, 2 gouraud+texture, 3 texture uniform light,
-                          // 4 texture+hybrid normal map, 5 texture+full per-pixel lights,
-                          // 6 texture+per-pixel lights, fixed-point interpolation
   // Shading 4/5/6 payloads (unused in modes 0-3).
   const uint16_t* normPix;  // normal map pixels, null = constant quad normal
   int16_t hybV[4][3][3];    // shading 4: per corner vertex, tangent-space direction
