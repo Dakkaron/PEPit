@@ -247,6 +247,7 @@ public:
     void setTimeout(uint32_t ms) {} // Stub — not used on Linux
     void setRxBufferSize(int size) {} // Stub
     void setTxBufferSize(int size) {} // Stub
+    void setTxTimeoutMs(uint32_t ms) {} // Stub — write backpressure cap, no real USB on Linux
 };
 
 extern HardwareSerial Serial;
