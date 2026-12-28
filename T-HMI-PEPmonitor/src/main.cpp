@@ -199,11 +199,12 @@ void setup() {
   Serial.setRxBufferSize(10240);
   Serial.setTxBufferSize(1024);
   Serial.begin(115200);
-  // Cap HWCDC write backpressure at ~100ms (20 retries × 5ms). Killing the monitor
-  // while the cable stays plugged keeps isPlugged() true, so 3.3.12's write() retries
-  // 20×tx_timeout_ms (2s at the 100ms default) and stalls the game loop. Monitor
-  // connect/reconnect is unaffected — writes succeed immediately once the host drains.
-  Serial.setTxTimeoutMs(5);
+  // tx_timeout_ms=0 → write() drops instantly when the TX ring is full instead of
+  // retrying 20×100ms (2s): killing the monitor with the cable still plugged keeps
+  // isPlugged() true and stalls the game loop. Normal output fits the 1024B ring;
+  // only extreme bursts drop. Monitor connect/reconnect unaffected (writes succeed
+  // whenever the ring has space).
+  Serial.setTxTimeoutMs(0);
   esp_reset_reason_t resetReason = esp_reset_reason();
   // A pio/esptool flash resets the chip over USB and leaves the ESP32-S3's
   // RTC deep-sleep wake broken (only a power cycle cleared it before). One
