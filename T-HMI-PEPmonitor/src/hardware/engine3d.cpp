@@ -194,12 +194,6 @@ typedef struct {
   int16_t texW, texH, texMask;
   uint32_t flatColor;
   int16_t shadeIdx;       // Shade3D slot for the shading 4/5/6 payload, -1 = none
-  /* Stride padding, 136 -> 160 B: the 32 B painter-chain hot set must not
-   * straddle a cache line. 136 mod 32 = 8 made 3 of 4 nodes straddle two
-   * lines (device A/B: sort/chain regressed ~+0.7ms with the split while
-   * face improved); 160 is a multiple of 32 and 64, so one line covers the
-   * hot set for the sort stream, the chain chase and the face writes. */
-  uint8_t _stridePad[24];
 } TriDraw3D;
 
 /*
