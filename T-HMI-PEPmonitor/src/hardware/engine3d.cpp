@@ -72,6 +72,11 @@ typedef struct {
   float boundsRadius;
   ViewVertex3D* vs; // per-frame transform scratch
   int16_t normalTextureIndex; // raw textures3D index, -1 = none
+  // faces/uvQ were rewritten by the game core (load or reload) and the PSRAM
+  // copy is not flushed yet; the split setup pushes them out before the xf
+  // helper face-passes them from its own core. Internal DRAM: both cores see
+  // the flag directly.
+  bool facesDirty;
 } Mesh3D;
 
 typedef struct {
@@ -154,9 +159,9 @@ typedef struct {
  * out shrinks the draw-list stride 304 B -> 132 B (sort/chain/face-write
  * traffic) and pixel-face payloads append to one dense PSRAM arena instead
  * of scattered node tails. Indexed by TriDraw3D.shadeIdx (-1 = none);
- * shadeCount3D never exceeds drawCount3D, so the arena is bounded by
- * WORLD3D_MAX_TRIANGLES. Cross-core: the rp3 flush/invalidate legs cover
- * the used range like the draw list. */
+ * per core, the shade count never exceeds the draw count, so each arena half
+ * is bounded by W3D_DRAW_HALF3D. Cross-core: each core flushes its own half
+ * (the game core via the rp3 legs, the helper before its done signal). */
 typedef struct {
   const uint16_t* normPix;  // normal map pixels, null = constant quad normal
   int16_t hybV[4][3][3];    // shading 4: per corner vertex, tangent-space direction
@@ -219,9 +224,27 @@ typedef struct {
 typedef struct {
   int32_t verts;
   int32_t failed;  // core 1 skips helper-owned entities when set
-  int32_t busyUs;  // helper wake-to-drain-end time
+  int32_t busyUs;  // helper wake-to-done time (xf drain + face passes + flush)
   uint64_t culledLo, culledHi;
+  // Face-tail split: the helper face-passes its own claims into the upper
+  // arena half. Counts are 0 when failed (the half stays unreferenced); the
+  // z range covers only the helper's submitted faces.
+  int32_t draws, shades;
+  float zLo, zHi;
 } XfHelperResult3D;
+
+/* Per-core draw-list append target: the game core appends from slot 0 up,
+ * the xf helper from W3D_DRAW_HALF3D up — exclusive halves, so no append
+ * ever races and no cache line is ever written by both cores. shadeIdxBase
+ * keeps claimed shade slots arena-absolute for the raster consumer. */
+typedef struct {
+  int32_t* drawCount;
+  TriDraw3D* drawBase;
+  int32_t drawCap;
+  int32_t* shadeCount;
+  Shade3D* shadeBase;
+  int32_t shadeIdxBase;
+} FaceOut3D;
 
 typedef struct {
   XfFrameCtx3D ctx;
@@ -267,6 +290,17 @@ static int16_t* bucketRevHeads3D = nullptr;
 // instead of paying a PSRAM miss per empty bucket.
 static uint32_t bucketUsed3D[BUCKET3D_COUNT / 32] = {0};
 static int32_t drawCount3D = 0;
+/* Face-tail split: the draw/shade arenas halve into two line-aligned halves —
+ * slots [0, W3D_DRAW_HALF3D) belong to the game core, the rest to the xf
+ * helper. Each core appends through its own cursor (no atomics needed), and
+ * the per-core D-caches never see the other's writes on a shared line: at the
+ * 136 B stride 7 of 8 adjacent slot pairs straddle a cache line boundary, so
+ * interleaved appends would corrupt (each core's flush wins per line, each
+ * copy half-stale). W3D_DRAW_HALF3D is a multiple of 64, so the boundary is
+ * line-exact for any slot stride. w3dDrawCap3D is the active per-core cap:
+ * the half while the split runs, the full arena on the sequential path. */
+#define W3D_DRAW_HALF3D (WORLD3D_MAX_TRIANGLES / 2)
+static int32_t w3dDrawCap3D = WORLD3D_MAX_TRIANGLES;
 static float ambient3D[3] = {0.5f, 0.5f, 0.5f};
 static int8_t shadingMode3D = SHADING3D_VERTEX; // world default; -1 on an entity inherits it
 static bool world3DNormalNearest3D = false;   // nm sampler: bilinear 4-texel blend by default
@@ -1277,6 +1311,7 @@ int16_t loadMesh3D(String path) {
     }
   }
   free(ctx.uvs);
+  m->facesDirty = true;  // split setup flushes faces/uvQ for the helper's face pass
   if (!m->vtx || !m->faces || m->vertexCount == 0 || m->faceCount == 0) {
     Serial.println("engine3d: no usable faces in model " + path);
     free(ctx.hasNrm);
@@ -1490,6 +1525,7 @@ static bool setupPrimitiveMesh3D(Mesh3D* m, uint16_t vc, uint16_t fc) {
   }
   m->vertexCount = vc;
   m->faceCount = fc;
+  m->facesDirty = true;  // split setup flushes faces/uvQ for the helper's face pass
   if (!buildMeshScratch3D(m)) {
     freeMeshArrays3D(m);
     return false;
@@ -2454,6 +2490,16 @@ static inline bool xfCacheInvalidate3D(void* addr, size_t len, const char* what)
   return xfCacheWarn3D(what);
 }
 
+// M2C rejects the UNALIGNED flag, so every invalidate leg is an exact
+// cache-line range; C2M accepts unaligned ranges as-is.
+static inline void* rpFloor64_3D(const void* p) {
+  return (void*)((uintptr_t)p & ~(uintptr_t)63);
+}
+static inline size_t rpPad64_3D(const void* p, size_t len) {
+  const uintptr_t a = (uintptr_t)p;
+  return ((a + len + 63) & ~(uintptr_t)63) - (a & ~(uintptr_t)63);
+}
+
 // Writes into the entity's scratch slice; the culled bit lets the face loop
 // skip exactly like the sequential fused loop did.
 /*
@@ -2775,8 +2821,9 @@ static uint32_t xfEntityPass3D(int16_t ei, const XfFrameCtx3D* ctx, uint64_t* cu
   return vertexCount;
 }
 
-// Core 1 only: builds draw records from the xf scratch slice.
-static void faceEntityPass3D(int16_t ei, const XfFrameCtx3D* ctx, ViewVertex3D* vs, float* zLo, float* zHi) {
+// Builds draw records from the xf scratch slice into the caller's arena half
+// (game core or xf helper; FaceOut3D picks the half).
+static void faceEntityPass3D(int16_t ei, const XfFrameCtx3D* ctx, ViewVertex3D* vs, float* zLo, float* zHi, const FaceOut3D* out) {
   Entity3D* e = &entities3D[ei];
   if (!e->inUse || e->hidden) return;
   if (e->meshIndex < 0 || e->meshIndex >= MESH3D_LIMIT || !meshes3D[e->meshIndex].inUse) return;
@@ -2828,7 +2875,7 @@ static void faceEntityPass3D(int16_t ei, const XfFrameCtx3D* ctx, ViewVertex3D* 
   ambU8[2] = (int16_t)clamp3DI((int32_t)(lightB * 255.0f + 0.5f), 0, 255);
 
   for (uint16_t fi = 0; fi < mesh->faceCount; fi++) {
-    if (drawCount3D >= WORLD3D_MAX_TRIANGLES) break;
+    if (*out->drawCount >= out->drawCap) break;
     const Face3D* f = &mesh->faces[fi];
     uint16_t ia = f->a;
     uint16_t ib = mesh->flipped ? f->c : f->b;
@@ -2860,7 +2907,7 @@ static void faceEntityPass3D(int16_t ei, const XfFrameCtx3D* ctx, ViewVertex3D* 
           || smaxy <= (vpT3D << 8) || sminy >= (vpB3D << 8)) continue;
     }
 
-    TriDraw3D* d = &drawList3D[drawCount3D];
+    TriDraw3D* d = &out->drawBase[*out->drawCount];
     uint32_t colA = dynamicLighting ? pa->color : uniformColor;
     uint32_t colB = dynamicLighting ? pb->color : uniformColor;
     uint32_t colC = dynamicLighting ? pc->color : uniformColor;
@@ -2908,13 +2955,14 @@ static void faceEntityPass3D(int16_t ei, const XfFrameCtx3D* ctx, ViewVertex3D* 
       }
     }
     /* Payload slots are claimed per submission path, after the clip-fail
-     * continue, so shadeCount3D never exceeds drawCount3D — the arena bound
-     * follows the draw-list bound. */
+     * continue, so per core the shade count never exceeds the draw count —
+     * the arena bound follows the draw-list bound (each half: W3D_DRAW_HALF3D
+     * slots, shadeIdxBase keeps the helper's slots arena-absolute). */
     int16_t shadeSlot = -1;
     Shade3D* shd = nullptr;
     float zAvg;
     if (za >= nearPlane && zb >= nearPlane && zc >= nearPlane) {
-      if (faceMode >= 4) shadeSlot = (int16_t)shadeCount3D++;
+      if (faceMode >= 4) shadeSlot = (int16_t)(out->shadeIdxBase + (*out->shadeCount)++);
       shd = shadeSlot >= 0 ? &shade3D[shadeSlot] : nullptr;
       d->vertexCount = 3;
       d->sx[0] = pa->sx; d->sy[0] = pa->sy;
@@ -2946,7 +2994,7 @@ static void faceEntityPass3D(int16_t ei, const XfFrameCtx3D* ctx, ViewVertex3D* 
           colA, colB, colC, uvA0, uvA1, uvB0, uvB1, uvC0, uvC1,
           clipPos, clipCol, clipU, clipV);
       if (clipCount < 3) continue;
-      if (faceMode >= 4) shadeSlot = (int16_t)shadeCount3D++;
+      if (faceMode >= 4) shadeSlot = (int16_t)(out->shadeIdxBase + (*out->shadeCount)++);
       shd = shadeSlot >= 0 ? &shade3D[shadeSlot] : nullptr;
       d->vertexCount = clipCount;
       zAvg = 0.0f;
@@ -2991,7 +3039,7 @@ static void faceEntityPass3D(int16_t ei, const XfFrameCtx3D* ctx, ViewVertex3D* 
       perf3D.trisSubmitted++;
       if (d->vertexCount >= 4) perf3D.trisClipped++;
     }
-    drawCount3D++;
+    (*out->drawCount)++;
   }
 }
 
@@ -3086,7 +3134,7 @@ static void billboardPass3D(const XfFrameCtx3D* ctx, float* zLo, float* zHi) {
     }
 
     for (int32_t t = 0; t < 2; t++) {
-      if (drawCount3D >= WORLD3D_MAX_TRIANGLES) return;
+      if (drawCount3D >= w3dDrawCap3D) return;
       TriDraw3D* d = &drawList3D[drawCount3D++];
       d->shadeIdx = -1;
       d->vertexCount = 3;
@@ -3226,7 +3274,7 @@ static void planeFace3D(const XfFrameCtx3D* ctx, const PlaneStyle3D* st, const P
     if (pts[k]->z > zmax) zmax = pts[k]->z;
   }
   if (zmax < nearPlane || zmin > ctx->farPlane) return;
-  if (drawCount3D >= WORLD3D_MAX_TRIANGLES) return;
+  if (drawCount3D >= w3dDrawCap3D) return;
   float sumU = p0->u + p1->u + p2->u + (p3 ? p3->u : 0.0f);
   float sumV = p0->v + p1->v + p2->v + (p3 ? p3->v : 0.0f);
   float invN = (nv == 3) ? 0.3333333f : 0.25f;
@@ -3323,7 +3371,7 @@ static void planeFace3D(const XfFrameCtx3D* ctx, const PlaneStyle3D* st, const P
       zAvg += clipPos[k][2];
     }
     planeFinishTri3D(st, d, shd, zAvg * ((cc == 3) ? 0.3333333f : 0.25f), zLo, zHi, zLoP, zHiP, faceMode, hybC, lightMask);
-    if (drawCount3D >= WORLD3D_MAX_TRIANGLES) return;
+    if (drawCount3D >= w3dDrawCap3D) return;
   }
 }
 
@@ -3463,7 +3511,7 @@ static void planePass3D(const XfFrameCtx3D* ctx, float* zLo, float* zHi, float* 
     PlaneVert3D* cur = ringB;
     float r = r0;
     for (int32_t k = 0; k <= rings3D; k++) {
-      if (drawCount3D >= WORLD3D_MAX_TRIANGLES) return;
+      if (drawCount3D >= w3dDrawCap3D) return;
       float du = startU, dv = startV;   // reset so every ring uses identical wedges
       for (int32_t j = 0; j < PLANE3D_WEDGES; j++) {
         planeBuildVert3D(&fr, lu + r*du, lv + r*dv, &cur[j]);
@@ -3490,6 +3538,16 @@ static void w3dXfTaskLoop3D(void*) {
     int32_t verts = 0;
     bool failed3D = false;
     int16_t ei;
+    /* Face-tail split: each claimed entity is face-passed right after its xf
+     * — the scratch slice is hot in this core's cache, and the upper arena
+     * half belongs to this core alone, so no append races and the core-0
+     * tail (face-passing the helper's entities while this core idles) is
+     * gone. zLo/zHi and the slot counts stay task-local and ride the result
+     * struct past the done semaphore. */
+    float zLo = 1e30f, zHi = -1e30f;
+    int32_t hDraws = 0, hShades = 0;
+    FaceOut3D out = {&hDraws, drawList3D + W3D_DRAW_HALF3D, W3D_DRAW_HALF3D,
+                     &hShades, shade3D + W3D_DRAW_HALF3D, W3D_DRAW_HALF3D};
     while (xQueueReceive(w3dXfQueue3D, &ei, 0) == pdTRUE) {
       Mesh3D* m = &meshes3D[entities3D[ei].meshIndex];
       ViewVertex3D* sc = w3dXfScratch3D[ei];
@@ -3499,11 +3557,33 @@ static void w3dXfTaskLoop3D(void*) {
       uint32_t n = xfEntityPass3D(ei, &w3dXfCtx3D, culled, sc);
       verts += (int32_t)n;
       if (n && !xfCacheFlush3D(sc, viewVertsSpan3D(m->vertexCount), "helper scratch C2M")) { failed3D = true; break; } // leave the rest to core 1
+      if (culled[ei >> 6] & (1ULL << (ei & 63))) continue;
+      // faces/uvQ are PSRAM the game core wrote at load/reload; drop this
+      // core's stale copies so the face pass streams the flushed data (the
+      // split setup flushes them C2M while facesDirty is set).
+      if (m->faces && m->faceCount &&
+          !xfCacheInvalidate3D(rpFloor64_3D(m->faces), rpPad64_3D(m->faces, (size_t)m->faceCount * sizeof(Face3D)), "helper faces M2C")) { failed3D = true; break; }
+      if (m->uvQ &&
+          !xfCacheInvalidate3D(rpFloor64_3D(m->uvQ), rpPad64_3D(m->uvQ, (size_t)m->vertexCount * 2 * sizeof(int32_t)), "helper uvQ M2C")) { failed3D = true; break; }
+      faceEntityPass3D(ei, &w3dXfCtx3D, sc, &zLo, &zHi, &out);
+    }
+    /* The upper half is PSRAM this core wrote: push it out before the done
+     * signal, or core 0's bucket pass and the rp task would read stale PSRAM
+     * (core 0's rp3 C2M does not cover this core's dirty lines). On failure
+     * the counts publish as 0: the half stays unreferenced and core 0 skips
+     * the helper's entities, the same degradation as a failed xf drain. */
+    if (!failed3D) {
+      if (hDraws && !xfCacheFlush3D(drawList3D + W3D_DRAW_HALF3D, (size_t)hDraws * sizeof(TriDraw3D), "helper draws C2M")) failed3D = true;
+      if (hShades && !xfCacheFlush3D(shade3D + W3D_DRAW_HALF3D, (size_t)hShades * sizeof(Shade3D), "helper shades C2M")) failed3D = true;
     }
     w3dXfHelperRes3D.verts = verts;
     w3dXfHelperRes3D.culledLo = culled[0];
     w3dXfHelperRes3D.culledHi = culled[1];
     w3dXfHelperRes3D.failed = failed3D ? 1 : 0;
+    w3dXfHelperRes3D.draws = failed3D ? 0 : hDraws;
+    w3dXfHelperRes3D.shades = failed3D ? 0 : hShades;
+    w3dXfHelperRes3D.zLo = zLo;
+    w3dXfHelperRes3D.zHi = zHi;
     w3dXfHelperRes3D.busyUs = (int32_t)(esp_timer_get_time() - busyT0);
     xSemaphoreGive(w3dXfDone3D);
   }
@@ -3767,6 +3847,17 @@ void updateWorld3D() {
         synced = m->vtx && m->vertexCount
           ? xfCacheFlush3D(m->vtx, meshVtxSpan3D(m->vertexCount), "vtx C2M")
           : true;
+        // The helper face-passes faces/uvQ from its own core: push this
+        // core's load/reload writes out once (facesDirty) so its PSRAM reads
+        // see them; the flag stays set until the flush succeeds.
+        if (synced && m->facesDirty) {
+          bool ok = !m->faces || !m->faceCount ||
+                    xfCacheFlush3D(m->faces, (size_t)m->faceCount * sizeof(Face3D), "faces C2M");
+          if (ok && m->uvQ && m->vertexCount)
+            ok = xfCacheFlush3D(m->uvQ, (size_t)m->vertexCount * 2 * sizeof(int32_t), "uvQ C2M");
+          if (ok) m->facesDirty = false;
+          else synced = false;  // retry next split frame
+        }
       }
       // Whichever core claims a slice, core 1's previous-frame copies must be
       // gone from its cache before the helper writes them. Invalidate only.
@@ -3787,6 +3878,13 @@ void updateWorld3D() {
     }
   }
 
+  // Split frames append into the game-core half only; the sequential path
+  // (and host builds, where the helper task never runs) keeps the full arena.
+  w3dDrawCap3D = splitXf3D ? W3D_DRAW_HALF3D : WORLD3D_MAX_TRIANGLES;
+  FaceOut3D gameOut = {&drawCount3D, drawList3D, w3dDrawCap3D,
+                       &shadeCount3D, shade3D, 0};
+  int32_t helperDraws3D = 0;
+
   bool splitResOk3D = false;
   int32_t faceSplitUs3D = 0;
   if (splitXf3D) {
@@ -3805,7 +3903,7 @@ void updateWorld3D() {
       for (int16_t ei2 = 0; ei2 < ENTITY3D_LIMIT; ei2++) {
         if (!(xfClaimed3D[ei2 >> 6] & (1ULL << (ei2 & 63)))) continue;
         if (xfCulled3D[ei2 >> 6] & (1ULL << (ei2 & 63))) continue;
-        faceEntityPass3D(ei2, ctx, w3dXfScratch3D[ei2], &zLo, &zHi);
+        faceEntityPass3D(ei2, ctx, w3dXfScratch3D[ei2], &zLo, &zHi, &gameOut);
       }
       if (perf3DEnabled) faceSplitUs3D = (int32_t)(esp_timer_get_time() - faceT0);
     }
@@ -3818,15 +3916,42 @@ void updateWorld3D() {
       xfCulled3D[0] |= w3dXfHelperRes3D.culledLo;
       xfCulled3D[1] |= w3dXfHelperRes3D.culledHi;
       xfVerts3D += helperVerts3D;
+      /* This core's clean copies of the helper half date from last frame's
+       * bucket pass / raster; the helper flushed its writes C2M before the
+       * done signal, so drop the copies and refetch from PSRAM. A failed leg
+       * degrades like a failed helper: its entities are skipped this frame
+       * (helperDraws3D stays 0, the half stays unreferenced) and the split
+       * drops permanently. */
+      bool helperUsable3D = true;
+      if (w3dXfHelperRes3D.draws &&
+          !xfCacheInvalidate3D(rpFloor64_3D(drawList3D + W3D_DRAW_HALF3D),
+                               rpPad64_3D(drawList3D + W3D_DRAW_HALF3D,
+                                          (size_t)w3dXfHelperRes3D.draws * sizeof(TriDraw3D)),
+                               "split helper draws M2C"))
+        helperUsable3D = false;
+      if (helperUsable3D && w3dXfHelperRes3D.shades &&
+          !xfCacheInvalidate3D(rpFloor64_3D(shade3D + W3D_DRAW_HALF3D),
+                               rpPad64_3D(shade3D + W3D_DRAW_HALF3D,
+                                          (size_t)w3dXfHelperRes3D.shades * sizeof(Shade3D)),
+                               "split helper shades M2C"))
+        helperUsable3D = false;
+      if (helperUsable3D) {
+        helperDraws3D = w3dXfHelperRes3D.draws;
+        if (w3dXfHelperRes3D.zLo < zLo) zLo = w3dXfHelperRes3D.zLo;
+        if (w3dXfHelperRes3D.zHi > zHi) zHi = w3dXfHelperRes3D.zHi;
+      } else {
+        w3dSplitXf3D = false;
+      }
     } else {
       w3dSplitXf3D = false;
     }
     static uint32_t splitFrames3D = 0;
     splitFrames3D++;
     if (helperVerts3D > 0 && splitFrames3D % 240 == 3) {
-      Serial.printf("engine3d split: core1=%d/%ldus helper=%d/%ldus queued=%d\n",
+      Serial.printf("engine3d split: core1=%d/%ldus helper=%d/%ldus draws=%d queued=%d\n",
                     (int)(xfVerts3D - helperVerts3D), (long)drainUs3D,
-                    (int)helperVerts3D, (long)w3dXfHelperRes3D.busyUs, (int)xfQueuedCount3D);
+                    (int)helperVerts3D, (long)w3dXfHelperRes3D.busyUs,
+                    (int)helperDraws3D, (int)xfQueuedCount3D);
     }
     if (perf3DEnabled) {
       perf3D.vertsTransformed += xfVerts3D;
@@ -3849,7 +3974,7 @@ void updateWorld3D() {
         perfSub3D = esp_timer_get_time();
       }
       if (xfCulled3D[ei >> 6] & (1ULL << (ei & 63))) continue;
-      faceEntityPass3D(ei, ctx, vs, &zLo, &zHi);
+      faceEntityPass3D(ei, ctx, vs, &zLo, &zHi, &gameOut);
       if (perf3DEnabled) {
         perf3D.faceUs += (int32_t)(esp_timer_get_time() - perfSub3D);
         perfSub3D = esp_timer_get_time();
@@ -3858,13 +3983,11 @@ void updateWorld3D() {
   }
 
   if (splitXf3D) {
-    for (int16_t ei = 0; ei < ENTITY3D_LIMIT; ei++) {
-      if (xfClaimed3D[ei >> 6] & (1ULL << (ei & 63))) continue;  // face-passed already
-      if (xfCulled3D[ei >> 6] & (1ULL << (ei & 63))) continue;
-      // Helper-owned scratch is untrusted once its done-result failed.
-      if (!splitResOk3D) continue;
-      faceEntityPass3D(ei, ctx, w3dXfScratch3D[ei], &zLo, &zHi);
-    }
+    // Success: the helper face-passed its own claims into the upper half —
+    // nothing unclaimed remains. Failure (or a failed post-done invalidate):
+    // helper-owned scratch is untrusted and its half unreferenced, so its
+    // entities are skipped this frame — the same degradation as before the
+    // face-tail split.
     if (perf3DEnabled) {
       perf3D.faceUs += faceSplitUs3D;
       perf3D.faceUs += (int32_t)(esp_timer_get_time() - perfSub3D);
@@ -3897,7 +4020,16 @@ void updateWorld3D() {
   const int32_t sceneBand = BUCKET3D_COUNT - PLANE_BAND_SIZE;
   float planeBandScale = (zHiP > zLoP) ? (float)(PLANE_BAND_SIZE - 1) * fastRecip3D(zHiP - zLoP) : 0.0f;
   memset(stripChainCnt3D, 0, sizeof(stripChainCnt3D));
-  for (int32_t i = 0; i < drawCount3D; i++) {
+  /* Two arena halves: the game core's [0, drawCount3D) and — when the
+   * face-tail split ran — the helper's [W3D_DRAW_HALF3D, +helperDraws3D).
+   * The gap between them is never referenced (chains hold real slot ids
+   * only), so both ranges bucket exactly as one walk used to. */
+  const int32_t bucketRange3D[2][2] = {
+    {0, drawCount3D},
+    {W3D_DRAW_HALF3D, W3D_DRAW_HALF3D + helperDraws3D}
+  };
+  for (int32_t rr = 0; rr < 2; rr++)
+  for (int32_t i = bucketRange3D[rr][0]; i < bucketRange3D[rr][1]; i++) {
     TriDraw3D* d = &drawList3D[i];
     int32_t bucket;
     if (d->zBand && d->keyColor < 0) {
@@ -6934,14 +7066,6 @@ static int32_t w3dRpRasterUs3D = 0;
 static int32_t w3dRpPresentUs3D = 0;
 static int32_t w3dRpFailed3D = 0;
 
-static inline void* rpFloor64_3D(const void* p) {
-  return (void*)((uintptr_t)p & ~(uintptr_t)63);
-}
-static inline size_t rpPad64_3D(const void* p, size_t len) {
-  const uintptr_t a = (uintptr_t)p;
-  return ((a + len + 63) & ~(uintptr_t)63) - (a & ~(uintptr_t)63);
-}
-
 static bool w3dRpFlushRec3D(const gfx2d::Gfx2DRecorder& rec) {
   return (rec.cmdBytes == 0 || xfCacheFlush3D(rec.pool, rec.cmdBytes, "rp cmds C2M")) &&
          (rec.strUsed == 0 || xfCacheFlush3D(rec.pool + rec.cmdCap, rec.strUsed, "rp strs C2M")) &&
@@ -6964,7 +7088,11 @@ static bool w3dRpInvalRec3D(const gfx2d::Gfx2DRecorder& rec) {
 
 /* 3D-frame legs on top of the recorder pool: the draw list, bucket heads and
  * chain arena are PSRAM the game core writes in updateWorld3D and
- * buildRevAndStripChains3D before the give.
+ * buildRevAndStripChains3D before the give. With the face-tail split this
+ * covers the game-core half only — the helper half was flushed C2M by the
+ * helper itself before its done signal, and the rp task's own copies of it
+ * are clean-and-current (the helper shares this core's cache), so the M2C
+ * legs below need no range for it either.
  * The chain range ends at the last strip's end offset, which is the arena total
  * once the offsets accumulated over every strip. */
 static bool w3dRpFlushFrame3D(const gfx2d::Gfx2DRecorder& rec) {
