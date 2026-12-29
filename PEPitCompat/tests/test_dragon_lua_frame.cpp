@@ -263,7 +263,7 @@ TEST_CASE("dragon lua frame harness: real game runs N frames (profiling)",
   }
 
   // Optional walking phase: shove the player forward so the move-gated
-  // world scans, cell caches and merged rubble pass all execute.
+  // world scans and cell caches all execute.
   if (getenv("DRAGON_WALK")) {
     String werr;
     for (int f = 0; f < 40; f++) {

@@ -9,10 +9,10 @@
  * only the performance delta needs hardware.
  *
  * Two scenes:
- *   - frame-0: faithful init.lua state (dragon + ground; torches/chests/rubble
+ *   - frame-0: faithful init.lua state (dragon + ground; torches/chests
  *     spawn during gameplay, hidden at init).
- *   - busy: frame-0 plus a prop-loaded placement (torches, chests, gold,
- *     rubble around the dragon) as an upper-bound estimate of gameplay frames.
+ *   - busy: frame-0 plus a prop-loaded placement (torches, chests, gold
+ *     around the dragon) as an upper-bound estimate of gameplay frames.
  *
  * Requires ENGINE3D_OVERDRAW_STATS=1 (set by the compat CMake for pepit_core).
  */

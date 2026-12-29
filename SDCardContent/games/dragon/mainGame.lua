@@ -262,7 +262,6 @@ if px ~= lastWXP or pz ~= lastWZP then
   lastWZP = pz
   updateCells()
   pruneCells()
-  updateRubble()
   snapGrid()
   updateTorches()
   updateChest()

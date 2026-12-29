@@ -133,16 +133,6 @@ HIT_CHEST1 = 30
 CHEST_TOP = 20
 CHEST_YAW = 180
 CHEST_SY = 0.75
-RUBBLE_CELL = 44
-RUBBLE_P = 0.60
-RUBBLE_POOL = 12
-RUBBLE_SCAN = 4
-RUBBLE_PRUNE = 350
-RUBBLE_ENTER = 8
-RUBBLE_KEEP = 100
-RUBBLE_SEED_MUL = 1664525
-RUBBLE_SEED_ADD = 1013904223
-RUBBLE_SEED_WRAP = 16777216
 GOLD_Y = 0
 REWARD_TORCH = 2
 REWARD_CHEST = 15
@@ -415,10 +405,6 @@ torchMesh = loadModel("torch", 1)
 chestClosedMesh = loadModel("chest_closed", 1)
 chestOpenMesh = loadModel("chest_open", 1)
 goldMesh = loadModel("gold_pile", 3)
-rubbleAMesh = loadModel("rubble_a", 3)
-rubbleBMesh = loadModel("rubble_b", 3)
-rubbleCMesh = loadModel("rubble_c", 3)
-rubbleDMesh = loadModel("rubble_d", 3)
 
 texSkin = loadTex("gfx/skin.bmp")
 texWood = loadTex("gfx/wood.bmp")
@@ -601,8 +587,7 @@ SHADE_MODE = {0, 2, 2, 2}
 SHADE_NM = {-1, 0, 1, 2}
 SHADE_NAME = {"shade vertex", "px nm off", "px nm bilinear", "px nm nearest"}
 nmMeshList = {bodyMesh, tailMesh, headMesh, armMesh, legMesh, wingLMesh, wingRMesh,
-  torchMesh, chestClosedMesh, chestOpenMesh, goldMesh,
-  rubbleAMesh, rubbleBMesh, rubbleCMesh, rubbleDMesh}
+  torchMesh, chestClosedMesh, chestOpenMesh, goldMesh}
 if groundFallbackMesh >= 0 then
   nmMeshList[#nmMeshList + 1] = groundFallbackMesh
 end
@@ -695,28 +680,6 @@ for s = 1, TORCH_POOL do
     entityCount = entityCount + 1
     HideEntity(torchLight[s], 1)
   end
-end
-RUBBLE_VAR_MESH = {rubbleAMesh, rubbleBMesh, rubbleCMesh, rubbleDMesh}
-RUBBLE_COL = {
-  {90, 120, 215},
-  {245, 190, 120},
-  {105, 225, 240},
-  {252, 245, 225},
-}
-RUBBLE_SLOT_VAR = {1, 1, 1, 1, 1, 2, 2, 2, 2, 3, 4, 4}
-
-rubbleEnt = {}
-rubbleShown = {}
-rubbleVariant = {}
-rubbleSeed = 0
-for s = 1, RUBBLE_POOL do
-  local v = RUBBLE_SLOT_VAR[s]
-  rubbleVariant[s] = v
-  rubbleEnt[s] = newEnt(RUBBLE_VAR_MESH[v])
-  HideEntity(rubbleEnt[s], 1)
-  local col = RUBBLE_COL[v]
-  EntityColor(rubbleEnt[s], col[1], col[2], col[3])
-  rubbleShown[s] = 0
 end
 chestClosedEnt = newEnt(chestClosedMesh)
 chestOpenEnt = newEnt(chestOpenMesh)
@@ -992,108 +955,6 @@ function updateChest()
         HideEntity(chestClosedEnt, 0)
         HideEntity(chestOpenEnt, 1)
         HideEntity(goldEnt, 1)
-      end
-    end
-  end
-end
-
-rubbleRecs = {}
-rubbleCount = 0
-rubbleCand = {}
-
-function makeRubble(cx, cz)
-  local rec = {cx = cx, cz = cz, x = 0, z = 0, kind = 0, sc = 1, shown = 0, slot = 0}
-  if rand01(cx, cz, 5) < RUBBLE_P then
-    rec.x = (cx + 0.15 + 0.7 * rand01(cx, cz, 6)) * RUBBLE_CELL
-    rec.z = (cz + 0.15 + 0.7 * rand01(cx, cz, 7)) * RUBBLE_CELL
-    local r8 = rand01(cx, cz, 8)
-    if r8 < 0.50 then
-      rec.kind = 1
-    elseif r8 < 0.80 then
-      rec.kind = 2
-    elseif r8 < 0.87 then
-      rec.kind = 3
-    else
-      rec.kind = 4
-    end
-    rec.sc = 0.85 + 0.4 * rand01(cx, cz, 9)
-    local near = recs[cellKey(math.floor(rec.x / CELL), math.floor(rec.z / CELL))]
-    if near and near.kind > 0 then
-      local dx = near.x - rec.x
-      local dz = near.z - rec.z
-      if dx * dx + dz * dz < 961 then
-        rec.kind = 0
-      end
-    end
-  end
-  rubbleRecs[cellKey(cx, cz)] = rec
-  rubbleCount = rubbleCount + 1
-  return rec
-end
-
-function updateRubble()
-  local c0x = math.floor(px / RUBBLE_CELL)
-  local c0z = math.floor(pz / RUBBLE_CELL)
-  if c0x ~= lastRCX or c0z ~= lastRCZ then
-    lastRCX = c0x
-    lastRCZ = c0z
-    for cz = c0z - RUBBLE_SCAN, c0z + RUBBLE_SCAN do
-      for cx = c0x - RUBBLE_SCAN, c0x + RUBBLE_SCAN do
-        local k = cellKey(cx, cz)
-        if not rubbleRecs[k] then
-          makeRubble(cx, cz)
-        end
-      end
-    end
-  end
-  local pr2 = RUBBLE_PRUNE * RUBBLE_PRUNE
-  local n = 0
-  for key, rec in pairs(rubbleRecs) do
-    local dx = (rec.cx + 0.5) * RUBBLE_CELL - px
-    local dz = (rec.cz + 0.5) * RUBBLE_CELL - pz
-    if dx * dx + dz * dz > pr2 then
-      rubbleRecs[key] = nil
-    elseif rec.kind > 0 and rec.shown == 0 and inFrustum(rec.x, 3, rec.z, -RUBBLE_ENTER) then
-      local rdz = rec.z - pz
-      rec.d2 = (rec.x - px) * (rec.x - px) + rdz * rdz
-      n = n + 1
-      rubbleCand[n] = rec
-    end
-  end
-  if n > 1 then
-    table.sort(rubbleCand, byD2, 1, n)
-  end
-  for i = 1, RUBBLE_POOL do
-    local rec = rubbleShown[i]
-    if rec ~= 0 and not inFrustum(rec.x, 3, rec.z, RUBBLE_KEEP) then
-      rec.shown = 0
-      rec.slot = 0
-      rubbleShown[i] = 0
-      HideEntity(rubbleEnt[i], 1)
-    end
-  end
-  for i = 1, n do
-    local rec = rubbleCand[i]
-    if rec.shown == 0 then
-      local slot = 0
-      for s = 1, RUBBLE_POOL do
-        if rubbleShown[s] == 0 and rubbleVariant[s] == rec.kind then
-          slot = s
-          break
-        end
-      end
-      if slot > 0 then
-        rubbleShown[slot] = rec
-        rec.slot = slot
-        rec.shown = 1
-        rubbleSeed = (rubbleSeed * RUBBLE_SEED_MUL + RUBBLE_SEED_ADD + math.floor(Ms or 0)) % RUBBLE_SEED_WRAP
-        local yaw = (rubbleSeed % 3600) * 0.1
-        local jitter = 0.9 + 0.2 * (math.floor(rubbleSeed / 4096) % 101) / 100
-        local scl = rec.sc * jitter
-        PositionEntity(rubbleEnt[slot], rec.x, 0, rec.z)
-        RotateEntity(rubbleEnt[slot], 0, yaw, 0)
-        ScaleEntity(rubbleEnt[slot], scl, scl, scl)
-        HideEntity(rubbleEnt[slot], 0)
       end
     end
   end

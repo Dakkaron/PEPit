@@ -47,14 +47,13 @@ inline void seedSd(const char* rootName) {
     for (const char* name : {"dragon_body.obj", "dragon_tail.obj", "dragon_head.obj",
                              "dragon_arm.obj", "dragon_leg.obj", "dragon_wing_l.obj",
                              "dragon_wing_r.obj", "torch.obj", "chest_closed.obj",
-                             "chest_open.obj", "gold_pile.obj", "rubble_a.obj",
-                             "rubble_b.obj", "rubble_c.obj", "rubble_d.obj"})
+                             "chest_open.obj", "gold_pile.obj"})
         writeSdFile(root, std::string("models/") + name, readRepoFile(g / "models" / name));
     for (const char* name : {"skin.bmp", "wood.bmp", "ground.bmp", "ground_normal.bmp"})
         writeSdFile(root, std::string("gfx/") + name, readRepoFile(g / "gfx" / name));
 }
 
-// init.lua frame-0 scene; withProps adds torches/chests/gold/rubble around
+// init.lua frame-0 scene; withProps adds torches/chests/gold around
 // the dragon (upper-bound gameplay frame; exact placement is seeded-random).
 inline void buildDragonScene(bool withProps) {
     resetWorld3D();
@@ -170,12 +169,6 @@ inline void buildDragonScene(bool withProps) {
         REQUIRE(gold >= 0);
         positionEntity3D(gold, 0, 0, 34);
         scaleEntity3D(gold, 1, 0.8f, 1);
-        for (auto p : {std::make_pair(-36.0f, 8.0f), std::make_pair(38.0f, 14.0f),
-                       std::make_pair(-16.0f, 44.0f), std::make_pair(20.0f, 46.0f)}) {
-            int16_t r = createEntity3D(loadMesh3D(String("/models/rubble_a.obj")));
-            REQUIRE(r >= 0);
-            positionEntity3D(r, p.first, 0, p.second);
-        }
     }
 
     setWorld3DViewport3D(0, 30, 320, 145);  // VP_X/Y/W/H
