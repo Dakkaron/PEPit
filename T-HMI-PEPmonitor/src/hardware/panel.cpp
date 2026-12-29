@@ -78,7 +78,14 @@
 #define MAD_MV  0x20
 #define MAD_BGR 0x08
 
-#define I80_PCLK_HZ    20000000  // ST7789 8080 WR cycle minimum is 450 ns
+/* ST7789 8080 write cycle: TWC min 66 ns (ST7789V) / 16 ns (ST7789V3) — the
+ * old "450 ns" note was TRCFM (read from frame memory), not the write cycle.
+ * LCD_CAM runs off PLL_F160M with the mandatory group /2 -> 80 MHz resolution;
+ * I80_PCLK_HZ 40 MHz = 80/2 exactly (prescale 2), 25 ns cycle. The module ran
+ * at 40-53 MHz effective on IDF 5.4.1 for weeks without an artifact report;
+ * 20 MHz was the conservative floor. Fallback ladder if this ever garbles:
+ * 26.7 MHz (80/3) then 20 MHz. */
+#define I80_PCLK_HZ    40000000
 #define I80_MAX_CHUNK  8192      // GDMA chunk size and bounce buffer size. 24576 cost ~97.5KB
                                  // internal (2x bounce + GDMA) at first present and starved the
                                  // BLE controller+NimBLE host on IDF 5.5.5; present is bus-bound.
