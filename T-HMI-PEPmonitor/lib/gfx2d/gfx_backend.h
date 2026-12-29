@@ -23,6 +23,11 @@ void gfxBackendPresentStripAsync(int32_t x, int32_t y, int32_t w, int32_t h,
                                  const uint16_t* pixels);
 void gfxBackendPresentDrain();
 
+// Block until no strip transfer is in flight (device: the queued i80 GDMA
+// chunks; host: trivially true — the SDL present is synchronous). The strip
+// buffer pool calls this before reclaiming a buffer whose DMA must have ended.
+bool gfxBackendPresentWaitIdle();
+
 // Immediate overlay (chrome/UI drawn after strips): same copy+present path,
 // arbitrary rect.
 bool gfxBackendOverlayRect(int32_t x, int32_t y, int32_t w, int32_t h,

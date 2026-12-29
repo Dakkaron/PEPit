@@ -90,9 +90,13 @@
  * not evidence of tolerance. 26.7 MHz (37.5 ns) is the only untested rung
  * between the two — a gamble, one flash to test. */
 #define I80_PCLK_HZ    20000000
-#define I80_MAX_CHUNK  8192      // GDMA chunk size and bounce buffer size. 24576 cost ~97.5KB
-                                 // internal (2x bounce + GDMA) at first present and starved the
-                                 // BLE controller+NimBLE host on IDF 5.5.5; present is bus-bound.
+/* GDMA max transfer = one full strip (320x16 RGB565 = 10,240 B). The bounce
+ * buffers are gone: the engine's triple strip-buffer pool feeds tx_color
+ * directly and its state machine keeps a render target free while the others
+ * raster or DMA, so the only cost of the bigger max is DMA descriptors. The
+ * old 8192 cap existed for the 2x bounce (24576 cost ~97.5 KB internal and
+ * starved the BLE controller+NimBLE host on IDF 5.5.5; 1884874). */
+#define I80_MAX_CHUNK  10240
 
 static int32_t panelW = 240;  // set by panelSetRotation (init runs portrait first)
 static int32_t panelH = 320;
@@ -254,8 +258,6 @@ static void panelSetRotation(uint8_t m) {
 #if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(TFT_PARALLEL_8_BIT)
 static esp_lcd_i80_bus_handle_t  i80Bus = nullptr;
 static esp_lcd_panel_io_handle_t i80Io = nullptr;
-static uint8_t* i80Bounce[2] = { nullptr, nullptr };
-static size_t i80ChunkBytes = 0;
 static SemaphoreHandle_t i80DoneSem = nullptr;
 static uint32_t i80InitLastTryMs = 0;
 static bool i80Broken = false; // a half-finished transfer leaves the bus unusable, disable further attempts
@@ -263,7 +265,6 @@ static bool i80TransferPending = false;
 static bool i80TransferOk = true;
 static bool i80TransactionPending = false;
 static bool i80PinsRouted = false;
-static size_t i80BounceNext = 0;
 
 static bool IRAM_ATTR i80TransDoneCb(esp_lcd_panel_io_handle_t io, esp_lcd_panel_io_event_data_t* edata, void* ctx) {
   BaseType_t woken = pdFALSE;
@@ -321,23 +322,10 @@ static bool i80InitBus() {
     Serial.printf("panel i80: panel io create failed (%s)\n", esp_err_to_name(err));
     return false;
   }
-  const size_t chunkSizes[3] = { I80_MAX_CHUNK, 4096, 2048 }; // smaller fallbacks for a fragmented internal heap
-  for (int c = 0; c < 3 && !i80Bounce[0]; c++) {
-    i80ChunkBytes = chunkSizes[c];
-    i80Bounce[0] = (uint8_t*)esp_lcd_i80_alloc_draw_buffer(i80Io, i80ChunkBytes, MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);
-    i80Bounce[1] = (uint8_t*)esp_lcd_i80_alloc_draw_buffer(i80Io, i80ChunkBytes, MALLOC_CAP_8BIT | MALLOC_CAP_INTERNAL);
-    if (!i80Bounce[0] || !i80Bounce[1]) {
-      free(i80Bounce[0]); free(i80Bounce[1]); i80Bounce[0] = i80Bounce[1] = nullptr;
-    }
-  }
-  if (!i80Bounce[0]) {
-    // Teardown for a safe retry: keeping the bus would double-create it next attempt.
-    esp_lcd_del_i80_bus(i80Bus); i80Bus = nullptr;
-    i80Io = nullptr;
-    Serial.println("panel i80: bounce buffer alloc failed");
-    return false;
-  }
-  Serial.printf("panel i80: LCD_CAM bus ready (pclk %d Hz, chunk %d)\n", I80_PCLK_HZ, (int)i80ChunkBytes);
+  // No bounce buffers: tx_color streams straight from the engine's strip
+  // buffer pool (the pool state machine owns the overwrite hazard).
+  Serial.printf("panel i80: LCD_CAM bus ready (pclk %d Hz, max %d B/tx)\n",
+                I80_PCLK_HZ, I80_MAX_CHUNK);
   return true;
 }
 
@@ -374,7 +362,6 @@ static bool panelPresentRectI80FailLocked() {
   i80PinsRouted = false;
   i80TransactionPending = false;
   i80TransferOk = true;
-  i80BounceNext = 0;
   return false;
 }
 
@@ -392,11 +379,10 @@ extern "C" bool panelPresentRectI80Async(int32_t x, int32_t y, int32_t w, int32_
   if (x + w > panelW || y + h > panelH) return false;
   std::lock_guard<std::mutex> busLock(panelBusMutex);
   if (i80Broken || !i80InitBus()) return false;
-  if (!i80TransferPending) i80BounceNext = 0;
 
   size_t rowBytes = (size_t)w * 2;
   int rows = 0;
-  for (int g = (int)(i80ChunkBytes / rowBytes); g >= 1; g--) {
+  for (int g = (int)(I80_MAX_CHUNK / rowBytes); g >= 1; g--) {
     if (((size_t)g * rowBytes % 64) == 0 && h % g == 0) { rows = g; break; }
   }
   if (!rows) return false;
@@ -408,17 +394,17 @@ extern "C" bool panelPresentRectI80Async(int32_t x, int32_t y, int32_t w, int32_
   panelInTransaction = true;
   i80TransactionPending = true;
 
+  // No bounce: the caller's buffer streams straight into the GDMA. The
+  // engine's strip-buffer pool guarantees the buffer stays allocated and no
+  // other core renders into it until this transfer completes.
   for (size_t ci = 0; ci < nchunks; ci++) {
-    uint8_t* buf = i80Bounce[i80BounceNext];
-    memcpy(buf, src + ci * chunk, chunk);
-    i80BounceNext ^= 1;
     if (ci || i80TransferPending) {
       if (!panelPresentRectI80WaitLocked()) return panelPresentRectI80FailLocked();
     }
     panelSetWindow(x, y + (int32_t)ci * rows, x + w - 1, y + (int32_t)ci * rows + rows - 1);
     i80RoutePins(true);
     i80PinsRouted = true;
-    if (esp_lcd_panel_io_tx_color(i80Io, ST_RAMWR, buf, chunk) != ESP_OK) {
+    if (esp_lcd_panel_io_tx_color(i80Io, ST_RAMWR, src + ci * chunk, chunk) != ESP_OK) {
       i80TransferOk = false;
       return panelPresentRectI80FailLocked();
     }
@@ -430,6 +416,18 @@ extern "C" bool panelPresentRectI80Async(int32_t x, int32_t y, int32_t w, int32_
 extern "C" bool panelPresentRectI80Drain() {
   std::lock_guard<std::mutex> busLock(panelBusMutex);
   return panelPresentRectI80Finalize();
+}
+
+// Block until no transfer is in flight. The engine's strip-buffer pool calls
+// this before reclaiming a buffer whose GDMA must have ended; a failure
+// (stalled transfer) re-inits the panel via FailLocked and the caller
+// reclaims anyway — a lost strip matches the existing panel-fail behavior.
+extern "C" bool panelPresentRectI80WaitIdle() {
+  std::lock_guard<std::mutex> busLock(panelBusMutex);
+  while (i80TransferPending) {
+    if (!panelPresentRectI80WaitLocked()) return false;
+  }
+  return true;
 }
 
 extern "C" bool panelPresentRectI80(int32_t x, int32_t y, int32_t w, int32_t h,

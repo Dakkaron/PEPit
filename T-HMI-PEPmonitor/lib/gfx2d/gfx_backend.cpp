@@ -11,6 +11,7 @@ extern "C" bool panelPresentRectI80(int32_t x, int32_t y, int32_t w, int32_t h,
 extern "C" bool panelPresentRectI80Async(int32_t x, int32_t y, int32_t w, int32_t h,
                                          const uint16_t* pixels);
 extern "C" bool panelPresentRectI80Drain();
+extern "C" bool panelPresentRectI80WaitIdle();
 
 namespace gfx2d {
 
@@ -33,6 +34,10 @@ void gfxBackendPresentStripAsync(int32_t x, int32_t y, int32_t w, int32_t h,
 
 void gfxBackendPresentDrain() {
   panelPresentRectI80Drain();
+}
+
+bool gfxBackendPresentWaitIdle() {
+  return panelPresentRectI80WaitIdle();
 }
 
 bool gfxBackendOverlayRect(int32_t x, int32_t y, int32_t w, int32_t h,
@@ -83,6 +88,8 @@ void gfxBackendPresentStripAsync(int32_t x, int32_t y, int32_t w, int32_t h,
 }
 
 void gfxBackendPresentDrain() {}
+
+bool gfxBackendPresentWaitIdle() { return true; }
 
 bool gfxBackendOverlayRect(int32_t x, int32_t y, int32_t w, int32_t h,
                            const uint16_t* pixels) {
