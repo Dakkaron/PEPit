@@ -1747,12 +1747,8 @@ void initLua() {
   lua_setglobal(luaState, "DIRECTIONALLIGHT");
   lua_pushinteger(luaState, SHADING3D_VERTEX);
   lua_setglobal(luaState, "VERTEXSHADING");
-  lua_pushinteger(luaState, SHADING3D_HYBRID);
-  lua_setglobal(luaState, "HYBRIDSHADING");
   lua_pushinteger(luaState, SHADING3D_PERPIXEL);
   lua_setglobal(luaState, "PERPIXELSHADING");
-  lua_pushinteger(luaState, SHADING3D_PERPIXEL_FP);
-  lua_setglobal(luaState, "PERPIXELFPSHADING");
   bindingsInitiated = true;
 }
 

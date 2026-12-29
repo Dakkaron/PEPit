@@ -21,15 +21,15 @@ end
 local shadeTap = IsTouchInZone(shadeTapZone[1], shadeTapZone[2], shadeTapZone[3], shadeTapZone[4])
 if (jb and not shadeBtnPrev) or (shadeTap and not shadeTapPrev) then
   shadeMode = shadeMode + 1
-  if shadeMode > 8 then
+  if shadeMode > 4 then
     shadeMode = 0
   end
   if SetShadingMode then
-    if shadeMode >= 2 then
+    if shadeMode >= 1 then
       -- px modes: ground-only per-pixel, everything else stays vertex
       SetShadingMode(0)
       if SetEntityShadingMode and groundEnt >= 0 then
-        SetEntityShadingMode(groundEnt, shadeMode >= 6 and 3 or 2)
+        SetEntityShadingMode(groundEnt, 2)
       end
     else
       SetShadingMode(SHADE_MODE[shadeMode + 1])

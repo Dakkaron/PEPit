@@ -38,20 +38,15 @@
 #define LIGHT3D_TYPE_SPOT 2
 #define LIGHT3D_TYPE_DIRECTIONAL 4
 
-// World shading modes (see SetShadingMode):
+// World shading modes (see SetShadingMode). HYBRID (1) and PERPIXEL_FP (3)
+// were removed 2026-12-29 (glitchy / slower than the block-lighting options
+// with no visual gain); the numbering stays stable — do not renumber.
 //  VERTEX      today's pipeline: light is evaluated per vertex/quad center.
-//  HYBRID      light per quad (attenuation/cone), normals per texel from a
-//              normal map; fixed-point per-pixel dot. Needs a diffuse +
-//              normal texture.
 //  PERPIXEL    full per-pixel lighting: position, distance, cone and normal
 //              per texel; float attribute interpolation, fixed-point light
 //              sums. Textured meshes and planes only.
-//  PERPIXEL_FP fixed-point twin of PERPIXEL: Q-format integer interpolation
-//              and light sums. Not pixel-identical to PERPIXEL by design.
 #define SHADING3D_VERTEX 0
-#define SHADING3D_HYBRID 1
 #define SHADING3D_PERPIXEL 2
-#define SHADING3D_PERPIXEL_FP 3
 
 void initWorld3D();
 void resetWorld3D();
@@ -115,9 +110,9 @@ void setLightCone3D(int16_t handle, float innerAngleDeg, float outerAngleDeg);
 void setLightColor3D(int16_t handle, uint8_t r, uint8_t g, uint8_t b);
 void setLightRange3D(int16_t handle, float range);
 
-// World default shading (see SHADING3D_* above). HYBRID/PERPIXEL/PERPIXEL_FP
-// apply to textured mesh entities and lit textured planes; everything else
-// stays on the vertex pipeline.
+// World default shading (see SHADING3D_* above). PERPIXEL applies to textured
+// mesh entities and lit textured planes; everything else stays on the vertex
+// pipeline.
 void setShadingMode3D(int mode);
 int getShadingMode3D();
 // W×H block-lighting test mechanism (raster mode 5); 1×1 disables it.

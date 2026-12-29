@@ -1,13 +1,14 @@
 /*
- * PEPitCompat — Unit tests: shading modes (raster 4/5/6)
+ * PEPitCompat — Unit tests: shading modes (VERTEX / PERPIXEL, raster 0-3 / 5)
  *
- * Covers the SHADING3D_HYBRID / SHADING3D_PERPIXEL / SHADING3D_PERPIXEL_FP
- * pipeline: mode selection and fallbacks, the biased normal-map encoding (texel
- * code minus the mid code, unit scales 16/32/16), the fixed-point light model
- * against the float formula ambient + color*ndl*att, the Gouraud light basis
- * of the hybrid mode, the fixed-point per-pixel twin against the float light
- * reference, the normal-map bilinear/nearest filter flag, and the per-entity
- * shading override.
+ * Covers the SHADING3D_VERTEX / SHADING3D_PERPIXEL pipeline: mode selection and
+ * fallbacks, the biased normal-map encoding (texel code minus the mid code,
+ * unit scales 16/32/16), the fixed-point light model against the float formula
+ * ambient + color*ndl*att, the hardcoded block-lighting fills against the
+ * per-pixel reference, the normal-map bilinear/nearest filter flag, and the
+ * per-entity shading override. (SHADING3D_HYBRID and SHADING3D_PERPIXEL_FP
+ * were removed 2026-12-29: glitchy / slower than the block options with no
+ * visual gain; their tests went with them.)
  *
  * Engine conventions used here (resetWorld3D()): implicit camera entity at
  * (0,0,-100) with identity basis, so view position = world - camPos, zoom 1,
@@ -208,10 +209,10 @@ TEST_CASE("engine3d: shading mode setter/getter and per-entity override", "[engi
     CubeFixture fx = makeCubeFixture("override");
     setShadingMode3D(SHADING3D_VERTEX);        // the world default is persistent state
     CHECK(getShadingMode3D() == SHADING3D_VERTEX);
-    setShadingMode3D(SHADING3D_PERPIXEL_FP + 1);   // above the maximum: refused
+    setShadingMode3D(SHADING3D_PERPIXEL + 1);   // above the maximum: refused
     CHECK(getShadingMode3D() == SHADING3D_VERTEX);
-    setShadingMode3D(SHADING3D_PERPIXEL_FP);
-    CHECK(getShadingMode3D() == SHADING3D_PERPIXEL_FP);
+    setShadingMode3D(SHADING3D_PERPIXEL);
+    CHECK(getShadingMode3D() == SHADING3D_PERPIXEL);
     setShadingMode3D(SHADING3D_VERTEX);
 
     int16_t light = createLight3D(130, 80, 30, 0, 0, -40, 100, LIGHT3D_TYPE_POINT);
@@ -249,7 +250,7 @@ TEST_CASE("engine3d: shading mode setter/getter and per-entity override", "[engi
     resetWorld3D();
 }
 
-TEST_CASE("engine3d: hybrid and per-pixel shading fall back to vertex without a matching normal map", "[engine3d][shading]") {
+TEST_CASE("engine3d: per-pixel shading renders without a usable normal map", "[engine3d][shading]") {
     CubeFixture fx = makeCubeFixture("fallback");
 
     // Wrong dimensions: the setter must refuse the map.
@@ -263,21 +264,10 @@ TEST_CASE("engine3d: hybrid and per-pixel shading fall back to vertex without a 
     d.render();
     auto vertex = d.snapshot();
 
-    setShadingMode3D(SHADING3D_HYBRID);
-    d.render();
-    CHECK(d.snapshot() == vertex);          // no normal map: stays on the vertex path
-
     setShadingMode3D(SHADING3D_PERPIXEL);
     d.render();
     auto perPixel = d.snapshot();
     CHECK(perPixel != vertex);              // per-pixel needs no map: it renders differently
-
-    // A correctly sized map now loads, and hybrid becomes its own path.
-    setMeshNormalTexture3D(fx.mesh, fx.flatTex);
-    setShadingMode3D(SHADING3D_HYBRID);
-    d.render();
-    CHECK(d.snapshot() != vertex);
-    CHECK(d.snapshot() != perPixel);
 
     setShadingMode3D(SHADING3D_VERTEX);
     resetWorld3D();
@@ -309,52 +299,6 @@ TEST_CASE("engine3d: per-pixel shading matches the float light model across the 
     }
     CHECK(checked >= 300);
     CHECK(slack <= 60);             // Q5/rsqrt rounding slack; more is a bug
-
-    setShadingMode3D(SHADING3D_VERTEX);
-    resetWorld3D();
-}
-
-TEST_CASE("engine3d: hybrid shading reads the per-texel normal map", "[engine3d][shading]") {
-    CubeFixture fx = makeCubeFixture("hybrid_tilt");
-
-    setMeshNormalTexture3D(fx.mesh, fx.tiltTex);
-
-    // Directional beam (0, 0.6, 0.8): constant attenuation and flat-normal ndl,
-    // so every difference across the face comes from the normal map. This
-    // face's uv runs along view -y, so the map's halves are the upper and
-    // lower screen halves, and the tilt axis is the uv tangent T = -y:
-    // upper half n = N - 0.75T -> ndl 0.35, lower half n = N + 0.75T -> 1.25.
-    int16_t dir = createLight3D(120, 80, 40, 0, 0, -40, 0, LIGHT3D_TYPE_DIRECTIONAL);
-    REQUIRE(dir >= 0);
-    setLightDirection3D(dir, 0.0f, 0.6f, 0.8f);
-
-    int dimR = wantR5(128 + (int)(120 * 0.35 + 0.5));   // 170 -> 20
-    int litR = wantR5(128 + 120);                       // ndl clamps at 1 -> 248 -> 31
-
-    setShadingMode3D(SHADING3D_HYBRID);
-    Display3D d;
-    d.render();
-    // Gouraud basis: the per-texel map still drives the response, but the
-    // light term is interpolated from the face corners, so each screen half
-    // sits between the flat-normal extremes instead of matching them.
-    int upper = red5(d.pixel(160, 70)), lower = red5(d.pixel(160, 170));
-    CHECK(upper >= dimR);                // blended toward the lit corner
-    CHECK(upper < litR);                 // ... but not fully lit
-    CHECK(lower >= 29);                  // ndl 1.25 clamps at 1
-    CHECK(lower > upper);
-    // The blend must be smooth: monotone along the tilt axis.
-    int prev = red5(d.pixel(160, 50));
-    for (int y = 56; y <= 190; y += 6) {
-        int cur = red5(d.pixel(160, y));
-        CHECK(cur >= prev);
-        prev = cur;
-    }
-
-    // The per-pixel path reads the same map with the same asymmetry.
-    setShadingMode3D(SHADING3D_PERPIXEL);
-    d.render();
-    CHECK(std::abs(red5(d.pixel(160, 70)) - dimR) <= 1);
-    CHECK(red5(d.pixel(160, 170)) > red5(d.pixel(160, 70)));
 
     setShadingMode3D(SHADING3D_VERTEX);
     resetWorld3D();
@@ -478,168 +422,6 @@ TEST_CASE("engine3d: hardcoded block lighting (2x2 sum / 3x3+4x4 pos-share / 4x4
       }
     }
     setLightBlockMode3D(1, 1, false);
-    setShadingMode3D(SHADING3D_VERTEX);
-    resetWorld3D();
-}
-
-TEST_CASE("engine3d: hybrid corner terms stay bound to their vertices under y-sort", "[engine3d][shading]") {
-    std::filesystem::path root = makeSdRoot("shading_hybrid_perm");
-    writeSdFile(root, "gfx/solid64.bmp", makeBmp24(64, 64, solidColor));
-    writeSdFile(root, "gfx/flat64.bmp", makeBmp24(64, 64, flatNormal));
-
-    /* One triangle on the z=-25 plane with winding normal -z. Model A lists
-     * the vertices out of screen-y order so rasterTriPart3D must swap them;
-     * model B is the cyclic permutation of the same triangle (same winding,
-     * same vertex-to-uv pairs) already in y order. If the hybrid corner terms
-     * travel with their vertices the two renders are identical. */
-    const char* OBJ_A =
-        "v 25 25 -25\nv 25 -25 -25\nv -25 -5 -25\n"
-        "vt 0 0\nvt 1 0\nvt 1 1\n"
-        "f 1/1/1 2/2/1 3/3/1\n";
-    const char* OBJ_B =
-        "v 25 -25 -25\nv -25 -5 -25\nv 25 25 -25\n"
-        "vt 1 0\nvt 1 1\nvt 0 0\n"
-        "f 1/1/1 2/2/1 3/3/1\n";
-
-    writeSdFile(root, "models/a.obj", OBJ_A);
-    writeSdFile(root, "models/b.obj", OBJ_B);
-
-    int16_t light = createLight3D(200, 60, 40, 0, 0, -40, 100, LIGHT3D_TYPE_POINT);
-    REQUIRE(light >= 0);
-    setShadingMode3D(SHADING3D_HYBRID);
-
-    Display3D d;
-    resetWorld3D();
-    int16_t meshA = loadMesh3D(String("/models/a.obj"));
-    int16_t texA = loadTexture3D(String("/gfx/solid64.bmp"));
-    int16_t mapA = loadTexture3D(String("/gfx/flat64.bmp"));
-    REQUIRE(meshA >= 0); REQUIRE(texA >= 0); REQUIRE(mapA >= 0);
-    setMeshTexture3D(meshA, texA);
-    setMeshNormalTexture3D(meshA, mapA);
-    int16_t entA = createEntity3D(meshA);
-    REQUIRE(entA >= 0);
-    d.render();
-    auto snapA = d.snapshot();
-    CHECK(d.litPixels() > 4000);
-
-    resetWorld3D();
-    int16_t meshB = loadMesh3D(String("/models/b.obj"));
-    int16_t texB = loadTexture3D(String("/gfx/solid64.bmp"));
-    int16_t mapB = loadTexture3D(String("/gfx/flat64.bmp"));
-    REQUIRE(meshB >= 0); REQUIRE(texB >= 0); REQUIRE(mapB >= 0);
-    setMeshTexture3D(meshB, texB);
-    setMeshNormalTexture3D(meshB, mapB);
-    int16_t entB = createEntity3D(meshB);
-    REQUIRE(entB >= 0);
-    d.render();
-    auto snapB = d.snapshot();
-
-    int maxDev = 0, mismatch = 0;
-    for (int i = 0; i < 320 * 240; i++) {
-        if (snapA[i] == snapB[i]) continue;
-        mismatch++;
-        int dev = std::abs(red5(snapA[i]) - red5(snapB[i]));
-        if (dev > maxDev) maxDev = dev;
-    }
-    CHECK(maxDev <= 1);
-    CHECK(mismatch == 0);
-
-    setShadingMode3D(SHADING3D_VERTEX);
-    resetWorld3D();
-}
-
-TEST_CASE("engine3d: per-pixel fp shading tracks its float twin", "[engine3d][shading]") {
-    CubeFixture fx = makeCubeFixture("fp_parity");
-
-    int16_t light = createLight3D(200, 200, 200, 0, 0, -40, 100, LIGHT3D_TYPE_POINT);
-    REQUIRE(light >= 0);
-
-    setShadingMode3D(SHADING3D_PERPIXEL);
-    Display3D d;
-    d.render();
-    auto floatFrame = d.snapshot();
-
-    // The fp twin is not pixel-identical by design: Q10 attribute walk, Q16 iz
-    // and the rsqrt-seeded reciprocal round differently than the float twin.
-    setShadingMode3D(SHADING3D_PERPIXEL_FP);
-    d.render();
-    auto fpFrame = d.snapshot();
-    CHECK(fpFrame != floatFrame);
-
-    // ... but it must stay on the same light model: bounded 5-bit drift over
-    // the lit face, quantisation edges aside.
-    int checked = 0, slack = 0, maxDev = 0;
-    for (int x = 100; x <= 220; x += 6) {
-        for (int y = 60; y <= 180; y += 6) {
-            int dev = std::abs(red5(fpFrame[y * 320 + x]) - red5(floatFrame[y * 320 + x]));
-            checked++;
-            if (dev != 0) {
-                slack++;
-                if (dev > maxDev) maxDev = dev;
-                if (dev > 2) FAIL("pixel " << x << "," << y << ": float " << red5(floatFrame[y * 320 + x])
-                                           << " fp " << red5(fpFrame[y * 320 + x]));
-            }
-        }
-    }
-    CHECK(checked >= 300);
-    CHECK(slack <= 90);
-    CHECK(maxDev <= 2);
-
-    // Absolute anchor: the fp frame still lands on the float light model
-    // (the twin pair's own rounding may sit a quantum off the ideal).
-    checked = 0; slack = 0;
-    for (int x = 100; x <= 220; x += 6) {
-        for (int y = 60; y <= 180; y += 6) {
-            double vx, vy;
-            facePixelView(x, y, vx, vy);
-            int want = wantR5((int)std::floor(faceLight8(vx, vy, 200.0, 100.0) + 0.5));
-            int got = red5(fpFrame[y * 320 + x]);
-            checked++;
-            if (got != want) {
-                slack++;
-                if (std::abs(got - want) > 3) FAIL("pixel " << x << "," << y << ": want " << want << " got " << got);
-            }
-        }
-    }
-    CHECK(checked >= 300);
-    CHECK(slack <= 300);           // Q10 walk + rsqrt seed rounding slack
-
-    setShadingMode3D(SHADING3D_VERTEX);
-    resetWorld3D();
-}
-
-TEST_CASE("engine3d: per-pixel fp shading lights planes", "[engine3d][shading]") {
-    std::filesystem::path root = makeSdRoot("shading_fp_plane");
-    writeSdFile(root, "gfx/solid64.bmp", makeBmp24(64, 64, solidColor));
-    writeSdFile(root, "gfx/flat64.bmp", makeBmp24(64, 64, flatNormal));
-
-    resetWorld3D();
-    int16_t tex = loadTexture3D(String("/gfx/solid64.bmp"));
-    REQUIRE(tex >= 0);
-    int16_t plane = createPlane3D(tex, -1, true, 48);
-    REQUIRE(plane >= 0);
-    positionEntity3D(plane, 0, -30, 0);
-    int16_t ntex = loadTexture3D(String("/gfx/flat64.bmp"));
-    REQUIRE(ntex >= 0);
-    setPlaneNormalTexture3D(plane, ntex);
-
-    int16_t light = createLight3D(255, 0, 255, 0, 20, 0, 150, LIGHT3D_TYPE_POINT);
-    REQUIRE(light >= 0);
-
-    setShadingMode3D(SHADING3D_PERPIXEL_FP);
-    Display3D d;
-    d.render();
-    CHECK(d.litPixels() > 18000);
-
-    // Same ground probe as the float per-pixel plane test: view offset
-    // (0,80,-3.9), dist 80.1, att 0.466, ndl 0.999 -> light 247 red/blue.
-    double dist = std::sqrt(80.0 * 80.0 + 3.9 * 3.9);
-    int light8 = (int)(128.0 + 255.0 * (80.0 / dist) * (1.0 - dist / 150.0) + 0.5);
-    uint16_t px = d.pixel(160, 180);
-    CHECK(std::abs(red5(px) - wantR5(light8)) <= 3);
-    CHECK(blue5(px) == red5(px));
-    CHECK(std::abs(green6(px) - wantG6(128)) <= 2);
-
     setShadingMode3D(SHADING3D_VERTEX);
     resetWorld3D();
 }

@@ -599,7 +599,7 @@ else
   groundFallbackMesh = gm
 end
 
-shadeMode = 5
+shadeMode = 4
 shadeBtnPrev = false
 shadeTapPrev = false
 shadeTapZone = {0, 210, 80, 30}
@@ -610,9 +610,9 @@ blockTest = 3
 blockTapPrev = false
 blockTapZone = {276, 30, 44, 16}
 BLOCK_TEST = {{2, 2, false, false}, {4, 4, true, false}, {4, 4, true, true}, {4, 4, true, false, true}}
-SHADE_MODE = {0, 1, 2, 2, 2, 2, 3, 3, 3}
-SHADE_NM = {-1, -1, -1, 0, 1, 2, 0, 1, 2}
-SHADE_NAME = {"shade vertex", "shade hybrid", "shade pixel", "px nm off", "px nm bilinear", "px nm nearest", "px fp nm off", "px fp nm bilinear", "px fp nm nearest"}
+SHADE_MODE = {0, 2, 2, 2, 2}
+SHADE_NM = {-1, -1, 0, 1, 2}
+SHADE_NAME = {"shade vertex", "shade pixel", "px nm off", "px nm bilinear", "px nm nearest"}
 nmMeshList = {bodyMesh, tailMesh, headMesh, armMesh, legMesh, wingLMesh, wingRMesh,
   torchMesh, chestClosedMesh, chestOpenMesh, goldMesh,
   rubbleAMesh, rubbleBMesh, rubbleCMesh, rubbleDMesh}
@@ -639,14 +639,14 @@ function setNmState(state)
 end
 
 if SetShadingMode then
-  if shadeMode >= 2 then
+  if shadeMode >= 1 then
     SetShadingMode(0)
   else
     SetShadingMode(SHADE_MODE[shadeMode + 1])
   end
 end
-if SetEntityShadingMode and groundEnt >= 0 and shadeMode >= 2 then
-  SetEntityShadingMode(groundEnt, shadeMode >= 6 and 3 or 2)
+if SetEntityShadingMode and groundEnt >= 0 and shadeMode >= 1 then
+  SetEntityShadingMode(groundEnt, 2)
 end
 local nmBoot = SHADE_NM[shadeMode + 1]
 if nmBoot >= 0 then
