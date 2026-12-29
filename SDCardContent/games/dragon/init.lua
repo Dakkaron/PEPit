@@ -599,7 +599,7 @@ else
   groundFallbackMesh = gm
 end
 
-shadeMode = 4
+shadeMode = 3
 shadeBtnPrev = false
 shadeTapPrev = false
 shadeTapZone = {0, 210, 80, 30}
@@ -610,9 +610,9 @@ blockTest = 3
 blockTapPrev = false
 blockTapZone = {276, 30, 44, 16}
 BLOCK_TEST = {{2, 2, false, false}, {4, 4, true, false}, {4, 4, true, true}, {4, 4, true, false, true}}
-SHADE_MODE = {0, 2, 2, 2, 2}
-SHADE_NM = {-1, -1, 0, 1, 2}
-SHADE_NAME = {"shade vertex", "shade pixel", "px nm off", "px nm bilinear", "px nm nearest"}
+SHADE_MODE = {0, 2, 2, 2}
+SHADE_NM = {-1, 0, 1, 2}
+SHADE_NAME = {"shade vertex", "px nm off", "px nm bilinear", "px nm nearest"}
 nmMeshList = {bodyMesh, tailMesh, headMesh, armMesh, legMesh, wingLMesh, wingRMesh,
   torchMesh, chestClosedMesh, chestOpenMesh, goldMesh,
   rubbleAMesh, rubbleBMesh, rubbleCMesh, rubbleDMesh}
