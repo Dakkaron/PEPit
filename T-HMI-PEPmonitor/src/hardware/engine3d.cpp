@@ -397,8 +397,16 @@ static float zScaleFrame3D = 0.0f;
 static float zOffFrame3D = 0.0f;
 static bool zTest3D[2] = {false, false};
 static bool zWrite3D[2] = {false, false};  // opaque pass writes depth; keyed pass is read-only
+/* Strip height: a multiple of 4 (the 4x4 lighting blocks sit on the absolute
+ * screen grid — strip boundaries must land on block boundaries; H=15 was
+ * rejected for splitting blocks) AND 240/H even, so the two-core even/odd
+ * strip split balances exactly: 20 strips = 10+10. H=16 gave 15 strips =
+ * 8+7, taxing the game core's chain +3.15 ms/frame (ideal raster wall
+ * 47.25 vs its 50.4). H=12 also cuts strip+zbuf RAM 15 KB (pool 4x7,680 +
+ * zbuf 2x7,680 = 46,080 B). Per-strip overhead (windows, (tri,strip) pairs)
+ * rises ~30% — net ~-2.1 ms expected; device A/B pending. */
 #ifndef H_STRIP3D
-#define H_STRIP3D 16  // half the internal strip/zbuf RAM of 32 for no meaningful fps gain (device A/B)
+#define H_STRIP3D 12
 #endif
 #define STRIP3D_COUNT ((SCREEN_HEIGHT + H_STRIP3D - 1) / H_STRIP3D)
 /* Per-strip triangle chains: the bucket walk's painter order (far->near)
