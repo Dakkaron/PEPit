@@ -1,7 +1,7 @@
 /*
  * PEPitCompat — Unit tests: ESP32-S3 PIE probe scalar reference
  *
- * pieProbeScalar8 mirrors fillBlock4x4Pos5's per-pixel light loop over its
+ * pieProbeScalar8 mirrors the retired B3 fill's per-pixel light loop (fillBlock4x4Pos5, removed 2026-12-29) over its
  * compact light list (dot >> 10, clamp [0,1024], wgt = ndl*att >> 10,
  * acc += color*wgt, l = clamp(acc >> 10, 0, 255)). These tests pin that
  * mirror against an independently written reference, including the clamp

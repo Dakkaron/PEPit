@@ -302,22 +302,20 @@ static int32_t w3dDrawCap3D = WORLD3D_MAX_TRIANGLES;
 static float ambient3D[3] = {0.5f, 0.5f, 0.5f};
 static int8_t shadingMode3D = SHADING3D_VERTEX; // world default; -1 on an entity inherits it
 static bool world3DNormalNearest3D = false;   // nm sampler: bilinear 4-texel blend by default
-/* Hardcoded block-lighting configs (raster mode 5 only), locked by the
- * 2026-12-26 quality verdicts: 0 = off; 1 = 2x2 whole light sum shared
- * (block-representative normal); 2 = 3x3 position terms shared (nm + N·L
- * per pixel); 3 = 4x4 position terms shared. Each config is a separate
- * self-contained straight-line fill path (literal block size, unrolled
- * bodies). setLightBlockMode3D maps the (w, h, nmPerPixel) triple onto
- * these; any other combination disables blocking. */
+/* Block lighting (raster mode 5 only): 0 = off (the per-pixel reference
+ * path), 5 = the 4x4 nm-per-pixel 2NR fill (B5). B5 is the only config
+ * left after the 2026-12-29 verdicts: B1 "horrible", B3 narrowly but
+ * strictly lost to B5, B2 was never in the game menu, B4 measured slower
+ * than B3 (its kernel is preserved as a comment at its former fill site).
+ * The fill is a separate noinline straight-line path (literal block size,
+ * unrolled bodies). */
 static int32_t g_blkMode3D = 0;
-static uint32_t g_b4SimdBatches = 0;
-static uint32_t g_b4ScalarBlocks = 0;
 
 void setLightBlockMode3D(int w, int h, bool nmPerPixel, bool simd, bool nr2) {
-  if (w == 2 && h == 2 && !nmPerPixel) g_blkMode3D = 1;
-  else if (w == 3 && h == 3 && nmPerPixel) g_blkMode3D = 2;
-  else if (w == 4 && h == 4 && nmPerPixel) g_blkMode3D = nr2 ? 5 : (simd ? 4 : 3);
-  else g_blkMode3D = 0;
+  // Only the B5 triple (4x4, nm per pixel, 2NR reciprocal) arms the block
+  // path; every other combination falls back to the per-pixel reference.
+  // The simd arg is vestigial since the B4 kernel removal (2026-12-29).
+  g_blkMode3D = (w == 4 && h == 4 && nmPerPixel && nr2) ? 5 : 0;
 }
 static bool world3DReady = false;
 // Slot 0 starts as an implicit camera so meshes render before the game makes
@@ -794,13 +792,15 @@ static inline float fastInvSqrt3D(float x) {
 }
 
 /*
- * Fixed-point core for the per-pixel shading paths (raster modes 4/5).
+ * Fixed-point core for the per-pixel shading path (raster mode 5).
  * Q5 view positions (1 unit = 32, clamped +-131071) keep squared distances
  * under 2^32 once the per-axis range early-out has rejected |d| > rangeQ5,
  * so the whole per-pixel light loop stays in integer adds/muls/shifts.
- * Integer forms are the prerequisite for an Xtensa MAC16/accx span-batch
- * kernel; that asm lives under __XTENSA__ gates and the scalar C below is
- * the reference both the device and the PEPitCompat host tests run.
+ * Integer forms are the prerequisite for an Xtensa PIE span-batch kernel;
+ * the kernel built on them (retired B4, 2026-12-29 — measured slower than
+ * the scalar fills) is preserved as a comment above the block fills, and
+ * the scalar C remains the reference both the device and the PEPitCompat
+ * host tests run.
  */
 #define W3D_Q5_CLAMP 131071
 #define W3D_PIX_RANGE_Q5 37800 // 1181.25 units: 3 * this^2 < 2^32
@@ -2414,8 +2414,7 @@ void reportWorld3DFrame3D(int32_t pushUs) {
                 d.vertsTransformed / f, d.trisSubmitted / f, d.trisClipped / f, d.spans / f, d.pixels / f,
                 (double)d.pairs, d.gapPx / f, d.sensorUs / 1000.0 / f,
                 d.texMissCount / f, d.texMissBytes / f, d.texMissUs / 1000.0 / f);
-  Serial.printf("engine3d diag: blkMode=%d b4simd=%u b4fall=%u\n",
-            (int)g_blkMode3D, (unsigned)g_b4SimdBatches, (unsigned)g_b4ScalarBlocks);
+  Serial.printf("engine3d diag: blkMode=%d\n", (int)g_blkMode3D);
   perf3DReportMs3D = now + 1000;
 }
 
@@ -4037,743 +4036,118 @@ struct BlkCtx5 {
   float stepDnU, stepDnV, stepDnW, stepDnPX, stepDnPY;
 };
 
-/* ---- B4 SIMD light phase (ESP32-S3 PIE) ----
- * One QACC session per call — the only pattern this silicon handles reliably
- * (multiple zero->vmulas->srcmb sessions inside ONE call corrupt
- * deterministically; see TASK_INFO 15-perf-recovery v7/v8). Consumes BlkL5
- * directly: int32 fields, 28-byte stride, every value fits s16 so EE.VLDBC.16
- * reads the low half at the field's byte offset (att@0 ux@4 uy@8 uz@12
- * rQ@16 gQ@20 bQ@24). VLDBC.16 does NOT auto-increment on the S3, so each
- * broadcast carries its own explicit address. Ambient enters QACC as
- * hybAmb*1024 via one VMULAS (bit-exact with scalar acc=amb; acc+=col*wgt).
- * phase1: dots -> ndl (clamp 0..1024) -> wgt -> scratch[]. color8: ambient +
- * per-light color*wgt accumulation -> srcmb >>10 -> clamp 0..255 -> out[]. */
-#if defined(ESP32)
-extern "C" {
-void w3dPhase1(const int16_t* nvBase, const void* blkL, int nl, int16_t* scratch, const int16_t* consts);
-void w3dColor8(const int16_t* scratch, const void* blkLc, int nl, const int16_t* ambPtr, const int16_t* consts, int16_t* out);
-}
-__asm__(
-".text\n"
-".align 4\n"
-".globl w3dPhase1\n"
-".type w3dPhase1, @function\n"
-"w3dPhase1:\n"
-"    entry   sp, 16\n"
-"    movi    a8, 10\n"
-"    wsr.sar a8\n"
-"    ee.vld.128.ip q0, a2, 16\n"
-"    ee.vld.128.ip q1, a2, 16\n"
-"    ee.vld.128.ip q2, a2, 16\n"
-"    ee.vld.128.ip q4, a6, 16\n"
-"    ee.zero.q q6\n"
-"    beqz    a4, 2f\n"
-"1:  ee.zero.qacc\n"
-"    addi    a9, a3, 4\n"
-"    ee.vldbc.16 q3, a9\n"
-"    ee.vmulas.s16.qacc q0, q3\n"
-"    addi    a9, a9, 4\n"
-"    ee.vldbc.16 q3, a9\n"
-"    ee.vmulas.s16.qacc q1, q3\n"
-"    addi    a9, a9, 4\n"
-"    ee.vldbc.16 q3, a9\n"
-"    ee.vmulas.s16.qacc q2, q3\n"
-"    ee.srcmb.s16.qacc q3, a8, 0\n"
-"    ee.vmax.s16 q3, q3, q6\n"
-"    ee.vmin.s16 q3, q3, q4\n"
-"    ee.vldbc.16 q7, a3\n"
-"    ee.vmul.s16 q5, q3, q7\n"
-"    ee.vst.128.ip q5, a5, 16\n"
-"    addi    a3, a3, 28\n"
-"    addi    a4, a4, -1\n"
-"    bnez    a4, 1b\n"
-"2:  retw\n"
-".align 4\n"
-".globl w3dColor8\n"
-".type w3dColor8, @function\n"
-"w3dColor8:\n"
-"    entry   sp, 16\n"
-"    movi    a8, 10\n"
-"    wsr.sar a8\n"
-"    ee.zero.q q6\n"
-"    addi    a9, a6, 16\n"
-"    ee.vld.128.ip q4, a9, 16\n"
-"    ee.vldbc.16 q3, a5\n"
-"    ee.vldbc.16 q7, a6\n"
-"    ee.zero.qacc\n"
-"    ee.vmulas.s16.qacc q3, q7\n"
-"    beqz    a4, 2f\n"
-"1:  ee.vld.128.ip q5, a2, 16\n"
-"    ee.vldbc.16 q3, a3\n"
-"    ee.vmulas.s16.qacc q5, q3\n"
-"    addi    a3, a3, 28\n"
-"    addi    a4, a4, -1\n"
-"    bnez    a4, 1b\n"
-"2:  ee.srcmb.s16.qacc q3, a8, 0\n"
-"    ee.vmax.s16 q3, q3, q6\n"
-"    ee.vmin.s16 q3, q3, q4\n"
-"    ee.vst.128.ip q3, a7, 16\n"
-"    retw\n"
-);
-static const int16_t w3dSimdConsts[16] __attribute__((aligned(16))) = {
-  1024, 1024, 1024, 1024, 1024, 1024, 1024, 1024,
-  255, 255, 255, 255, 255, 255, 255, 255
-};
-#endif
-
-
-static __attribute__((noinline)) void fillBlock2x2Sum5(const BlkCtx5& c) {
-  /* 2x2 block fill — whole light sum shared per block (block-representative
-   * normal). Self-contained: literal block size, walker attributes, head/
-   * block/tail ranges; row/column bodies run as xtensa hardware loops. */
-  TriDraw3D* t = c.t;
-  const Shade3D* shd = (t->shadeIdx >= 0) ? &shade3D[t->shadeIdx] : nullptr;
-  const int slot = c.slot;
-  const uint16_t* texPix = c.texPix;
-  const uint16_t* nPix = c.nPix;
-  const int32_t texW = c.texW, texH = c.texH, texMask = c.texMask;
-  const bool keyed = c.keyed;
-  const int32_t key = c.key;
-  const int32_t syStart = c.syStart, syEnd = c.syEnd, syMid = c.syMid, syV0 = c.syV0, syV1 = c.syV1;
-  const int32_t x0 = c.x0, x1 = c.x1, sAx = c.sAx, sBx = c.sBx, sCx = c.sCx;
-  const float u0 = c.u0, v0 = c.v0, w0 = c.w0, u1 = c.u1, v1 = c.v1, w1 = c.w1;
-  const float sAu = c.sAu, sAv = c.sAv, sAw = c.sAw, sBu = c.sBu, sBv = c.sBv, sBw = c.sBw;
-  const float sCu = c.sCu, sCv = c.sCv, sCw = c.sCw;
-  const float gx0 = c.gx0, gy0 = c.gy0, gx1 = c.gx1, gy1 = c.gy1;
-  const float sAgx = c.sAgx, sAgy = c.sAgy, sBgx = c.sBgx, sBgy = c.sBgy, sCgx = c.sCgx, sCgy = c.sCgy;
-  const float stepUpU = c.stepUpU, stepUpV = c.stepUpV, stepUpW = c.stepUpW;
-  const float stepUpPX = c.stepUpPX, stepUpPY = c.stepUpPY;
-  const float stepDnU = c.stepDnU, stepDnV = c.stepDnV, stepDnW = c.stepDnW;
-  const float stepDnPX = c.stepDnPX, stepDnPY = c.stepDnPY;
-
-  auto rowState5 = [&](int32_t syR, int32_t* px0o, int32_t* px1o,
-                       uint16_t** rowo, uint16_t** zrowo,
-                       float* seed, float* delta) {
-    bool lower = (syR >= syMid);
-    int32_t kA = syR - syV0;
-    int32_t kB = lower ? (syR - syV1) : (syR - syV0);
-    int32_t xA = x0 + sAx * kA;
-    int32_t xB = lower ? (x1 + sCx * kB) : (x0 + sBx * kB);
-    bool bIsLeft = (xB < xA);
-    int32_t xL = bIsLeft ? xB : xA;
-    int32_t xR = bIsLeft ? xA : xB;
-    int32_t px0 = (xL + 255) >> 8;
-    if (px0 < vpL3D) px0 = vpL3D;
-    int32_t px1 = xR >> 8;
-    if (px1 >= vpR3D) px1 = vpR3D - 1;
-    *px0o = px0;
-    *px1o = px1;
-    *rowo = fb3D[slot] + (syR - bandY03D[slot]) * fbW3D[slot];
-    *zrowo = zTest3D[slot] ? (stripZBuf3D[slot] + (syR - bandY03D[slot]) * fbW3D[slot]) : nullptr;
-    if (px0 > px1) return;
-    float kaF = (float)kA, kbF = (float)kB;
-    float auA = u0 + sAu * kaF, avA = v0 + sAv * kaF, awA = w0 + sAw * kaF;
-    float auB, avB, awB, paxA, payA, paxB, payB;
-    if (lower) {
-      auB = u1 + sCu * kbF; avB = v1 + sCv * kbF; awB = w1 + sCw * kbF;
-      paxB = gx1 + sCgx * kbF; payB = gy1 + sCgy * kbF;
-    } else {
-      auB = u0 + sBu * kbF; avB = v0 + sBv * kbF; awB = w0 + sBw * kbF;
-      paxB = gx0 + sBgx * kbF; payB = gy0 + sBgy * kbF;
-    }
-    paxA = gx0 + sAgx * kaF; payA = gy0 + sAgy * kaF;
-    float dUw = lower ? stepDnU : stepUpU;
-    float dVw = lower ? stepDnV : stepUpV;
-    float dW = lower ? stepDnW : stepUpW;
-    float dPX = lower ? stepDnPX : stepUpPX;
-    float dPY = lower ? stepDnPY : stepUpPY;
-    int32_t span = xR - xL;
-    int32_t dist = px0 * 256 - xL;
-    if (dist < 0) dist = 0;
-    if (span > 0 && dist > span) dist = span;
-    float distF = (float)dist * 0.00390625f;
-    seed[0] = (bIsLeft ? auB : auA) + dUw * distF;
-    seed[1] = (bIsLeft ? avB : avA) + dVw * distF;
-    seed[2] = (bIsLeft ? awB : awA) + dW * distF;
-    seed[3] = (bIsLeft ? paxB : paxA) + dPX * distF;
-    seed[4] = (bIsLeft ? payB : payA) + dPY * distF;
-    delta[0] = dUw; delta[1] = dVw; delta[2] = dW; delta[3] = dPX; delta[4] = dPY;
-  };
-
-  /* Full per-pixel shading for rows/columns outside full blocks: the case-5
-   * body with a shared walker (cur in/out, advanced in place). */
-  auto fillFull5 = [&](uint16_t* rowP, uint16_t* zrowP, int32_t x0F, int32_t x1F,
-                       float* cur, const float* delta) {
-    for (int32_t x = x0F; x <= x1F; x++) {
-      float f = (cur[2] > 1e-12f) ? fastRecip3D(cur[2]) : 0.0f;
-      if (!zTest3D[slot] || zPass3D(zrowP, x, f, zWrite3D[slot])) {
-        int32_t uu = (int32_t)(cur[0] * f), vv = (int32_t)(cur[1] * f);
-        int32_t tx = (uu * texW) >> 16, ty = (vv * texH) >> 16;
-        if (texMask >= 0) { tx &= texMask; ty &= texMask; }
-        else { tx %= texW; if (tx < 0) tx += texW; ty %= texH; if (ty < 0) ty += texH; }
-        uint32_t smp = __builtin_bswap16(texPix[ty * texW + tx]);
-        if (!keyed || smp != key) {
-          int32_t xQ5 = clamp3DI((int32_t)(cur[3] * f * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
-          int32_t yQ5 = clamp3DI((int32_t)(cur[4] * f * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
-          int32_t zQ5 = clamp3DI((int32_t)(f * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
-          int32_t nvx, nvy, nvz;
-          if (nPix) {
-            uint32_t nrm = nmTexel3D(nPix, texW, texH, texMask, tx, ty, uu, vv);
-            int32_t nx = (((nrm >> 11) & 31) - 15) << 6;
-            int32_t ny = (((nrm >> 5) & 63) - 31) << 5;
-            int32_t nz = ((nrm & 31) - 15) << 6;
-            const int16_t (*tb)[3] = shd->tbasQ10;
-            nvx = (tb[0][0]*nx + tb[1][0]*ny + tb[2][0]*nz) >> 10;
-            nvy = (tb[0][1]*nx + tb[1][1]*ny + tb[2][1]*nz) >> 10;
-            nvz = (tb[0][2]*nx + tb[1][2]*ny + tb[2][2]*nz) >> 10;
-          } else { nvx = shd->nrmQ10[0]; nvy = shd->nrmQ10[1]; nvz = shd->nrmQ10[2]; }
-          int32_t accR = shd->hybAmb[0] << 10, accG = shd->hybAmb[1] << 10, accB = shd->hybAmb[2] << 10;
-          uint32_t lm = shd->lightMask;
-          while (lm) {
-            int32_t sl = __builtin_ctz(lm);
-            lm &= lm - 1;
-            const Light3D* l = &lights3D[sl];
-            if (l->type == LIGHT3D_TYPE_DIRECTIONAL) {
-              int32_t ndl = (nvx * -l->bwxQ10 + nvy * -l->bwyQ10 + nvz * -l->bwzQ10) >> 10;
-              if (ndl <= 0) continue;
-              if (ndl > 1024) ndl = 1024;
-              accR += l->rQ * ndl; accG += l->gQ * ndl; accB += l->bQ * ndl;
-              continue;
-            }
-            int32_t dx = l->vxQ5 - xQ5;
-            if (dx > l->rangeQ5 || dx < -l->rangeQ5) continue;
-            int32_t dy = l->vyQ5 - yQ5;
-            if (dy > l->rangeQ5 || dy < -l->rangeQ5) continue;
-            int32_t dz = l->vzQ5 - zQ5;
-            if (dz > l->rangeQ5 || dz < -l->rangeQ5) continue;
-            uint32_t d2Q10 = (uint32_t)(dx*dx) + (uint32_t)(dy*dy) + (uint32_t)(dz*dz);
-            if (d2Q10 >= (uint32_t)l->rangeSqQ10) continue;
-            uint32_t rs = w3dRsqrtQ24(d2Q10);
-            int32_t distQ5 = (int32_t)(((int64_t)d2Q10 * rs) >> 24);
-            int32_t att = 1024 - (int32_t)(((int64_t)distQ5 * l->invRangeQ15) >> 10);
-            if (att <= 0) continue;
-            if (l->type == LIGHT3D_TYPE_SPOT) {
-              int64_t db = (int64_t)dx * l->bwxQ10 + (int64_t)dy * l->bwyQ10 + (int64_t)dz * l->bwzQ10;
-              int32_t ca = (int32_t)((-db * rs) >> 24);
-              if (ca <= l->cosOuterQ10) continue;
-              if (ca < l->cosInnerQ10) {
-                int32_t ct = ((ca - l->cosOuterQ10) * l->cosInvDeltaQ10) >> 10;
-                if (ct < 0) ct = 0; else if (ct > 1024) ct = 1024;
-                int32_t ct2 = (ct * ct) >> 10;
-                att = (att * ((ct2 * (3072 - 2 * ct)) >> 10)) >> 10;
-                if (att <= 0) continue;
-              }
-            }
-            int32_t dot = nvx * dx + nvy * dy + nvz * dz;
-            int32_t ndl = (int32_t)(((int64_t)dot * rs) >> 24);
-            if (ndl <= 0) continue;
-            if (ndl > 1024) ndl = 1024;
-            int32_t wgt = (ndl * att) >> 10;
-            accR += l->rQ * wgt; accG += l->gQ * wgt; accB += l->bQ * wgt;
-          }
-          int32_t lr = accR >> 10, lg = accG >> 10, lb = accB >> 10;
-          if (lr < 0) lr = 0; else if (lr > 255) lr = 255;
-          if (lg < 0) lg = 0; else if (lg > 255) lg = 255;
-          if (lb < 0) lb = 0; else if (lb > 255) lb = 255;
-          uint32_t r5 = (((smp >> 11) & 31) * (uint32_t)lr + 128) >> 8;
-          uint32_t g6 = (((smp >> 5) & 63) * (uint32_t)lg + 128) >> 8;
-          uint32_t b5 = ((smp & 31) * (uint32_t)lb + 128) >> 8;
-          rowP[x] = __builtin_bswap16((uint16_t)((r5 << 11) | (g6 << 5) | b5));
-          OVERDRAW_COUNT(rowP, x);
-        }
-      }
-      cur[0] += delta[0]; cur[1] += delta[1]; cur[2] += delta[2];
-      cur[3] += delta[3]; cur[4] += delta[4];
-    }
-  };
-
-  /* 2x2, whole light sum shared per block. */
-  int32_t sy = syStart;
-  while (sy <= syEnd) {
-    if ((sy & 1) != 0 || sy + 1 > syEnd) {
-      int32_t px0, px1;
-      uint16_t* rowP;
-      uint16_t* zrowP;
-      float seed[5], delta[5];
-      rowState5(sy, &px0, &px1, &rowP, &zrowP, seed, delta);
-      if (px0 <= px1) {
-        if (perf3DEnabled) { perf3D.spans++; perf3D.pixels += (uint32_t)(px1 - px0 + 1); }
-        float cur[5] = {seed[0], seed[1], seed[2], seed[3], seed[4]};
-        fillFull5(rowP, zrowP, px0, px1, cur, delta);
-      }
-      sy++;
-      continue;
-    }
-    int32_t px0[2], px1[2];
-    uint16_t* rowP[2];
-    uint16_t* zrowP[2];
-    float seed[2][5], delta[2][5];
-    bool coreOk = true;
-    for (int32_t r = 0; r < 2; r++) {
-      rowState5(sy + r, &px0[r], &px1[r], &rowP[r], &zrowP[r], seed[r], delta[r]);
-      if (px0[r] > px1[r]) {
-        coreOk = false;
-      } else if (perf3DEnabled) {
-        perf3D.spans++; perf3D.pixels += (uint32_t)(px1[r] - px0[r] + 1);
-      }
-    }
-    int32_t coreL = 0, coreR = -1;
-    if (coreOk) {
-      coreL = px0[0] > px0[1] ? px0[0] : px0[1];
-      coreR = px1[0] < px1[1] ? px1[0] : px1[1];
-    }
-    int32_t xb0 = coreOk ? ((coreL + 1) & ~1) : 1;
-    int32_t xbN = coreOk ? (((coreR - 1) >> 1) << 1) : 0;
-    if (!coreOk || xb0 > xbN) {
-      for (int32_t r = 0; r < 2; r++) {
-        if (px0[r] <= px1[r]) {
-          float cur[5] = {seed[r][0], seed[r][1], seed[r][2], seed[r][3], seed[r][4]};
-          fillFull5(rowP[r], zrowP[r], px0[r], px1[r], cur, delta[r]);
-        }
-      }
-      sy += 2;
-      continue;
-    }
-    float cur[2][5];
-    for (int32_t r = 0; r < 2; r++) {
-      cur[r][0] = seed[r][0]; cur[r][1] = seed[r][1]; cur[r][2] = seed[r][2];
-      cur[r][3] = seed[r][3]; cur[r][4] = seed[r][4];
-      if (px0[r] < xb0) fillFull5(rowP[r], zrowP[r], px0[r], xb0 - 1, cur[r], delta[r]);
-    }
-    int32_t xb = xb0;
-    while (xb <= xbN) {
-      float f0 = (cur[0][2] > 1e-12f) ? fastRecip3D(cur[0][2]) : 0.0f;
-      int32_t xQ5 = clamp3DI((int32_t)(cur[0][3] * f0 * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
-      int32_t yQ5 = clamp3DI((int32_t)(cur[0][4] * f0 * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
-      int32_t zQ5 = clamp3DI((int32_t)(f0 * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
-      int32_t uu0 = (int32_t)(cur[0][0] * f0), vv0 = (int32_t)(cur[0][1] * f0);
-      int32_t tx0 = (uu0 * texW) >> 16, ty0 = (vv0 * texH) >> 16;
-      if (texMask >= 0) { tx0 &= texMask; ty0 &= texMask; }
-      else { tx0 %= texW; if (tx0 < 0) tx0 += texW; ty0 %= texH; if (ty0 < 0) ty0 += texH; }
-      int32_t nvx, nvy, nvz;
-      if (nPix) {
-        uint32_t nrm = nmTexel3D(nPix, texW, texH, texMask, tx0, ty0, uu0, vv0);
-        int32_t nx = (((nrm >> 11) & 31) - 15) << 6;
-        int32_t ny = (((nrm >> 5) & 63) - 31) << 5;
-        int32_t nz = ((nrm & 31) - 15) << 6;
-        const int16_t (*tb)[3] = shd->tbasQ10;
-        nvx = (tb[0][0]*nx + tb[1][0]*ny + tb[2][0]*nz) >> 10;
-        nvy = (tb[0][1]*nx + tb[1][1]*ny + tb[2][1]*nz) >> 10;
-        nvz = (tb[0][2]*nx + tb[1][2]*ny + tb[2][2]*nz) >> 10;
-      } else { nvx = shd->nrmQ10[0]; nvy = shd->nrmQ10[1]; nvz = shd->nrmQ10[2]; }
-      int32_t accR = shd->hybAmb[0] << 10, accG = shd->hybAmb[1] << 10, accB = shd->hybAmb[2] << 10;
-      uint32_t lm = shd->lightMask;
-      while (lm) {
-        int32_t sl = __builtin_ctz(lm);
-        lm &= lm - 1;
-        const Light3D* l = &lights3D[sl];
-        if (l->type == LIGHT3D_TYPE_DIRECTIONAL) {
-          int32_t ndl = (nvx * -l->bwxQ10 + nvy * -l->bwyQ10 + nvz * -l->bwzQ10) >> 10;
-          if (ndl <= 0) continue;
-          if (ndl > 1024) ndl = 1024;
-          accR += l->rQ * ndl; accG += l->gQ * ndl; accB += l->bQ * ndl;
-          continue;
-        }
-        int32_t dx = l->vxQ5 - xQ5;
-        if (dx > l->rangeQ5 || dx < -l->rangeQ5) continue;
-        int32_t dy = l->vyQ5 - yQ5;
-        if (dy > l->rangeQ5 || dy < -l->rangeQ5) continue;
-        int32_t dz = l->vzQ5 - zQ5;
-        if (dz > l->rangeQ5 || dz < -l->rangeQ5) continue;
-        uint32_t d2Q10 = (uint32_t)(dx*dx) + (uint32_t)(dy*dy) + (uint32_t)(dz*dz);
-        if (d2Q10 >= (uint32_t)l->rangeSqQ10) continue;
-        uint32_t rs = w3dRsqrtQ24(d2Q10);
-        int32_t distQ5 = (int32_t)(((int64_t)d2Q10 * rs) >> 24);
-        int32_t att = 1024 - (int32_t)(((int64_t)distQ5 * l->invRangeQ15) >> 10);
-        if (att <= 0) continue;
-        if (l->type == LIGHT3D_TYPE_SPOT) {
-          int64_t db = (int64_t)dx * l->bwxQ10 + (int64_t)dy * l->bwyQ10 + (int64_t)dz * l->bwzQ10;
-          int32_t ca = (int32_t)((-db * rs) >> 24);
-          if (ca <= l->cosOuterQ10) continue;
-          if (ca < l->cosInnerQ10) {
-            int32_t ct = ((ca - l->cosOuterQ10) * l->cosInvDeltaQ10) >> 10;
-            if (ct < 0) ct = 0; else if (ct > 1024) ct = 1024;
-            int32_t ct2 = (ct * ct) >> 10;
-            att = (att * ((ct2 * (3072 - 2 * ct)) >> 10)) >> 10;
-            if (att <= 0) continue;
-          }
-        }
-        int32_t dot = nvx * dx + nvy * dy + nvz * dz;
-        int32_t ndl = (int32_t)(((int64_t)dot * rs) >> 24);
-        if (ndl <= 0) continue;
-        if (ndl > 1024) ndl = 1024;
-        int32_t wgt = (ndl * att) >> 10;
-        accR += l->rQ * wgt; accG += l->gQ * wgt; accB += l->bQ * wgt;
-      }
-      int32_t lr = accR >> 10, lg = accG >> 10, lb = accB >> 10;
-      if (lr < 0) lr = 0; else if (lr > 255) lr = 255;
-      if (lg < 0) lg = 0; else if (lg > 255) lg = 255;
-      if (lb < 0) lb = 0; else if (lb > 255) lb = 255;
-      for (int32_t r = 0; r < 2; r++) {
-        uint16_t* row = rowP[r];
-        uint16_t* zrow = zrowP[r];
-        float cu0 = cur[r][0], cu1 = cur[r][1], cu2 = cur[r][2], cu3 = cur[r][3], cu4 = cur[r][4];
-        float cd0 = delta[r][0], cd1 = delta[r][1], cd2 = delta[r][2], cd3 = delta[r][3], cd4 = delta[r][4];
-        /* One interleaved pair = the whole row (W=2): two independent
-         * attribute->recip->fetch->modulate chains share issue slots. */
-        int32_t x0 = xb, x1 = xb + 1;
-        float fa = (cu2 > 1e-12f) ? fastRecip3D(cu2) : 0.0f;
-        float bu0 = cu0 + cd0, bv0 = cu1 + cd1, bw0 = cu2 + cd2;
-        float fb = (bw0 > 1e-12f) ? fastRecip3D(bw0) : 0.0f;
-        bool zokA = !zTest3D[slot] || zPass3D(zrow, x0, fa, zWrite3D[slot]);
-        bool zokB = !zTest3D[slot] || zPass3D(zrow, x1, fb, zWrite3D[slot]);
-        int32_t uua = (int32_t)(cu0 * fa), vva = (int32_t)(cu1 * fa);
-        int32_t uub = (int32_t)(bu0 * fb), vvb = (int32_t)(bv0 * fb);
-        int32_t txa = (uua * texW) >> 16, tya = (vva * texH) >> 16;
-        int32_t txb = (uub * texW) >> 16, tyb = (vvb * texH) >> 16;
-        if (texMask >= 0) { txa &= texMask; tya &= texMask; txb &= texMask; tyb &= texMask; }
-        else {
-          txa %= texW; if (txa < 0) txa += texW; tya %= texH; if (tya < 0) tya += texH;
-          txb %= texW; if (txb < 0) txb += texW; tyb %= texH; if (tyb < 0) tyb += texH;
-        }
-        uint32_t smpA = __builtin_bswap16(texPix[tya * texW + txa]);
-        uint32_t smpB = __builtin_bswap16(texPix[tyb * texW + txb]);
-        if (zokA && (!keyed || smpA != key)) {
-          uint32_t r5 = (((smpA >> 11) & 31) * (uint32_t)lr + 128) >> 8;
-          uint32_t g6 = (((smpA >> 5) & 63) * (uint32_t)lg + 128) >> 8;
-          uint32_t b5 = ((smpA & 31) * (uint32_t)lb + 128) >> 8;
-          row[x0] = __builtin_bswap16((uint16_t)((r5 << 11) | (g6 << 5) | b5));
-          OVERDRAW_COUNT(row, x0);
-        }
-        if (zokB && (!keyed || smpB != key)) {
-          uint32_t r5 = (((smpB >> 11) & 31) * (uint32_t)lr + 128) >> 8;
-          uint32_t g6 = (((smpB >> 5) & 63) * (uint32_t)lg + 128) >> 8;
-          uint32_t b5 = ((smpB & 31) * (uint32_t)lb + 128) >> 8;
-          row[x1] = __builtin_bswap16((uint16_t)((r5 << 11) | (g6 << 5) | b5));
-          OVERDRAW_COUNT(row, x1);
-        }
-        cur[r][0] = cu0 + cd0 + cd0; cur[r][1] = cu1 + cd1 + cd1; cur[r][2] = cu2 + cd2 + cd2;
-        cur[r][3] = cu3 + cd3 + cd3; cur[r][4] = cu4 + cd4 + cd4;
-      }
-      xb += 2;
-    }
-    for (int32_t r = 0; r < 2; r++) {
-      if (xbN + 2 <= px1[r]) fillFull5(rowP[r], zrowP[r], xbN + 2, px1[r], cur[r], delta[r]);
-    }
-    sy += 2;
-  }
-}
-
-static __attribute__((noinline)) void fillBlock3x3Pos5(const BlkCtx5& c) {
-  /* 3x3 block fill — position terms shared per block, nm + N*L per pixel.
-   * Self-contained: literal block size, walker attributes, head/block/tail
-   * ranges; row/column bodies run as xtensa hardware loops. */
-  TriDraw3D* t = c.t;
-  const Shade3D* shd = (t->shadeIdx >= 0) ? &shade3D[t->shadeIdx] : nullptr;
-  const int slot = c.slot;
-  const uint16_t* texPix = c.texPix;
-  const uint16_t* nPix = c.nPix;
-  const int32_t texW = c.texW, texH = c.texH, texMask = c.texMask;
-  const bool keyed = c.keyed;
-  const int32_t key = c.key;
-  const int32_t syStart = c.syStart, syEnd = c.syEnd, syMid = c.syMid, syV0 = c.syV0, syV1 = c.syV1;
-  const int32_t x0 = c.x0, x1 = c.x1, sAx = c.sAx, sBx = c.sBx, sCx = c.sCx;
-  const float u0 = c.u0, v0 = c.v0, w0 = c.w0, u1 = c.u1, v1 = c.v1, w1 = c.w1;
-  const float sAu = c.sAu, sAv = c.sAv, sAw = c.sAw, sBu = c.sBu, sBv = c.sBv, sBw = c.sBw;
-  const float sCu = c.sCu, sCv = c.sCv, sCw = c.sCw;
-  const float gx0 = c.gx0, gy0 = c.gy0, gx1 = c.gx1, gy1 = c.gy1;
-  const float sAgx = c.sAgx, sAgy = c.sAgy, sBgx = c.sBgx, sBgy = c.sBgy, sCgx = c.sCgx, sCgy = c.sCgy;
-  const float stepUpU = c.stepUpU, stepUpV = c.stepUpV, stepUpW = c.stepUpW;
-  const float stepUpPX = c.stepUpPX, stepUpPY = c.stepUpPY;
-  const float stepDnU = c.stepDnU, stepDnV = c.stepDnV, stepDnW = c.stepDnW;
-  const float stepDnPX = c.stepDnPX, stepDnPY = c.stepDnPY;
-
-  int32_t shA[LIGHT3D_LIMIT], shX[LIGHT3D_LIMIT], shY[LIGHT3D_LIMIT], shZ[LIGHT3D_LIMIT], shS[LIGHT3D_LIMIT];
-  auto rowState5 = [&](int32_t syR, int32_t* px0o, int32_t* px1o,
-                       uint16_t** rowo, uint16_t** zrowo,
-                       float* seed, float* delta) {
-    bool lower = (syR >= syMid);
-    int32_t kA = syR - syV0;
-    int32_t kB = lower ? (syR - syV1) : (syR - syV0);
-    int32_t xA = x0 + sAx * kA;
-    int32_t xB = lower ? (x1 + sCx * kB) : (x0 + sBx * kB);
-    bool bIsLeft = (xB < xA);
-    int32_t xL = bIsLeft ? xB : xA;
-    int32_t xR = bIsLeft ? xA : xB;
-    int32_t px0 = (xL + 255) >> 8;
-    if (px0 < vpL3D) px0 = vpL3D;
-    int32_t px1 = xR >> 8;
-    if (px1 >= vpR3D) px1 = vpR3D - 1;
-    *px0o = px0;
-    *px1o = px1;
-    *rowo = fb3D[slot] + (syR - bandY03D[slot]) * fbW3D[slot];
-    *zrowo = zTest3D[slot] ? (stripZBuf3D[slot] + (syR - bandY03D[slot]) * fbW3D[slot]) : nullptr;
-    if (px0 > px1) return;
-    float kaF = (float)kA, kbF = (float)kB;
-    float auA = u0 + sAu * kaF, avA = v0 + sAv * kaF, awA = w0 + sAw * kaF;
-    float auB, avB, awB, paxA, payA, paxB, payB;
-    if (lower) {
-      auB = u1 + sCu * kbF; avB = v1 + sCv * kbF; awB = w1 + sCw * kbF;
-      paxB = gx1 + sCgx * kbF; payB = gy1 + sCgy * kbF;
-    } else {
-      auB = u0 + sBu * kbF; avB = v0 + sBv * kbF; awB = w0 + sBw * kbF;
-      paxB = gx0 + sBgx * kbF; payB = gy0 + sBgy * kbF;
-    }
-    paxA = gx0 + sAgx * kaF; payA = gy0 + sAgy * kaF;
-    float dUw = lower ? stepDnU : stepUpU;
-    float dVw = lower ? stepDnV : stepUpV;
-    float dW = lower ? stepDnW : stepUpW;
-    float dPX = lower ? stepDnPX : stepUpPX;
-    float dPY = lower ? stepDnPY : stepUpPY;
-    int32_t span = xR - xL;
-    int32_t dist = px0 * 256 - xL;
-    if (dist < 0) dist = 0;
-    if (span > 0 && dist > span) dist = span;
-    float distF = (float)dist * 0.00390625f;
-    seed[0] = (bIsLeft ? auB : auA) + dUw * distF;
-    seed[1] = (bIsLeft ? avB : avA) + dVw * distF;
-    seed[2] = (bIsLeft ? awB : awA) + dW * distF;
-    seed[3] = (bIsLeft ? paxB : paxA) + dPX * distF;
-    seed[4] = (bIsLeft ? payB : payA) + dPY * distF;
-    delta[0] = dUw; delta[1] = dVw; delta[2] = dW; delta[3] = dPX; delta[4] = dPY;
-  };
-
-  /* Full per-pixel shading for rows/columns outside full blocks: the case-5
-   * body with a shared walker (cur in/out, advanced in place). */
-  auto fillFull5 = [&](uint16_t* rowP, uint16_t* zrowP, int32_t x0F, int32_t x1F,
-                       float* cur, const float* delta) {
-    for (int32_t x = x0F; x <= x1F; x++) {
-      float f = (cur[2] > 1e-12f) ? fastRecip3D(cur[2]) : 0.0f;
-      if (!zTest3D[slot] || zPass3D(zrowP, x, f, zWrite3D[slot])) {
-        int32_t uu = (int32_t)(cur[0] * f), vv = (int32_t)(cur[1] * f);
-        int32_t tx = (uu * texW) >> 16, ty = (vv * texH) >> 16;
-        if (texMask >= 0) { tx &= texMask; ty &= texMask; }
-        else { tx %= texW; if (tx < 0) tx += texW; ty %= texH; if (ty < 0) ty += texH; }
-        uint32_t smp = __builtin_bswap16(texPix[ty * texW + tx]);
-        if (!keyed || smp != key) {
-          int32_t xQ5 = clamp3DI((int32_t)(cur[3] * f * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
-          int32_t yQ5 = clamp3DI((int32_t)(cur[4] * f * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
-          int32_t zQ5 = clamp3DI((int32_t)(f * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
-          int32_t nvx, nvy, nvz;
-          if (nPix) {
-            uint32_t nrm = nmTexel3D(nPix, texW, texH, texMask, tx, ty, uu, vv);
-            int32_t nx = (((nrm >> 11) & 31) - 15) << 6;
-            int32_t ny = (((nrm >> 5) & 63) - 31) << 5;
-            int32_t nz = ((nrm & 31) - 15) << 6;
-            const int16_t (*tb)[3] = shd->tbasQ10;
-            nvx = (tb[0][0]*nx + tb[1][0]*ny + tb[2][0]*nz) >> 10;
-            nvy = (tb[0][1]*nx + tb[1][1]*ny + tb[2][1]*nz) >> 10;
-            nvz = (tb[0][2]*nx + tb[1][2]*ny + tb[2][2]*nz) >> 10;
-          } else { nvx = shd->nrmQ10[0]; nvy = shd->nrmQ10[1]; nvz = shd->nrmQ10[2]; }
-          int32_t accR = shd->hybAmb[0] << 10, accG = shd->hybAmb[1] << 10, accB = shd->hybAmb[2] << 10;
-          uint32_t lm = shd->lightMask;
-          while (lm) {
-            int32_t sl = __builtin_ctz(lm);
-            lm &= lm - 1;
-            const Light3D* l = &lights3D[sl];
-            if (l->type == LIGHT3D_TYPE_DIRECTIONAL) {
-              int32_t ndl = (nvx * -l->bwxQ10 + nvy * -l->bwyQ10 + nvz * -l->bwzQ10) >> 10;
-              if (ndl <= 0) continue;
-              if (ndl > 1024) ndl = 1024;
-              accR += l->rQ * ndl; accG += l->gQ * ndl; accB += l->bQ * ndl;
-              continue;
-            }
-            int32_t dx = l->vxQ5 - xQ5;
-            if (dx > l->rangeQ5 || dx < -l->rangeQ5) continue;
-            int32_t dy = l->vyQ5 - yQ5;
-            if (dy > l->rangeQ5 || dy < -l->rangeQ5) continue;
-            int32_t dz = l->vzQ5 - zQ5;
-            if (dz > l->rangeQ5 || dz < -l->rangeQ5) continue;
-            uint32_t d2Q10 = (uint32_t)(dx*dx) + (uint32_t)(dy*dy) + (uint32_t)(dz*dz);
-            if (d2Q10 >= (uint32_t)l->rangeSqQ10) continue;
-            uint32_t rs = w3dRsqrtQ24(d2Q10);
-            int32_t distQ5 = (int32_t)(((int64_t)d2Q10 * rs) >> 24);
-            int32_t att = 1024 - (int32_t)(((int64_t)distQ5 * l->invRangeQ15) >> 10);
-            if (att <= 0) continue;
-            if (l->type == LIGHT3D_TYPE_SPOT) {
-              int64_t db = (int64_t)dx * l->bwxQ10 + (int64_t)dy * l->bwyQ10 + (int64_t)dz * l->bwzQ10;
-              int32_t ca = (int32_t)((-db * rs) >> 24);
-              if (ca <= l->cosOuterQ10) continue;
-              if (ca < l->cosInnerQ10) {
-                int32_t ct = ((ca - l->cosOuterQ10) * l->cosInvDeltaQ10) >> 10;
-                if (ct < 0) ct = 0; else if (ct > 1024) ct = 1024;
-                int32_t ct2 = (ct * ct) >> 10;
-                att = (att * ((ct2 * (3072 - 2 * ct)) >> 10)) >> 10;
-                if (att <= 0) continue;
-              }
-            }
-            int32_t dot = nvx * dx + nvy * dy + nvz * dz;
-            int32_t ndl = (int32_t)(((int64_t)dot * rs) >> 24);
-            if (ndl <= 0) continue;
-            if (ndl > 1024) ndl = 1024;
-            int32_t wgt = (ndl * att) >> 10;
-            accR += l->rQ * wgt; accG += l->gQ * wgt; accB += l->bQ * wgt;
-          }
-          int32_t lr = accR >> 10, lg = accG >> 10, lb = accB >> 10;
-          if (lr < 0) lr = 0; else if (lr > 255) lr = 255;
-          if (lg < 0) lg = 0; else if (lg > 255) lg = 255;
-          if (lb < 0) lb = 0; else if (lb > 255) lb = 255;
-          uint32_t r5 = (((smp >> 11) & 31) * (uint32_t)lr + 128) >> 8;
-          uint32_t g6 = (((smp >> 5) & 63) * (uint32_t)lg + 128) >> 8;
-          uint32_t b5 = ((smp & 31) * (uint32_t)lb + 128) >> 8;
-          rowP[x] = __builtin_bswap16((uint16_t)((r5 << 11) | (g6 << 5) | b5));
-          OVERDRAW_COUNT(rowP, x);
-        }
-      }
-      cur[0] += delta[0]; cur[1] += delta[1]; cur[2] += delta[2];
-      cur[3] += delta[3]; cur[4] += delta[4];
-    }
-  };
-
-  /* 3x3, position terms shared per block, nm + N*L per pixel. */
-  int32_t sy = syStart;
-  while (sy <= syEnd) {
-    if ((sy % 3) != 0 || sy + 2 > syEnd) {
-      int32_t px0, px1;
-      uint16_t* rowP;
-      uint16_t* zrowP;
-      float seed[5], delta[5];
-      rowState5(sy, &px0, &px1, &rowP, &zrowP, seed, delta);
-      if (px0 <= px1) {
-        if (perf3DEnabled) { perf3D.spans++; perf3D.pixels += (uint32_t)(px1 - px0 + 1); }
-        float cur[5] = {seed[0], seed[1], seed[2], seed[3], seed[4]};
-        fillFull5(rowP, zrowP, px0, px1, cur, delta);
-      }
-      sy++;
-      continue;
-    }
-    int32_t px0[3], px1[3];
-    uint16_t* rowP[3];
-    uint16_t* zrowP[3];
-    float seed[3][5], delta[3][5];
-    bool coreOk = true;
-    for (int32_t r = 0; r < 3; r++) {
-      rowState5(sy + r, &px0[r], &px1[r], &rowP[r], &zrowP[r], seed[r], delta[r]);
-      if (px0[r] > px1[r]) {
-        coreOk = false;
-      } else if (perf3DEnabled) {
-        perf3D.spans++; perf3D.pixels += (uint32_t)(px1[r] - px0[r] + 1);
-      }
-    }
-    int32_t coreL = 0, coreR = -1;
-    if (coreOk) {
-      coreL = px0[0] > px0[1] ? px0[0] : (px0[1] > px0[2] ? px0[1] : px0[2]);
-      coreR = px1[0] < px1[1] ? px1[0] : (px1[1] < px1[2] ? px1[1] : px1[2]);
-    }
-    int32_t xb0 = coreOk ? ((coreL + 2) / 3) * 3 : 1;
-    int32_t xbN = (coreOk && coreR >= 2) ? ((coreR - 2) / 3) * 3 : -3;
-    if (!coreOk || xb0 > xbN) {
-      for (int32_t r = 0; r < 3; r++) {
-        if (px0[r] <= px1[r]) {
-          float cur[5] = {seed[r][0], seed[r][1], seed[r][2], seed[r][3], seed[r][4]};
-          fillFull5(rowP[r], zrowP[r], px0[r], px1[r], cur, delta[r]);
-        }
-      }
-      sy += 3;
-      continue;
-    }
-    float cur[3][5];
-    for (int32_t r = 0; r < 3; r++) {
-      cur[r][0] = seed[r][0]; cur[r][1] = seed[r][1]; cur[r][2] = seed[r][2];
-      cur[r][3] = seed[r][3]; cur[r][4] = seed[r][4];
-      if (px0[r] < xb0) fillFull5(rowP[r], zrowP[r], px0[r], xb0 - 1, cur[r], delta[r]);
-    }
-    int32_t xb = xb0;
-    while (xb <= xbN) {
-      float f0 = (cur[0][2] > 1e-12f) ? fastRecip3D(cur[0][2]) : 0.0f;
-      int32_t xQ5 = clamp3DI((int32_t)(cur[0][3] * f0 * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
-      int32_t yQ5 = clamp3DI((int32_t)(cur[0][4] * f0 * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
-      int32_t zQ5 = clamp3DI((int32_t)(f0 * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
-      for (int32_t li = 0; li < LIGHT3D_LIMIT; li++) shA[li] = 0;
-      uint32_t lm = shd->lightMask;
-      while (lm) {
-        int32_t sl = __builtin_ctz(lm);
-        lm &= lm - 1;
-        const Light3D* l = &lights3D[sl];
-        if (l->type == LIGHT3D_TYPE_DIRECTIONAL) continue;
-        int32_t ddx = l->vxQ5 - xQ5;
-        if (ddx > l->rangeQ5 || ddx < -l->rangeQ5) continue;
-        int32_t ddy = l->vyQ5 - yQ5;
-        if (ddy > l->rangeQ5 || ddy < -l->rangeQ5) continue;
-        int32_t ddz = l->vzQ5 - zQ5;
-        if (ddz > l->rangeQ5 || ddz < -l->rangeQ5) continue;
-        uint32_t d2Q10 = (uint32_t)(ddx*ddx) + (uint32_t)(ddy*ddy) + (uint32_t)(ddz*ddz);
-        if (d2Q10 >= (uint32_t)l->rangeSqQ10) continue;
-        uint32_t rs = w3dRsqrtQ24(d2Q10);
-        int32_t distQ5 = (int32_t)(((int64_t)d2Q10 * rs) >> 24);
-        int32_t att = 1024 - (int32_t)(((int64_t)distQ5 * l->invRangeQ15) >> 10);
-        if (att <= 0) continue;
-        if (l->type == LIGHT3D_TYPE_SPOT) {
-          int64_t db = (int64_t)ddx * l->bwxQ10 + (int64_t)ddy * l->bwyQ10 + (int64_t)ddz * l->bwzQ10;
-          int32_t ca = (int32_t)((-db * rs) >> 24);
-          if (ca <= l->cosOuterQ10) continue;
-          if (ca < l->cosInnerQ10) {
-            int32_t ct = ((ca - l->cosOuterQ10) * l->cosInvDeltaQ10) >> 10;
-            if (ct < 0) ct = 0; else if (ct > 1024) ct = 1024;
-            int32_t ct2 = (ct * ct) >> 10;
-            att = (att * ((ct2 * (3072 - 2 * ct)) >> 10)) >> 10;
-            if (att <= 0) continue;
-          }
-        }
-        shA[sl] = att; shX[sl] = ddx; shY[sl] = ddy; shZ[sl] = ddz; shS[sl] = (int32_t)rs;
-      }
-      for (int32_t r = 0; r < 3; r++) {
-        for (int32_t c = 0; c < 3; c++) {
-          int32_t x = xb + c;
-          float f = (cur[r][2] > 1e-12f) ? fastRecip3D(cur[r][2]) : 0.0f;
-          if (!zTest3D[slot] || zPass3D(zrowP[r], x, f, zWrite3D[slot])) {
-            int32_t uu = (int32_t)(cur[r][0] * f), vv = (int32_t)(cur[r][1] * f);
-            int32_t tx = (uu * texW) >> 16, ty = (vv * texH) >> 16;
-            if (texMask >= 0) { tx &= texMask; ty &= texMask; }
-            else { tx %= texW; if (tx < 0) tx += texW; ty %= texH; if (ty < 0) ty += texH; }
-            uint32_t smp = __builtin_bswap16(texPix[ty * texW + tx]);
-            if (!keyed || smp != key) {
-              int32_t nvx, nvy, nvz;
-              if (nPix) {
-                uint32_t nrm = nmTexel3D(nPix, texW, texH, texMask, tx, ty, uu, vv);
-                int32_t nx = (((nrm >> 11) & 31) - 15) << 6;
-                int32_t ny = (((nrm >> 5) & 63) - 31) << 5;
-                int32_t nz = ((nrm & 31) - 15) << 6;
-                const int16_t (*tb)[3] = shd->tbasQ10;
-                nvx = (tb[0][0]*nx + tb[1][0]*ny + tb[2][0]*nz) >> 10;
-                nvy = (tb[0][1]*nx + tb[1][1]*ny + tb[2][1]*nz) >> 10;
-                nvz = (tb[0][2]*nx + tb[1][2]*ny + tb[2][2]*nz) >> 10;
-              } else { nvx = shd->nrmQ10[0]; nvy = shd->nrmQ10[1]; nvz = shd->nrmQ10[2]; }
-              int32_t accR = shd->hybAmb[0] << 10, accG = shd->hybAmb[1] << 10, accB = shd->hybAmb[2] << 10;
-              uint32_t lm2 = shd->lightMask;
-              while (lm2) {
-                int32_t sl = __builtin_ctz(lm2);
-                lm2 &= lm2 - 1;
-                const Light3D* l = &lights3D[sl];
-                if (l->type == LIGHT3D_TYPE_DIRECTIONAL) {
-                  int32_t ndl = (nvx * -l->bwxQ10 + nvy * -l->bwyQ10 + nvz * -l->bwzQ10) >> 10;
-                  if (ndl <= 0) continue;
-                  if (ndl > 1024) ndl = 1024;
-                  accR += l->rQ * ndl; accG += l->gQ * ndl; accB += l->bQ * ndl;
-                  continue;
-                }
-                int32_t att = shA[sl];
-                if (att <= 0) continue;
-                int32_t dot = nvx * shX[sl] + nvy * shY[sl] + nvz * shZ[sl];
-                int32_t ndl = (int32_t)(((int64_t)dot * shS[sl]) >> 24);
-                if (ndl <= 0) continue;
-                if (ndl > 1024) ndl = 1024;
-                int32_t wgt = (ndl * att) >> 10;
-                accR += l->rQ * wgt; accG += l->gQ * wgt; accB += l->bQ * wgt;
-              }
-              int32_t lr = accR >> 10, lg = accG >> 10, lb = accB >> 10;
-              if (lr < 0) lr = 0; else if (lr > 255) lr = 255;
-              if (lg < 0) lg = 0; else if (lg > 255) lg = 255;
-              if (lb < 0) lb = 0; else if (lb > 255) lb = 255;
-              uint32_t r5 = (((smp >> 11) & 31) * (uint32_t)lr + 128) >> 8;
-              uint32_t g6 = (((smp >> 5) & 63) * (uint32_t)lg + 128) >> 8;
-              uint32_t b5 = ((smp & 31) * (uint32_t)lb + 128) >> 8;
-              rowP[r][x] = __builtin_bswap16((uint16_t)((r5 << 11) | (g6 << 5) | b5));
-              OVERDRAW_COUNT(rowP[r], x);
-            }
-          }
-          cur[r][0] += delta[r][0]; cur[r][1] += delta[r][1]; cur[r][2] += delta[r][2];
-          cur[r][3] += delta[r][3]; cur[r][4] += delta[r][4];
-        }
-      }
-      xb += 3;
-    }
-    for (int32_t r = 0; r < 3; r++) {
-      if (xbN + 3 <= px1[r]) fillFull5(rowP[r], zrowP[r], xbN + 3, px1[r], cur[r], delta[r]);
-    }
-    sy += 3;
-  }
-}
+/* ---- retired B4: ESP32-S3 PIE SIMD light phase (removed 2026-12-29) ----
+ * B4 ran the 4x4 block-lighting math in 8-px SIMD batches: a 16-px block
+ * as 2 batches of 8 (rows 0-1, rows 2-3), the compute pass writing the
+ * per-pixel normals straight into aligned SIMD arrays (no gather), one
+ * lighting call-set per batch, the apply pass storing. Directional lights
+ * stayed on the scalar path (dragon has none). Two kernel functions
+ * consumed BlkL5 records (int32 fields, 28-byte stride — att@0 ux@4 uy@8
+ * uz@12 rQ@16 gQ@20 bQ@24; every value fits s16, so EE.VLDBC.16 reads the
+ * low half at the field's byte offset):
+ *   w3dPhase1: per-light dot(n, dir) into QACC -> srcmb >>sar(10) -> ndl,
+ *     clamp [0,1024], x att -> wgt into scratch[];
+ *   w3dColor8: QACC seeded with the ambient (amb * 1024 via one VMULAS —
+ *     bit-exact with scalar acc=amb), per-light color*wgt accumulated,
+ *     srcmb >>10, clamp [0,255], store to out[].
+ * One QACC session per call — the only pattern this silicon handles
+ * reliably (multiple zero->vmulas->srcmb sessions inside ONE call corrupt
+ * deterministically; see TASK_INFO 15-perf-recovery v7/v8).
+ *
+ * Why it went (2026-12-26/27 verdicts): the kernel alone is 3.91x the
+ * scalar light phase (proven in isolation with the PIE probe), but the
+ * dragon's per-block light load is small — the range prefilter leaves
+ * ~1-2 lights per ground block, scalar light ~35-70 cyc/px — so the 8-px
+ * batching surround (compute/apply split, aligned-array staging of
+ * normals/texels/lights, two kernel call-sets per block) ate the gain:
+ * B4 measured 10.6 fps vs B3's 10.9, strictly slower. B5 (B3 + the 2-iter
+ * reciprocal) won instead; with B5 locked as the only block fill
+ * (2026-12-29), the batched path has no role left. The scalar Q5 integer
+ * core remains the reference the device and host tests run.
+ *
+ * The asm as it was (xtensa-esp32s3; EE.* = 128-bit vector ops on q0-q7;
+ * QACC = the 128-bit accumulator; sar = shift-amount special register):
+ *
+ * w3dPhase1(nvBase a2, blkL a3, nl a4, scratch a5, consts a6):
+ *   .text
+ *   .align 4
+ *   .globl w3dPhase1
+ *   .type w3dPhase1, @function
+ * w3dPhase1:
+ *   entry   sp, 16               ; 16-byte frame for retw
+ *   movi    a8, 10               ; sar = 10 — the srcmb >>10 Q10 decode
+ *   wsr.sar a8
+ *   ee.vld.128.ip q0, a2, 16    ; q0/q1/q2 = the batch's three normal-
+ *   ee.vld.128.ip q1, a2, 16    ;   component planes (8 x s16 each,
+ *   ee.vld.128.ip q2, a2, 16    ;   128-bit loads, post-increment 16)
+ *   ee.vld.128.ip q4, a6, 16    ; q4 = consts[0..7] = 1024 clamp max
+ *   ee.zero.q q6                 ; q6 = 0 clamp min
+ *   beqz    a4, 2f               ; nl == 0 -> done
+ * 1: ee.zero.qacc                ; one fresh QACC session per light
+ *   addi    a9, a3, 4            ; &blkL->ux
+ *   ee.vldbc.16 q3, a9           ; broadcast ux to all 8 lanes
+ *   ee.vmulas.s16.qacc q0, q3    ; QACC += nx * ux
+ *   addi    a9, a9, 4            ; &blkL->uy (VLDBC.16 does NOT
+ *   ee.vldbc.16 q3, a9           ;   auto-increment on the S3 — every
+ *   ee.vmulas.s16.qacc q1, q3    ;   broadcast carries its own address)
+ *   addi    a9, a9, 4            ; &blkL->uz
+ *   ee.vldbc.16 q3, a9
+ *   ee.vmulas.s16.qacc q2, q3    ; QACC = nx*ux + ny*uy + nz*uz = dot
+ *   ee.srcmb.s16.qacc q3, a8, 0  ; QACC >> sar(10), saturate to s16 -> ndl
+ *   ee.vmax.s16 q3, q3, q6       ; clamp ndl to [0, 1024]
+ *   ee.vmin.s16 q3, q3, q4
+ *   ee.vldbc.16 q7, a3           ; broadcast att (field @0)
+ *   ee.vmul.s16 q5, q3, q7       ; wgt = ndl * att
+ *   ee.vst.128.ip q5, a5, 16     ; scratch[], 8 lanes
+ *   addi    a3, a3, 28           ; next BlkL5 record
+ *   addi    a4, a4, -1
+ *   bnez    a4, 1b
+ * 2: retw
+ *
+ * w3dColor8(scratch a2, blkLc a3, nl a4, ambPtr a5, consts a6, out a7):
+ *   entry   sp, 16
+ *   movi    a8, 10
+ *   wsr.sar a8
+ *   ee.zero.q q6                 ; 0 clamp min
+ *   addi    a9, a6, 16
+ *   ee.vld.128.ip q4, a9, 16     ; q4 = consts[8..15] = 255 clamp max
+ *   ee.vldbc.16 q3, a5           ; broadcast the ambient (0..255)
+ *   ee.vldbc.16 q7, a6           ; broadcast consts[0] = 1024
+ *   ee.zero.qacc
+ *   ee.vmulas.s16.qacc q3, q7    ; QACC = amb * 1024 (the Q10 ambient seed)
+ *   beqz    a4, 2f
+ * 1: ee.vld.128.ip q5, a2, 16    ; q5 = the wgt lanes (scratch)
+ *   ee.vldbc.16 q3, a3           ; broadcast the light's color field
+ *   ee.vmulas.s16.qacc q5, q3    ; QACC += wgt * color
+ *   addi    a3, a3, 28
+ *   addi    a4, a4, -1
+ *   bnez    a4, 1b
+ * 2: ee.srcmb.s16.qacc q3, a8, 0 ; >>10 Q10 decode, saturate
+ *   ee.vmax.s16 q3, q3, q6       ; clamp [0, 255]
+ *   ee.vmin.s16 q3, q3, q4
+ *   ee.vst.128.ip q3, a7, 16     ; the 8-px channel lanes, out[]
+ *   retw
+ *
+ * Instruction glossary:
+ *   entry/retw          function prologue/epilogue (16-byte frame)
+ *   movi/wsr.sar        set the sar special register (srcmb shift amount)
+ *   ee.vld.128.ip       vector load, 128 bits (8 x s16), post-increment
+ *   ee.vst.128.ip       vector store, 128 bits, post-increment
+ *   ee.vldbc.16         broadcast-load one s16 into all 8 lanes (no
+ *                       auto-increment on the S3 — explicit address each)
+ *   ee.zero.q/.qacc     zero a vector register / the QACC accumulator
+ *   ee.vmulas.s16.qacc  lane-wise s16 multiply + accumulate into QACC
+ *                       (the dot-product engine)
+ *   ee.srcmb.s16.qacc   QACC -> vector: the 32-bit accs saturate to s16,
+ *                       shifted right by sar (>>10 = Q10 -> light units)
+ *   ee.vmul.s16         lane-wise multiply (ndl x att, wgt x color)
+ *   ee.vmax.s16/vmin.s16  lane-wise clamps (ndl [0,1024], color [0,255])
+ *   addi/beqz/bnez      pointer advance + the light-count loop
+ *
+ * The supporting cast went with it: the extern "C" declarations, the
+ * #if defined(ESP32) gate, and w3dSimdConsts[16] (eight 1024s then eight
+ * 255s, 16-byte aligned — the clamp maxes the kernels load above).
+ */
 
 static __attribute__((noinline)) void fillBlock4x4PosNr2(const BlkCtx5& c) {
   /* B5: B3 fill with the 2-iteration reciprocal (fastRecip3D2) — A/B mode.
@@ -5132,810 +4506,6 @@ static __attribute__((noinline)) void fillBlock4x4PosNr2(const BlkCtx5& c) {
   }
 }
 
-static __attribute__((noinline)) void fillBlock4x4Pos5(const BlkCtx5& c) {
-  /* 4x4 block fill — position terms shared per block, nm + N*L per pixel.
-   * Light sampled at a center pixel; per-block compact in-range light list
-   * with precomputed Q10 unit directions. Self-contained: literal block
-   * size, walker attributes, head/block/tail ranges; row/column bodies run
-   * as xtensa hardware loops. */
-  TriDraw3D* t = c.t;
-  const Shade3D* shd = (t->shadeIdx >= 0) ? &shade3D[t->shadeIdx] : nullptr;
-  const int slot = c.slot;
-  const uint16_t* texPix = c.texPix;
-  const uint16_t* nPix = c.nPix;
-  const int32_t texW = c.texW, texH = c.texH, texMask = c.texMask;
-  const bool keyed = c.keyed;
-  const int32_t key = c.key;
-  const int32_t syStart = c.syStart, syEnd = c.syEnd, syMid = c.syMid, syV0 = c.syV0, syV1 = c.syV1;
-  const int32_t x0 = c.x0, x1 = c.x1, sAx = c.sAx, sBx = c.sBx, sCx = c.sCx;
-  const float u0 = c.u0, v0 = c.v0, w0 = c.w0, u1 = c.u1, v1 = c.v1, w1 = c.w1;
-  const float sAu = c.sAu, sAv = c.sAv, sAw = c.sAw, sBu = c.sBu, sBv = c.sBv, sBw = c.sBw;
-  const float sCu = c.sCu, sCv = c.sCv, sCw = c.sCw;
-  const float gx0 = c.gx0, gy0 = c.gy0, gx1 = c.gx1, gy1 = c.gy1;
-  const float sAgx = c.sAgx, sAgy = c.sAgy, sBgx = c.sBgx, sBgy = c.sBgy, sCgx = c.sCgx, sCgy = c.sCgy;
-  const float stepUpU = c.stepUpU, stepUpV = c.stepUpV, stepUpW = c.stepUpW;
-  const float stepUpPX = c.stepUpPX, stepUpPY = c.stepUpPY;
-  const float stepDnU = c.stepDnU, stepDnV = c.stepDnV, stepDnW = c.stepDnW;
-  const float stepDnPX = c.stepDnPX, stepDnPY = c.stepDnPY;
-
-  /* Per-block compact light list: only in-range lights, directions pre-rotated
-   * into tangent space (TBN^T * L) so the per-pixel loop is a tight
-   * dot(n_tex, L') + accumulate — no per-pixel TBN matvec. Directional lights
-   * fold in with att=1024 (wgt == ndl, identical to the old side-list path). */
-  struct BlkL5 { int32_t att, ux, uy, uz, rQ, gQ, bQ; };
-  BlkL5 blkL[LIGHT3D_LIMIT];
-  const int32_t ambR = shd->hybAmb[0] << 10, ambG = shd->hybAmb[1] << 10, ambB = shd->hybAmb[2] << 10;
-  const uint32_t lightMaskH = shd->lightMask;
-  const bool zTestH = zTest3D[slot], zWriteH = zWrite3D[slot];
-  /* Flat-normal draws: world -> tangent once per fill; TBN is orthogonal, so
-   * dot(TBN^T n, TBN^T L) == dot(n, L). */
-  int32_t nTanX = 0, nTanY = 0, nTanZ = 0;
-  if (!c.nPix) {
-    const int16_t (*tb0)[3] = shd->tbasQ10;
-    int32_t wx = shd->nrmQ10[0], wy = shd->nrmQ10[1], wz = shd->nrmQ10[2];
-    nTanX = (tb0[0][0] * wx + tb0[1][0] * wy + tb0[2][0] * wz) >> 10;
-    nTanY = (tb0[0][1] * wx + tb0[1][1] * wy + tb0[2][1] * wz) >> 10;
-    nTanZ = (tb0[0][2] * wx + tb0[1][2] * wy + tb0[2][2] * wz) >> 10;
-  }
-  auto rowState5 = [&](int32_t syR, int32_t* px0o, int32_t* px1o,
-                       uint16_t** rowo, uint16_t** zrowo,
-                       float* seed, float* delta) {
-    bool lower = (syR >= syMid);
-    int32_t kA = syR - syV0;
-    int32_t kB = lower ? (syR - syV1) : (syR - syV0);
-    int32_t xA = x0 + sAx * kA;
-    int32_t xB = lower ? (x1 + sCx * kB) : (x0 + sBx * kB);
-    bool bIsLeft = (xB < xA);
-    int32_t xL = bIsLeft ? xB : xA;
-    int32_t xR = bIsLeft ? xA : xB;
-    int32_t px0 = (xL + 255) >> 8;
-    if (px0 < vpL3D) px0 = vpL3D;
-    int32_t px1 = xR >> 8;
-    if (px1 >= vpR3D) px1 = vpR3D - 1;
-    *px0o = px0;
-    *px1o = px1;
-    *rowo = fb3D[slot] + (syR - bandY03D[slot]) * fbW3D[slot];
-    *zrowo = zTest3D[slot] ? (stripZBuf3D[slot] + (syR - bandY03D[slot]) * fbW3D[slot]) : nullptr;
-    if (px0 > px1) return;
-    float kaF = (float)kA, kbF = (float)kB;
-    float auA = u0 + sAu * kaF, avA = v0 + sAv * kaF, awA = w0 + sAw * kaF;
-    float auB, avB, awB, paxA, payA, paxB, payB;
-    if (lower) {
-      auB = u1 + sCu * kbF; avB = v1 + sCv * kbF; awB = w1 + sCw * kbF;
-      paxB = gx1 + sCgx * kbF; payB = gy1 + sCgy * kbF;
-    } else {
-      auB = u0 + sBu * kbF; avB = v0 + sBv * kbF; awB = w0 + sBw * kbF;
-      paxB = gx0 + sBgx * kbF; payB = gy0 + sBgy * kbF;
-    }
-    paxA = gx0 + sAgx * kaF; payA = gy0 + sAgy * kaF;
-    float dUw = lower ? stepDnU : stepUpU;
-    float dVw = lower ? stepDnV : stepUpV;
-    float dW = lower ? stepDnW : stepUpW;
-    float dPX = lower ? stepDnPX : stepUpPX;
-    float dPY = lower ? stepDnPY : stepUpPY;
-    int32_t span = xR - xL;
-    int32_t dist = px0 * 256 - xL;
-    if (dist < 0) dist = 0;
-    if (span > 0 && dist > span) dist = span;
-    float distF = (float)dist * 0.00390625f;
-    seed[0] = (bIsLeft ? auB : auA) + dUw * distF;
-    seed[1] = (bIsLeft ? avB : avA) + dVw * distF;
-    seed[2] = (bIsLeft ? awB : awA) + dW * distF;
-    seed[3] = (bIsLeft ? paxB : paxA) + dPX * distF;
-    seed[4] = (bIsLeft ? payB : payA) + dPY * distF;
-    delta[0] = dUw; delta[1] = dVw; delta[2] = dW; delta[3] = dPX; delta[4] = dPY;
-  };
-
-  /* Full per-pixel shading for rows/columns outside full blocks: the case-5
-   * body with a shared walker (cur in/out, advanced in place). */
-  auto fillFull5 = [&](uint16_t* rowP, uint16_t* zrowP, int32_t x0F, int32_t x1F,
-                       float* cur, const float* delta) {
-    for (int32_t x = x0F; x <= x1F; x++) {
-      float f = (cur[2] > 1e-12f) ? fastRecip3D(cur[2]) : 0.0f;
-      if (!zTest3D[slot] || zPass3D(zrowP, x, f, zWrite3D[slot])) {
-        int32_t uu = (int32_t)(cur[0] * f), vv = (int32_t)(cur[1] * f);
-        int32_t tx = (uu * texW) >> 16, ty = (vv * texH) >> 16;
-        if (texMask >= 0) { tx &= texMask; ty &= texMask; }
-        else { tx %= texW; if (tx < 0) tx += texW; ty %= texH; if (ty < 0) ty += texH; }
-        uint32_t smp = __builtin_bswap16(texPix[ty * texW + tx]);
-        if (!keyed || smp != key) {
-          int32_t xQ5 = clamp3DI((int32_t)(cur[3] * f * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
-          int32_t yQ5 = clamp3DI((int32_t)(cur[4] * f * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
-          int32_t zQ5 = clamp3DI((int32_t)(f * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
-          int32_t nvx, nvy, nvz;
-          if (nPix) {
-            uint32_t nrm = nmTexel3D(nPix, texW, texH, texMask, tx, ty, uu, vv);
-            int32_t nx = (((nrm >> 11) & 31) - 15) << 6;
-            int32_t ny = (((nrm >> 5) & 63) - 31) << 5;
-            int32_t nz = ((nrm & 31) - 15) << 6;
-            const int16_t (*tb)[3] = shd->tbasQ10;
-            nvx = (tb[0][0]*nx + tb[1][0]*ny + tb[2][0]*nz) >> 10;
-            nvy = (tb[0][1]*nx + tb[1][1]*ny + tb[2][1]*nz) >> 10;
-            nvz = (tb[0][2]*nx + tb[1][2]*ny + tb[2][2]*nz) >> 10;
-          } else { nvx = shd->nrmQ10[0]; nvy = shd->nrmQ10[1]; nvz = shd->nrmQ10[2]; }
-          int32_t accR = shd->hybAmb[0] << 10, accG = shd->hybAmb[1] << 10, accB = shd->hybAmb[2] << 10;
-          uint32_t lm = shd->lightMask;
-          while (lm) {
-            int32_t sl = __builtin_ctz(lm);
-            lm &= lm - 1;
-            const Light3D* l = &lights3D[sl];
-            if (l->type == LIGHT3D_TYPE_DIRECTIONAL) {
-              int32_t ndl = (nvx * -l->bwxQ10 + nvy * -l->bwyQ10 + nvz * -l->bwzQ10) >> 10;
-              if (ndl <= 0) continue;
-              if (ndl > 1024) ndl = 1024;
-              accR += l->rQ * ndl; accG += l->gQ * ndl; accB += l->bQ * ndl;
-              continue;
-            }
-            int32_t dx = l->vxQ5 - xQ5;
-            if (dx > l->rangeQ5 || dx < -l->rangeQ5) continue;
-            int32_t dy = l->vyQ5 - yQ5;
-            if (dy > l->rangeQ5 || dy < -l->rangeQ5) continue;
-            int32_t dz = l->vzQ5 - zQ5;
-            if (dz > l->rangeQ5 || dz < -l->rangeQ5) continue;
-            uint32_t d2Q10 = (uint32_t)(dx*dx) + (uint32_t)(dy*dy) + (uint32_t)(dz*dz);
-            if (d2Q10 >= (uint32_t)l->rangeSqQ10) continue;
-            uint32_t rs = w3dRsqrtQ24(d2Q10);
-            int32_t distQ5 = (int32_t)(((int64_t)d2Q10 * rs) >> 24);
-            int32_t att = 1024 - (int32_t)(((int64_t)distQ5 * l->invRangeQ15) >> 10);
-            if (att <= 0) continue;
-            if (l->type == LIGHT3D_TYPE_SPOT) {
-              int64_t db = (int64_t)dx * l->bwxQ10 + (int64_t)dy * l->bwyQ10 + (int64_t)dz * l->bwzQ10;
-              int32_t ca = (int32_t)((-db * rs) >> 24);
-              if (ca <= l->cosOuterQ10) continue;
-              if (ca < l->cosInnerQ10) {
-                int32_t ct = ((ca - l->cosOuterQ10) * l->cosInvDeltaQ10) >> 10;
-                if (ct < 0) ct = 0; else if (ct > 1024) ct = 1024;
-                int32_t ct2 = (ct * ct) >> 10;
-                att = (att * ((ct2 * (3072 - 2 * ct)) >> 10)) >> 10;
-                if (att <= 0) continue;
-              }
-            }
-            int32_t dot = nvx * dx + nvy * dy + nvz * dz;
-            int32_t ndl = (int32_t)(((int64_t)dot * rs) >> 24);
-            if (ndl <= 0) continue;
-            if (ndl > 1024) ndl = 1024;
-            int32_t wgt = (ndl * att) >> 10;
-            accR += l->rQ * wgt; accG += l->gQ * wgt; accB += l->bQ * wgt;
-          }
-          int32_t lr = accR >> 10, lg = accG >> 10, lb = accB >> 10;
-          if (lr < 0) lr = 0; else if (lr > 255) lr = 255;
-          if (lg < 0) lg = 0; else if (lg > 255) lg = 255;
-          if (lb < 0) lb = 0; else if (lb > 255) lb = 255;
-          uint32_t r5 = (((smp >> 11) & 31) * (uint32_t)lr + 128) >> 8;
-          uint32_t g6 = (((smp >> 5) & 63) * (uint32_t)lg + 128) >> 8;
-          uint32_t b5 = ((smp & 31) * (uint32_t)lb + 128) >> 8;
-          rowP[x] = __builtin_bswap16((uint16_t)((r5 << 11) | (g6 << 5) | b5));
-          OVERDRAW_COUNT(rowP, x);
-        }
-      }
-      cur[0] += delta[0]; cur[1] += delta[1]; cur[2] += delta[2];
-      cur[3] += delta[3]; cur[4] += delta[4];
-    }
-  };
-
-  /* 4x4, position terms shared per block, nm + N*L per pixel. */
-  int32_t sy = syStart;
-  while (sy <= syEnd) {
-    if ((sy & 3) != 0 || sy + 3 > syEnd) {
-      int32_t px0, px1;
-      uint16_t* rowP;
-      uint16_t* zrowP;
-      float seed[5], delta[5];
-      rowState5(sy, &px0, &px1, &rowP, &zrowP, seed, delta);
-      if (px0 <= px1) {
-        if (perf3DEnabled) { perf3D.spans++; perf3D.pixels += (uint32_t)(px1 - px0 + 1); }
-        float cur[5] = {seed[0], seed[1], seed[2], seed[3], seed[4]};
-        fillFull5(rowP, zrowP, px0, px1, cur, delta);
-      }
-      sy++;
-      continue;
-    }
-    int32_t px0[4], px1[4];
-    uint16_t* rowP[4];
-    uint16_t* zrowP[4];
-    float seed[4][5], delta[4][5];
-    bool coreOk = true;
-    for (int32_t r = 0; r < 4; r++) {
-      rowState5(sy + r, &px0[r], &px1[r], &rowP[r], &zrowP[r], seed[r], delta[r]);
-      if (px0[r] > px1[r]) {
-        coreOk = false;
-      } else if (perf3DEnabled) {
-        perf3D.spans++; perf3D.pixels += (uint32_t)(px1[r] - px0[r] + 1);
-      }
-    }
-    int32_t coreL = 0, coreR = -1;
-    if (coreOk) {
-      coreL = px0[0] > px0[1] ? px0[0] : px0[1];
-      coreL = coreL > px0[2] ? coreL : px0[2];
-      coreL = coreL > px0[3] ? coreL : px0[3];
-      coreR = px1[0] < px1[1] ? px1[0] : px1[1];
-      coreR = coreR < px1[2] ? coreR : px1[2];
-      coreR = coreR < px1[3] ? coreR : px1[3];
-    }
-    int32_t xb0 = coreOk ? ((coreL + 3) & ~3) : 1;
-    int32_t xbN = coreOk ? (((coreR - 3) >> 2) << 2) : 0;
-    if (!coreOk || xb0 > xbN) {
-      for (int32_t r = 0; r < 4; r++) {
-        if (px0[r] <= px1[r]) {
-          float cur[5] = {seed[r][0], seed[r][1], seed[r][2], seed[r][3], seed[r][4]};
-          fillFull5(rowP[r], zrowP[r], px0[r], px1[r], cur, delta[r]);
-        }
-      }
-      sy += 4;
-      continue;
-    }
-    float cur[4][5];
-    for (int32_t r = 0; r < 4; r++) {
-      cur[r][0] = seed[r][0]; cur[r][1] = seed[r][1]; cur[r][2] = seed[r][2];
-      cur[r][3] = seed[r][3]; cur[r][4] = seed[r][4];
-      if (px0[r] < xb0) fillFull5(rowP[r], zrowP[r], px0[r], xb0 - 1, cur[r], delta[r]);
-    }
-    int32_t xb = xb0;
-    while (xb <= xbN) {
-      /* Sample the shared light at a center pixel (row 1, col xb+1) instead
-       * of the corner: position error stays symmetric inside the block. */
-      int32_t cOff = xb + 1 - px0[1];
-      float sw2 = seed[1][2] + (float)cOff * delta[1][2];
-      float sw3 = seed[1][3] + (float)cOff * delta[1][3];
-      float sw4 = seed[1][4] + (float)cOff * delta[1][4];
-      float f0 = (sw2 > 1e-12f) ? fastRecip3D(sw2) : 0.0f;
-      int32_t xQ5 = clamp3DI((int32_t)(sw3 * f0 * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
-      int32_t yQ5 = clamp3DI((int32_t)(sw4 * f0 * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
-      int32_t zQ5 = clamp3DI((int32_t)(f0 * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
-      const int16_t (*tb)[3] = shd->tbasQ10;
-      int32_t blkN = 0;
-      uint32_t lm = lightMaskH;
-      while (lm) {
-        int32_t sl = __builtin_ctz(lm);
-        lm &= lm - 1;
-        const Light3D* l = &lights3D[sl];
-        int32_t wx, wy, wz, att = 1024;
-        if (l->type != LIGHT3D_TYPE_DIRECTIONAL) {
-          int32_t ddx = l->vxQ5 - xQ5;
-          if (ddx > l->rangeQ5 || ddx < -l->rangeQ5) continue;
-          int32_t ddy = l->vyQ5 - yQ5;
-          if (ddy > l->rangeQ5 || ddy < -l->rangeQ5) continue;
-          int32_t ddz = l->vzQ5 - zQ5;
-          if (ddz > l->rangeQ5 || ddz < -l->rangeQ5) continue;
-          uint32_t d2Q10 = (uint32_t)(ddx*ddx) + (uint32_t)(ddy*ddy) + (uint32_t)(ddz*ddz);
-          if (d2Q10 >= (uint32_t)l->rangeSqQ10) continue;
-          uint32_t rs = w3dRsqrtQ24(d2Q10);
-          int32_t distQ5 = (int32_t)(((int64_t)d2Q10 * rs) >> 24);
-          att = 1024 - (int32_t)(((int64_t)distQ5 * l->invRangeQ15) >> 10);
-          if (att <= 0) continue;
-          if (l->type == LIGHT3D_TYPE_SPOT) {
-            int64_t db = (int64_t)ddx * l->bwxQ10 + (int64_t)ddy * l->bwyQ10 + (int64_t)ddz * l->bwzQ10;
-            int32_t ca = (int32_t)((-db * rs) >> 24);
-            if (ca <= l->cosOuterQ10) continue;
-            if (ca < l->cosInnerQ10) {
-              int32_t ct = ((ca - l->cosOuterQ10) * l->cosInvDeltaQ10) >> 10;
-              if (ct < 0) ct = 0; else if (ct > 1024) ct = 1024;
-              int32_t ct2 = (ct * ct) >> 10;
-              att = (att * ((ct2 * (3072 - 2 * ct)) >> 10)) >> 10;
-              if (att <= 0) continue;
-            }
-          }
-          wx = (int32_t)(((int64_t)ddx * rs + 8192) >> 14);
-          wy = (int32_t)(((int64_t)ddy * rs + 8192) >> 14);
-          wz = (int32_t)(((int64_t)ddz * rs + 8192) >> 14);
-        } else {
-          wx = -l->bwxQ10; wy = -l->bwyQ10; wz = -l->bwzQ10;
-        }
-        blkL[blkN].att = att;
-        blkL[blkN].ux = (tb[0][0] * wx + tb[1][0] * wy + tb[2][0] * wz) >> 10;
-        blkL[blkN].uy = (tb[0][1] * wx + tb[1][1] * wy + tb[2][1] * wz) >> 10;
-        blkL[blkN].uz = (tb[0][2] * wx + tb[1][2] * wy + tb[2][2] * wz) >> 10;
-        blkL[blkN].rQ = l->rQ; blkL[blkN].gQ = l->gQ; blkL[blkN].bQ = l->bQ;
-        blkN++;
-      }
-      for (int32_t r = 0; r < 4; r++) {
-        uint16_t* row = rowP[r];
-        uint16_t* zrow = zrowP[r];
-        float cu0 = cur[r][0], cu1 = cur[r][1], cu2 = cur[r][2];
-        float cd0 = delta[r][0], cd1 = delta[r][1], cd2 = delta[r][2];
-        for (int32_t c = 0; c < 4; c++) {
-          int32_t x = xb + c;
-          float f = (cu2 > 1e-12f) ? fastRecip3D(cu2) : 0.0f;
-          if (!zTestH || zPass3D(zrow, x, f, zWriteH)) {
-            int32_t uu = (int32_t)(cu0 * f), vv = (int32_t)(cu1 * f);
-            int32_t tx = (uu * texW) >> 16, ty = (vv * texH) >> 16;
-            if (texMask >= 0) { tx &= texMask; ty &= texMask; }
-            else { tx %= texW; if (tx < 0) tx += texW; ty %= texH; if (ty < 0) ty += texH; }
-            uint32_t smp = __builtin_bswap16(texPix[ty * texW + tx]);
-            if (!keyed || smp != key) {
-              int32_t nvx, nvy, nvz;
-              if (nPix) {
-                uint32_t nrm = nmTexel3D(nPix, texW, texH, texMask, tx, ty, uu, vv);
-                nvx = (((nrm >> 11) & 31) - 15) << 6;
-                nvy = (((nrm >> 5) & 63) - 31) << 5;
-                nvz = ((nrm & 31) - 15) << 6;
-              } else { nvx = nTanX; nvy = nTanY; nvz = nTanZ; }
-              int32_t accR = ambR, accG = ambG, accB = ambB;
-              const BlkL5* Lp = blkL;
-              for (int32_t li = 0; li < blkN; li++, Lp++) {
-                int32_t dot = nvx * Lp->ux + nvy * Lp->uy + nvz * Lp->uz;
-                int32_t ndl = dot >> 10;
-                if (ndl <= 0) continue;
-                if (ndl > 1024) ndl = 1024;
-                int32_t wgt = (ndl * Lp->att) >> 10;
-                accR += Lp->rQ * wgt; accG += Lp->gQ * wgt; accB += Lp->bQ * wgt;
-              }
-              int32_t lr = accR >> 10, lg = accG >> 10, lb = accB >> 10;
-              if (lr < 0) lr = 0; else if (lr > 255) lr = 255;
-              if (lg < 0) lg = 0; else if (lg > 255) lg = 255;
-              if (lb < 0) lb = 0; else if (lb > 255) lb = 255;
-              uint32_t r5 = (((smp >> 11) & 31) * (uint32_t)lr + 128) >> 8;
-              uint32_t g6 = (((smp >> 5) & 63) * (uint32_t)lg + 128) >> 8;
-              uint32_t b5 = ((smp & 31) * (uint32_t)lb + 128) >> 8;
-              row[x] = __builtin_bswap16((uint16_t)((r5 << 11) | (g6 << 5) | b5));
-              OVERDRAW_COUNT(row, x);
-            }
-          }
-          cu0 += cd0; cu1 += cd1; cu2 += cd2;
-        }
-        cur[r][0] = cu0; cur[r][1] = cu1; cur[r][2] = cu2;
-      }
-      xb += 4;
-    }
-    for (int32_t r = 0; r < 4; r++) {
-      if (xbN + 4 <= px1[r]) {
-        float tOff = (float)(xbN + 4 - px0[r]);
-        cur[r][3] = seed[r][3] + tOff * delta[r][3];
-        cur[r][4] = seed[r][4] + tOff * delta[r][4];
-        fillFull5(rowP[r], zrowP[r], xbN + 4, px1[r], cur[r], delta[r]);
-      }
-    }
-    sy += 4;
-  }
-}
-
-static __attribute__((noinline)) void fillBlock4x4PosSimd5(const BlkCtx5& c) {
-  /* 4x4 block fill — position terms shared per block, nm + N*L per pixel.
-   * Light sampled at a center pixel; per-block compact in-range light list
-   * with precomputed Q10 unit directions. Self-contained: literal block
-   * size, walker attributes, head/block/tail ranges; row/column bodies run
-   * as xtensa hardware loops. */
-  TriDraw3D* t = c.t;
-  const Shade3D* shd = (t->shadeIdx >= 0) ? &shade3D[t->shadeIdx] : nullptr;
-  const int slot = c.slot;
-  const uint16_t* texPix = c.texPix;
-  const uint16_t* nPix = c.nPix;
-  const int32_t texW = c.texW, texH = c.texH, texMask = c.texMask;
-  const bool keyed = c.keyed;
-  const int32_t key = c.key;
-  const int32_t syStart = c.syStart, syEnd = c.syEnd, syMid = c.syMid, syV0 = c.syV0, syV1 = c.syV1;
-  const int32_t x0 = c.x0, x1 = c.x1, sAx = c.sAx, sBx = c.sBx, sCx = c.sCx;
-  const float u0 = c.u0, v0 = c.v0, w0 = c.w0, u1 = c.u1, v1 = c.v1, w1 = c.w1;
-  const float sAu = c.sAu, sAv = c.sAv, sAw = c.sAw, sBu = c.sBu, sBv = c.sBv, sBw = c.sBw;
-  const float sCu = c.sCu, sCv = c.sCv, sCw = c.sCw;
-  const float gx0 = c.gx0, gy0 = c.gy0, gx1 = c.gx1, gy1 = c.gy1;
-  const float sAgx = c.sAgx, sAgy = c.sAgy, sBgx = c.sBgx, sBgy = c.sBgy, sCgx = c.sCgx, sCgy = c.sCgy;
-  const float stepUpU = c.stepUpU, stepUpV = c.stepUpV, stepUpW = c.stepUpW;
-  const float stepUpPX = c.stepUpPX, stepUpPY = c.stepUpPY;
-  const float stepDnU = c.stepDnU, stepDnV = c.stepDnV, stepDnW = c.stepDnW;
-  const float stepDnPX = c.stepDnPX, stepDnPY = c.stepDnPY;
-
-  /* Per-block compact light list: only in-range lights, with the Q10 unit
-   * direction precomputed per block, so the per-pixel loop is a tight
-   * dot+accumulate — no mask iteration, no per-light type/att checks, no
-   * 64-bit multiply. Directional lights (none in dragon) ride a side list. */
-  struct BlkL5 { int32_t att, ux, uy, uz, rQ, gQ, bQ; };
-  BlkL5 blkL[LIGHT3D_LIMIT];
-  int32_t blkDir[LIGHT3D_LIMIT];
-  const int32_t ambR = shd->hybAmb[0] << 10, ambG = shd->hybAmb[1] << 10, ambB = shd->hybAmb[2] << 10;
-  const uint32_t lightMaskH = shd->lightMask;
-  const bool zTestH = zTest3D[slot], zWriteH = zWrite3D[slot];
-  auto rowState5 = [&](int32_t syR, int32_t* px0o, int32_t* px1o,
-                       uint16_t** rowo, uint16_t** zrowo,
-                       float* seed, float* delta) {
-    bool lower = (syR >= syMid);
-    int32_t kA = syR - syV0;
-    int32_t kB = lower ? (syR - syV1) : (syR - syV0);
-    int32_t xA = x0 + sAx * kA;
-    int32_t xB = lower ? (x1 + sCx * kB) : (x0 + sBx * kB);
-    bool bIsLeft = (xB < xA);
-    int32_t xL = bIsLeft ? xB : xA;
-    int32_t xR = bIsLeft ? xA : xB;
-    int32_t px0 = (xL + 255) >> 8;
-    if (px0 < vpL3D) px0 = vpL3D;
-    int32_t px1 = xR >> 8;
-    if (px1 >= vpR3D) px1 = vpR3D - 1;
-    *px0o = px0;
-    *px1o = px1;
-    *rowo = fb3D[slot] + (syR - bandY03D[slot]) * fbW3D[slot];
-    *zrowo = zTest3D[slot] ? (stripZBuf3D[slot] + (syR - bandY03D[slot]) * fbW3D[slot]) : nullptr;
-    if (px0 > px1) return;
-    float kaF = (float)kA, kbF = (float)kB;
-    float auA = u0 + sAu * kaF, avA = v0 + sAv * kaF, awA = w0 + sAw * kaF;
-    float auB, avB, awB, paxA, payA, paxB, payB;
-    if (lower) {
-      auB = u1 + sCu * kbF; avB = v1 + sCv * kbF; awB = w1 + sCw * kbF;
-      paxB = gx1 + sCgx * kbF; payB = gy1 + sCgy * kbF;
-    } else {
-      auB = u0 + sBu * kbF; avB = v0 + sBv * kbF; awB = w0 + sBw * kbF;
-      paxB = gx0 + sBgx * kbF; payB = gy0 + sBgy * kbF;
-    }
-    paxA = gx0 + sAgx * kaF; payA = gy0 + sAgy * kaF;
-    float dUw = lower ? stepDnU : stepUpU;
-    float dVw = lower ? stepDnV : stepUpV;
-    float dW = lower ? stepDnW : stepUpW;
-    float dPX = lower ? stepDnPX : stepUpPX;
-    float dPY = lower ? stepDnPY : stepUpPY;
-    int32_t span = xR - xL;
-    int32_t dist = px0 * 256 - xL;
-    if (dist < 0) dist = 0;
-    if (span > 0 && dist > span) dist = span;
-    float distF = (float)dist * 0.00390625f;
-    seed[0] = (bIsLeft ? auB : auA) + dUw * distF;
-    seed[1] = (bIsLeft ? avB : avA) + dVw * distF;
-    seed[2] = (bIsLeft ? awB : awA) + dW * distF;
-    seed[3] = (bIsLeft ? paxB : paxA) + dPX * distF;
-    seed[4] = (bIsLeft ? payB : payA) + dPY * distF;
-    delta[0] = dUw; delta[1] = dVw; delta[2] = dW; delta[3] = dPX; delta[4] = dPY;
-  };
-
-  /* Full per-pixel shading for rows/columns outside full blocks: the case-5
-   * body with a shared walker (cur in/out, advanced in place). */
-  auto fillFull5 = [&](uint16_t* rowP, uint16_t* zrowP, int32_t x0F, int32_t x1F,
-                       float* cur, const float* delta) {
-    for (int32_t x = x0F; x <= x1F; x++) {
-      float f = (cur[2] > 1e-12f) ? fastRecip3D(cur[2]) : 0.0f;
-      if (!zTest3D[slot] || zPass3D(zrowP, x, f, zWrite3D[slot])) {
-        int32_t uu = (int32_t)(cur[0] * f), vv = (int32_t)(cur[1] * f);
-        int32_t tx = (uu * texW) >> 16, ty = (vv * texH) >> 16;
-        if (texMask >= 0) { tx &= texMask; ty &= texMask; }
-        else { tx %= texW; if (tx < 0) tx += texW; ty %= texH; if (ty < 0) ty += texH; }
-        uint32_t smp = __builtin_bswap16(texPix[ty * texW + tx]);
-        if (!keyed || smp != key) {
-          int32_t xQ5 = clamp3DI((int32_t)(cur[3] * f * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
-          int32_t yQ5 = clamp3DI((int32_t)(cur[4] * f * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
-          int32_t zQ5 = clamp3DI((int32_t)(f * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
-          int32_t nvx, nvy, nvz;
-          if (nPix) {
-            uint32_t nrm = nmTexel3D(nPix, texW, texH, texMask, tx, ty, uu, vv);
-            int32_t nx = (((nrm >> 11) & 31) - 15) << 6;
-            int32_t ny = (((nrm >> 5) & 63) - 31) << 5;
-            int32_t nz = ((nrm & 31) - 15) << 6;
-            const int16_t (*tb)[3] = shd->tbasQ10;
-            nvx = (tb[0][0]*nx + tb[1][0]*ny + tb[2][0]*nz) >> 10;
-            nvy = (tb[0][1]*nx + tb[1][1]*ny + tb[2][1]*nz) >> 10;
-            nvz = (tb[0][2]*nx + tb[1][2]*ny + tb[2][2]*nz) >> 10;
-          } else { nvx = shd->nrmQ10[0]; nvy = shd->nrmQ10[1]; nvz = shd->nrmQ10[2]; }
-          int32_t accR = shd->hybAmb[0] << 10, accG = shd->hybAmb[1] << 10, accB = shd->hybAmb[2] << 10;
-          uint32_t lm = shd->lightMask;
-          while (lm) {
-            int32_t sl = __builtin_ctz(lm);
-            lm &= lm - 1;
-            const Light3D* l = &lights3D[sl];
-            if (l->type == LIGHT3D_TYPE_DIRECTIONAL) {
-              int32_t ndl = (nvx * -l->bwxQ10 + nvy * -l->bwyQ10 + nvz * -l->bwzQ10) >> 10;
-              if (ndl <= 0) continue;
-              if (ndl > 1024) ndl = 1024;
-              accR += l->rQ * ndl; accG += l->gQ * ndl; accB += l->bQ * ndl;
-              continue;
-            }
-            int32_t dx = l->vxQ5 - xQ5;
-            if (dx > l->rangeQ5 || dx < -l->rangeQ5) continue;
-            int32_t dy = l->vyQ5 - yQ5;
-            if (dy > l->rangeQ5 || dy < -l->rangeQ5) continue;
-            int32_t dz = l->vzQ5 - zQ5;
-            if (dz > l->rangeQ5 || dz < -l->rangeQ5) continue;
-            uint32_t d2Q10 = (uint32_t)(dx*dx) + (uint32_t)(dy*dy) + (uint32_t)(dz*dz);
-            if (d2Q10 >= (uint32_t)l->rangeSqQ10) continue;
-            uint32_t rs = w3dRsqrtQ24(d2Q10);
-            int32_t distQ5 = (int32_t)(((int64_t)d2Q10 * rs) >> 24);
-            int32_t att = 1024 - (int32_t)(((int64_t)distQ5 * l->invRangeQ15) >> 10);
-            if (att <= 0) continue;
-            if (l->type == LIGHT3D_TYPE_SPOT) {
-              int64_t db = (int64_t)dx * l->bwxQ10 + (int64_t)dy * l->bwyQ10 + (int64_t)dz * l->bwzQ10;
-              int32_t ca = (int32_t)((-db * rs) >> 24);
-              if (ca <= l->cosOuterQ10) continue;
-              if (ca < l->cosInnerQ10) {
-                int32_t ct = ((ca - l->cosOuterQ10) * l->cosInvDeltaQ10) >> 10;
-                if (ct < 0) ct = 0; else if (ct > 1024) ct = 1024;
-                int32_t ct2 = (ct * ct) >> 10;
-                att = (att * ((ct2 * (3072 - 2 * ct)) >> 10)) >> 10;
-                if (att <= 0) continue;
-              }
-            }
-            int32_t dot = nvx * dx + nvy * dy + nvz * dz;
-            int32_t ndl = (int32_t)(((int64_t)dot * rs) >> 24);
-            if (ndl <= 0) continue;
-            if (ndl > 1024) ndl = 1024;
-            int32_t wgt = (ndl * att) >> 10;
-            accR += l->rQ * wgt; accG += l->gQ * wgt; accB += l->bQ * wgt;
-          }
-          int32_t lr = accR >> 10, lg = accG >> 10, lb = accB >> 10;
-          if (lr < 0) lr = 0; else if (lr > 255) lr = 255;
-          if (lg < 0) lg = 0; else if (lg > 255) lg = 255;
-          if (lb < 0) lb = 0; else if (lb > 255) lb = 255;
-          uint32_t r5 = (((smp >> 11) & 31) * (uint32_t)lr + 128) >> 8;
-          uint32_t g6 = (((smp >> 5) & 63) * (uint32_t)lg + 128) >> 8;
-          uint32_t b5 = ((smp & 31) * (uint32_t)lb + 128) >> 8;
-          rowP[x] = __builtin_bswap16((uint16_t)((r5 << 11) | (g6 << 5) | b5));
-          OVERDRAW_COUNT(rowP, x);
-        }
-      }
-      cur[0] += delta[0]; cur[1] += delta[1]; cur[2] += delta[2];
-      cur[3] += delta[3]; cur[4] += delta[4];
-    }
-  };
-
-  /* 4x4, position terms shared per block, nm + N*L per pixel. */
-  int32_t sy = syStart;
-  while (sy <= syEnd) {
-    if ((sy & 3) != 0 || sy + 3 > syEnd) {
-      int32_t px0, px1;
-      uint16_t* rowP;
-      uint16_t* zrowP;
-      float seed[5], delta[5];
-      rowState5(sy, &px0, &px1, &rowP, &zrowP, seed, delta);
-      if (px0 <= px1) {
-        if (perf3DEnabled) { perf3D.spans++; perf3D.pixels += (uint32_t)(px1 - px0 + 1); }
-        float cur[5] = {seed[0], seed[1], seed[2], seed[3], seed[4]};
-        fillFull5(rowP, zrowP, px0, px1, cur, delta);
-      }
-      sy++;
-      continue;
-    }
-    int32_t px0[4], px1[4];
-    uint16_t* rowP[4];
-    uint16_t* zrowP[4];
-    float seed[4][5], delta[4][5];
-    bool coreOk = true;
-    for (int32_t r = 0; r < 4; r++) {
-      rowState5(sy + r, &px0[r], &px1[r], &rowP[r], &zrowP[r], seed[r], delta[r]);
-      if (px0[r] > px1[r]) {
-        coreOk = false;
-      } else if (perf3DEnabled) {
-        perf3D.spans++; perf3D.pixels += (uint32_t)(px1[r] - px0[r] + 1);
-      }
-    }
-    int32_t coreL = 0, coreR = -1;
-    if (coreOk) {
-      coreL = px0[0] > px0[1] ? px0[0] : px0[1];
-      coreL = coreL > px0[2] ? coreL : px0[2];
-      coreL = coreL > px0[3] ? coreL : px0[3];
-      coreR = px1[0] < px1[1] ? px1[0] : px1[1];
-      coreR = coreR < px1[2] ? coreR : px1[2];
-      coreR = coreR < px1[3] ? coreR : px1[3];
-    }
-    int32_t xb0 = coreOk ? ((coreL + 3) & ~3) : 1;
-    int32_t xbN = coreOk ? (((coreR - 3) >> 2) << 2) : 0;
-    if (!coreOk || xb0 > xbN) {
-      for (int32_t r = 0; r < 4; r++) {
-        if (px0[r] <= px1[r]) {
-          float cur[5] = {seed[r][0], seed[r][1], seed[r][2], seed[r][3], seed[r][4]};
-          fillFull5(rowP[r], zrowP[r], px0[r], px1[r], cur, delta[r]);
-        }
-      }
-      sy += 4;
-      continue;
-    }
-    float cur[4][5];
-    for (int32_t r = 0; r < 4; r++) {
-      cur[r][0] = seed[r][0]; cur[r][1] = seed[r][1]; cur[r][2] = seed[r][2];
-      cur[r][3] = seed[r][3]; cur[r][4] = seed[r][4];
-      if (px0[r] < xb0) fillFull5(rowP[r], zrowP[r], px0[r], xb0 - 1, cur[r], delta[r]);
-    }
-    int16_t nvBuf[24] __attribute__((aligned(16)));
-    int16_t lBuf[24] __attribute__((aligned(16)));
-#if defined(ESP32)
-    int16_t scratch[LIGHT3D_LIMIT * 8] __attribute__((aligned(16)));
-#endif
-    uint16_t smpBuf[8];
-    uint8_t validBuf[8];
-    int32_t xb = xb0;
-    while (xb <= xbN) {
-      /* Sample the shared light at a center pixel (row 1, col xb+1) instead
-       * of the corner: position error stays symmetric inside the block. */
-      float sw0 = cur[1][0] + delta[1][0];
-      float sw1 = cur[1][1] + delta[1][1];
-      float sw2 = cur[1][2] + delta[1][2];
-      float sw3 = cur[1][3] + delta[1][3];
-      float sw4 = cur[1][4] + delta[1][4];
-      float f0 = (sw2 > 1e-12f) ? fastRecip3D(sw2) : 0.0f;
-      int32_t xQ5 = clamp3DI((int32_t)(sw3 * f0 * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
-      int32_t yQ5 = clamp3DI((int32_t)(sw4 * f0 * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
-      int32_t zQ5 = clamp3DI((int32_t)(f0 * 32.0f), -W3D_Q5_CLAMP, W3D_Q5_CLAMP);
-      int32_t blkN = 0, dirN = 0;
-      uint32_t lm = lightMaskH;
-      while (lm) {
-        int32_t sl = __builtin_ctz(lm);
-        lm &= lm - 1;
-        const Light3D* l = &lights3D[sl];
-        if (l->type == LIGHT3D_TYPE_DIRECTIONAL) { blkDir[dirN++] = sl; continue; }
-        int32_t ddx = l->vxQ5 - xQ5;
-        if (ddx > l->rangeQ5 || ddx < -l->rangeQ5) continue;
-        int32_t ddy = l->vyQ5 - yQ5;
-        if (ddy > l->rangeQ5 || ddy < -l->rangeQ5) continue;
-        int32_t ddz = l->vzQ5 - zQ5;
-        if (ddz > l->rangeQ5 || ddz < -l->rangeQ5) continue;
-        uint32_t d2Q10 = (uint32_t)(ddx*ddx) + (uint32_t)(ddy*ddy) + (uint32_t)(ddz*ddz);
-        if (d2Q10 >= (uint32_t)l->rangeSqQ10) continue;
-        uint32_t rs = w3dRsqrtQ24(d2Q10);
-        int32_t distQ5 = (int32_t)(((int64_t)d2Q10 * rs) >> 24);
-        int32_t att = 1024 - (int32_t)(((int64_t)distQ5 * l->invRangeQ15) >> 10);
-        if (att <= 0) continue;
-        if (l->type == LIGHT3D_TYPE_SPOT) {
-          int64_t db = (int64_t)ddx * l->bwxQ10 + (int64_t)ddy * l->bwyQ10 + (int64_t)ddz * l->bwzQ10;
-          int32_t ca = (int32_t)((-db * rs) >> 24);
-          if (ca <= l->cosOuterQ10) continue;
-          if (ca < l->cosInnerQ10) {
-            int32_t ct = ((ca - l->cosOuterQ10) * l->cosInvDeltaQ10) >> 10;
-            if (ct < 0) ct = 0; else if (ct > 1024) ct = 1024;
-            int32_t ct2 = (ct * ct) >> 10;
-            att = (att * ((ct2 * (3072 - 2 * ct)) >> 10)) >> 10;
-            if (att <= 0) continue;
-          }
-        }
-        blkL[blkN].att = att;
-        blkL[blkN].ux = (int32_t)(((int64_t)ddx * rs + 8192) >> 14);
-        blkL[blkN].uy = (int32_t)(((int64_t)ddy * rs + 8192) >> 14);
-        blkL[blkN].uz = (int32_t)(((int64_t)ddz * rs + 8192) >> 14);
-        blkL[blkN].rQ = l->rQ; blkL[blkN].gQ = l->gQ; blkL[blkN].bQ = l->bQ;
-        blkN++;
-      }
-      if (dirN > 0) {
-        g_b4ScalarBlocks++;
-      for (int32_t r = 0; r < 4; r++) {
-        uint16_t* row = rowP[r];
-        uint16_t* zrow = zrowP[r];
-        float cu0 = cur[r][0], cu1 = cur[r][1], cu2 = cur[r][2], cu3 = cur[r][3], cu4 = cur[r][4];
-        float cd0 = delta[r][0], cd1 = delta[r][1], cd2 = delta[r][2], cd3 = delta[r][3], cd4 = delta[r][4];
-        for (int32_t c = 0; c < 4; c++) {
-          int32_t x = xb + c;
-          float f = (cu2 > 1e-12f) ? fastRecip3D(cu2) : 0.0f;
-          if (!zTestH || zPass3D(zrow, x, f, zWriteH)) {
-            int32_t uu = (int32_t)(cu0 * f), vv = (int32_t)(cu1 * f);
-            int32_t tx = (uu * texW) >> 16, ty = (vv * texH) >> 16;
-            if (texMask >= 0) { tx &= texMask; ty &= texMask; }
-            else { tx %= texW; if (tx < 0) tx += texW; ty %= texH; if (ty < 0) ty += texH; }
-            uint32_t smp = __builtin_bswap16(texPix[ty * texW + tx]);
-            if (!keyed || smp != key) {
-              int32_t nvx, nvy, nvz;
-              if (nPix) {
-                uint32_t nrm = nmTexel3D(nPix, texW, texH, texMask, tx, ty, uu, vv);
-                int32_t nx = (((nrm >> 11) & 31) - 15) << 6;
-                int32_t ny = (((nrm >> 5) & 63) - 31) << 5;
-                int32_t nz = ((nrm & 31) - 15) << 6;
-                const int16_t (*tb)[3] = shd->tbasQ10;
-                nvx = (tb[0][0]*nx + tb[1][0]*ny + tb[2][0]*nz) >> 10;
-                nvy = (tb[0][1]*nx + tb[1][1]*ny + tb[2][1]*nz) >> 10;
-                nvz = (tb[0][2]*nx + tb[1][2]*ny + tb[2][2]*nz) >> 10;
-              } else { nvx = shd->nrmQ10[0]; nvy = shd->nrmQ10[1]; nvz = shd->nrmQ10[2]; }
-              int32_t accR = ambR, accG = ambG, accB = ambB;
-              const BlkL5* Lp = blkL;
-              for (int32_t li = 0; li < blkN; li++, Lp++) {
-                int32_t dot = nvx * Lp->ux + nvy * Lp->uy + nvz * Lp->uz;
-                int32_t ndl = dot >> 10;
-                if (ndl <= 0) continue;
-                if (ndl > 1024) ndl = 1024;
-                int32_t wgt = (ndl * Lp->att) >> 10;
-                accR += Lp->rQ * wgt; accG += Lp->gQ * wgt; accB += Lp->bQ * wgt;
-              }
-              for (int32_t di = 0; di < dirN; di++) {
-                const Light3D* l = &lights3D[blkDir[di]];
-                int32_t ndl = (nvx * -l->bwxQ10 + nvy * -l->bwyQ10 + nvz * -l->bwzQ10) >> 10;
-                if (ndl <= 0) continue;
-                if (ndl > 1024) ndl = 1024;
-                accR += l->rQ * ndl; accG += l->gQ * ndl; accB += l->bQ * ndl;
-              }
-              int32_t lr = accR >> 10, lg = accG >> 10, lb = accB >> 10;
-              if (lr < 0) lr = 0; else if (lr > 255) lr = 255;
-              if (lg < 0) lg = 0; else if (lg > 255) lg = 255;
-              if (lb < 0) lb = 0; else if (lb > 255) lb = 255;
-              uint32_t r5 = (((smp >> 11) & 31) * (uint32_t)lr + 128) >> 8;
-              uint32_t g6 = (((smp >> 5) & 63) * (uint32_t)lg + 128) >> 8;
-              uint32_t b5 = ((smp & 31) * (uint32_t)lb + 128) >> 8;
-              row[x] = __builtin_bswap16((uint16_t)((r5 << 11) | (g6 << 5) | b5));
-              OVERDRAW_COUNT(row, x);
-            }
-          }
-          cu0 += cd0; cu1 += cd1; cu2 += cd2; cu3 += cd3; cu4 += cd4;
-        }
-        cur[r][0] = cu0; cur[r][1] = cu1; cur[r][2] = cu2; cur[r][3] = cu3; cur[r][4] = cu4;
-      }
-      } else {
-        g_b4SimdBatches++;
-        /* B4: 16-px block as 2 batches of 8 (rows 0-1, rows 2-3). Compute
-         * pass writes normals straight into the aligned SIMD arrays (no
-         * gather); one lighting call-set per batch; apply pass stores. No
-         * per-pixel branch around the kernel — validity is a mask applied in
-         * the scalar store loop. Directional lights (dirN>0) take the scalar
-         * path above; dragon has none, so that branch is never taken. */
-        for (int32_t batch = 0; batch < 2; batch++) {
-          for (int32_t rr = 0; rr < 2; rr++) {
-            int32_t r = batch * 2 + rr;
-            uint16_t* zrow = zrowP[r];
-            float cu0 = cur[r][0], cu1 = cur[r][1], cu2 = cur[r][2], cu3 = cur[r][3], cu4 = cur[r][4];
-            float cd0 = delta[r][0], cd1 = delta[r][1], cd2 = delta[r][2], cd3 = delta[r][3], cd4 = delta[r][4];
-            for (int32_t c = 0; c < 4; c++) {
-              int32_t k = rr * 4 + c;
-              int32_t x = xb + c;
-              float f = (cu2 > 1e-12f) ? fastRecip3D(cu2) : 0.0f;
-              bool zok = !zTestH || zPass3D(zrow, x, f, zWriteH);
-              nvBuf[k] = 0; nvBuf[8 + k] = 0; nvBuf[16 + k] = 0;
-              validBuf[k] = 0;
-              if (zok) {
-                int32_t uu = (int32_t)(cu0 * f), vv = (int32_t)(cu1 * f);
-                int32_t tx = (uu * texW) >> 16, ty = (vv * texH) >> 16;
-                if (texMask >= 0) { tx &= texMask; ty &= texMask; }
-                else { tx %= texW; if (tx < 0) tx += texW; ty %= texH; if (ty < 0) ty += texH; }
-                uint32_t smp = __builtin_bswap16(texPix[ty * texW + tx]);
-                smpBuf[k] = (uint16_t)smp;
-                if (!keyed || smp != key) {
-                  validBuf[k] = 1;
-                  int32_t nvx, nvy, nvz;
-                  if (nPix) {
-                    uint32_t nrm = nmTexel3D(nPix, texW, texH, texMask, tx, ty, uu, vv);
-                    int32_t nx = (((nrm >> 11) & 31) - 15) << 6;
-                    int32_t ny = (((nrm >> 5) & 63) - 31) << 5;
-                    int32_t nz = ((nrm & 31) - 15) << 6;
-                    const int16_t (*tb)[3] = shd->tbasQ10;
-                    nvx = (tb[0][0]*nx + tb[1][0]*ny + tb[2][0]*nz) >> 10;
-                    nvy = (tb[0][1]*nx + tb[1][1]*ny + tb[2][1]*nz) >> 10;
-                    nvz = (tb[0][2]*nx + tb[1][2]*ny + tb[2][2]*nz) >> 10;
-                  } else { nvx = shd->nrmQ10[0]; nvy = shd->nrmQ10[1]; nvz = shd->nrmQ10[2]; }
-                  nvBuf[k] = (int16_t)nvx; nvBuf[8 + k] = (int16_t)nvy; nvBuf[16 + k] = (int16_t)nvz;
-                }
-              }
-              cu0 += cd0; cu1 += cd1; cu2 += cd2; cu3 += cd3; cu4 += cd4;
-            }
-            cur[r][0] = cu0; cur[r][1] = cu1; cur[r][2] = cu2; cur[r][3] = cu3; cur[r][4] = cu4;
-          }
-#if defined(ESP32)
-          w3dPhase1(nvBuf, blkL, blkN, scratch, w3dSimdConsts);
-          w3dColor8(scratch, (const char*)blkL + 16, blkN, &shd->hybAmb[0], w3dSimdConsts, lBuf);
-          w3dColor8(scratch, (const char*)blkL + 20, blkN, &shd->hybAmb[1], w3dSimdConsts, lBuf + 8);
-          w3dColor8(scratch, (const char*)blkL + 24, blkN, &shd->hybAmb[2], w3dSimdConsts, lBuf + 16);
-#else
-          for (int32_t k = 0; k < 8; k++) {
-            int32_t nvx = nvBuf[k], nvy = nvBuf[8 + k], nvz = nvBuf[16 + k];
-            int32_t accR = ambR, accG = ambG, accB = ambB;
-            const BlkL5* Lp = blkL;
-            for (int32_t li = 0; li < blkN; li++, Lp++) {
-              int32_t dot = nvx * Lp->ux + nvy * Lp->uy + nvz * Lp->uz;
-              int32_t ndl = dot >> 10;
-              if (ndl <= 0) continue;
-              if (ndl > 1024) ndl = 1024;
-              int32_t wgt = (ndl * Lp->att) >> 10;
-              accR += Lp->rQ * wgt; accG += Lp->gQ * wgt; accB += Lp->bQ * wgt;
-            }
-            int32_t lr = accR >> 10, lg = accG >> 10, lb = accB >> 10;
-            lBuf[k] = (int16_t)(lr < 0 ? 0 : (lr > 255 ? 255 : lr));
-            lBuf[8 + k] = (int16_t)(lg < 0 ? 0 : (lg > 255 ? 255 : lg));
-            lBuf[16 + k] = (int16_t)(lb < 0 ? 0 : (lb > 255 ? 255 : lb));
-          }
-#endif
-          for (int32_t rr = 0; rr < 2; rr++) {
-            int32_t r = batch * 2 + rr;
-            uint16_t* row = rowP[r];
-            for (int32_t c = 0; c < 4; c++) {
-              int32_t k = rr * 4 + c;
-              if (validBuf[k]) {
-                int32_t x = xb + c;
-                uint32_t smp = smpBuf[k];
-                int32_t lr = lBuf[k], lg = lBuf[8 + k], lb = lBuf[16 + k];
-                uint32_t r5 = (((smp >> 11) & 31) * (uint32_t)lr + 128) >> 8;
-                uint32_t g6 = (((smp >> 5) & 63) * (uint32_t)lg + 128) >> 8;
-                uint32_t b5 = ((smp & 31) * (uint32_t)lb + 128) >> 8;
-                row[x] = __builtin_bswap16((uint16_t)((r5 << 11) | (g6 << 5) | b5));
-                OVERDRAW_COUNT(row, x);
-              }
-            }
-          }
-        }
-      }
-      xb += 4;
-    }
-    for (int32_t r = 0; r < 4; r++) {
-      if (xbN + 4 <= px1[r]) fillFull5(rowP[r], zrowP[r], xbN + 4, px1[r], cur[r], delta[r]);
-    }
-    sy += 4;
-  }
-}
-
 static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2, int slot) {
   const Shade3D* shd = (t->shadeIdx >= 0) ? &shade3D[t->shadeIdx] : nullptr;
   int32_t x0 = t->sx[i0], y0 = t->sy[i0];
@@ -6212,11 +4782,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2, in
     c.stepUpPX = stepUpPX; c.stepUpPY = stepUpPY;
     c.stepDnU = stepDnU; c.stepDnV = stepDnV; c.stepDnW = stepDnW;
     c.stepDnPX = stepDnPX; c.stepDnPY = stepDnPY;
-    if (g_blkMode3D == 1) fillBlock2x2Sum5(c);
-    else if (g_blkMode3D == 2) fillBlock3x3Pos5(c);
-    else if (g_blkMode3D == 4) fillBlock4x4PosSimd5(c);
-    else if (g_blkMode3D == 5) fillBlock4x4PosNr2(c);
-    else fillBlock4x4Pos5(c);
+    fillBlock4x4PosNr2(c);
     return;
   }
 

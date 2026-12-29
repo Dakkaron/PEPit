@@ -12,7 +12,7 @@ end
 local jx, jy = GetJoystickXY()
 local tx = GetTouchX()
 local ty = GetTouchY()
-local touching = IsTouchInZone(0, 0, 320, 240) and not IsTouchInZone(240, 210, 80, 30) and not IsTouchInZone(0, 210, 80, 30) and not IsTouchInZone(blockTapZone[1], blockTapZone[2], blockTapZone[3], blockTapZone[4])
+local touching = IsTouchInZone(0, 0, 320, 240) and not IsTouchInZone(240, 210, 80, 30) and not IsTouchInZone(0, 210, 80, 30)
 
 local jb = false
 if IsJoystickPresent() ~= 0 then
@@ -54,18 +54,6 @@ if (jb and not shadeBtnPrev) or (shadeTap and not shadeTapPrev) then
 end
 shadeBtnPrev = jb
 shadeTapPrev = shadeTap
-
-local blockTap = IsTouchInZone(blockTapZone[1], blockTapZone[2], blockTapZone[3], blockTapZone[4])
-if blockTap and not blockTapPrev then
-  blockTest = (blockTest + 1) % 4
-  local cfg = BLOCK_TEST[blockTest + 1]
-  if SetLightBlockMode then
-    SetLightBlockMode(cfg[1], cfg[2], cfg[3] and true or false, cfg[4] and true or false, cfg[5] and true or false)
-  end
-  local bname = blockTest == 0 and "B1" or (blockTest == 1 and "B3" or (blockTest == 2 and "B4" or "B5"))
-  SerialPrintln("block test " .. bname .. ": " .. cfg[1] .. "x" .. cfg[2] .. (cfg[3] and " nm-per-pixel" or " nm-per-block") .. (cfg[4] and " SIMD" or "") .. (cfg[5] and " NR2" or ""))
-end
-blockTapPrev = blockTap
 
 local mdx = 0
 local mdz = 0
@@ -487,14 +475,6 @@ if ms < 4000 then
   SetTextColor(TIP_TXT)
   DrawString("stick/touch walk, blow lights", 70, 178)
   DrawString("lower-left tap / stick press: shading", 40, 192)
-end
-
-if SetLightBlockMode then
-  local bk = blockTapZone
-  DrawRect(bk[1], bk[2], bk[3], bk[4], BLK_BG)
-  SetTextColor(BLK_TXT)
-  SetTextSize(1)
-  DrawString(blockTest == 0 and "B1" or (blockTest == 1 and "B3" or (blockTest == 2 and "B4" or "B5")), bk[1] + 6, bk[2] + 20)
 end
 
 if DEBUG then

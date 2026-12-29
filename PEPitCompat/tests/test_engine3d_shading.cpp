@@ -382,7 +382,7 @@ TEST_CASE("engine3d: lit planes shade per-pixel with their own normal map", "[en
     resetWorld3D();
 }
 
-TEST_CASE("engine3d: hardcoded block lighting (2x2 sum / 3x3+4x4 pos-share / 4x4 SIMD-batched) stays within tolerance of per-pixel", "[engine3d][shading]") {
+TEST_CASE("engine3d: 4x4 block lighting (B5) stays within tolerance of per-pixel; retired configs fall back to it exactly", "[engine3d][shading]") {
     std::filesystem::path root = makeSdRoot("shading_blocks");
     writeSdFile(root, "gfx/solid64.bmp", makeBmp24(64, 64, solidColor));
 
@@ -406,20 +406,27 @@ TEST_CASE("engine3d: hardcoded block lighting (2x2 sum / 3x3+4x4 pos-share / 4x4
     static const int16_t probeY[9] = {150, 150, 150, 180, 180, 180, 210, 210, 210};
     uint16_t base[9];
     for (int i = 0; i < 9; i++) base[i] = d.pixel(probeX[i], probeY[i]);
+    auto refSnap = d.snapshot();
 
-    struct Cfg { int w, h; bool nmPx; int tol; bool simd; bool nr2; };
-    const Cfg cfgs[] = {{2, 2, false, 1, false, false}, {3, 3, true, 2, false, false},
-                        {4, 4, true, 3, false, false}, {4, 4, true, 3, true, false},
-                        {4, 4, true, 2, false, true}};
-    for (const Cfg& c : cfgs) {
-      setLightBlockMode3D(c.w, c.h, c.nmPx, c.simd, c.nr2);
+    // B5 (4x4, nm per pixel, 2NR reciprocal): the one surviving block fill.
+    setLightBlockMode3D(4, 4, true, false, true);
+    d.render();
+    for (int i = 0; i < 9; i++) {
+      uint16_t p = d.pixel(probeX[i], probeY[i]);
+      CHECK(std::abs(red5(p) - red5(base[i])) <= 2);
+      CHECK(std::abs(blue5(p) - blue5(base[i])) <= 2);
+      CHECK(std::abs(green6(p) - green6(base[i])) <= 1);
+    }
+
+    // The retired configs (2x2, 3x3, B3, B4) collapse to the per-pixel
+    // reference (blkMode 0): their frames must equal the reference exactly.
+    static const int retired[4][5] = {{2, 2, 0, 0, 0}, {3, 3, 1, 0, 0},
+                                      {4, 4, 1, 0, 0}, {4, 4, 1, 1, 0}};
+    for (int i = 0; i < 4; i++) {
+      setLightBlockMode3D(retired[i][0], retired[i][1], retired[i][2] != 0,
+                          retired[i][3] != 0, retired[i][4] != 0);
       d.render();
-      for (int i = 0; i < 9; i++) {
-        uint16_t p = d.pixel(probeX[i], probeY[i]);
-        CHECK(std::abs(red5(p) - red5(base[i])) <= c.tol);
-        CHECK(std::abs(blue5(p) - blue5(base[i])) <= c.tol);
-        CHECK(std::abs(green6(p) - green6(base[i])) <= 1);
-      }
+      CHECK(d.snapshot() == refSnap);
     }
     setLightBlockMode3D(1, 1, false);
     setShadingMode3D(SHADING3D_VERTEX);

@@ -24,12 +24,12 @@
 #include "dragon_scene.hpp"
 #include "test_helpers.h"
 
-TEST_CASE("engine3d fillbench: dragon per-pixel B3 draw timing", "[fillbench][.disabled]") {
+TEST_CASE("engine3d fillbench: dragon per-pixel B5 draw timing", "[fillbench][.disabled]") {
     dragon_scene::seedSd("engine3d_fillbench");
     dragon_scene::buildDragonScene(true);
 
     setShadingMode3D(SHADING3D_PERPIXEL);
-    setLightBlockMode3D(4, 4, true);  // B3: 4x4 block, nm per pixel
+    setLightBlockMode3D(4, 4, true, false, true);  // B5: 4x4 block, nm per pixel, 2NR
 
     initSDLBuffer();
     REQUIRE(sdl_tft_buffer != nullptr);
@@ -57,7 +57,7 @@ TEST_CASE("engine3d fillbench: dragon per-pixel B3 draw timing", "[fillbench][.d
     int lit = 0;
     for (int i = 0; i < 320 * 240; i++) if (sdl_tft_buffer[i]) lit++;
 
-    printf("dragon fillbench (B3 per-pixel, %d frames, viewport 320x145):\n", FRAMES);
+    printf("dragon fillbench (B5 per-pixel, %d frames, viewport 320x145):\n", FRAMES);
     printf("  host wall   update=%.3f ms  draw=%.3f ms  total=%.3f ms\n",
            benchUpdateMs / FRAMES, benchDrawMs / FRAMES,
            (benchUpdateMs + benchDrawMs) / FRAMES);
@@ -73,7 +73,7 @@ TEST_CASE("engine3d fillbench: dragon per-pixel B3 draw timing", "[fillbench][.d
     CHECK(benchDrawMs > 0.0);
     resetWorld3D();
 }
-TEST_CASE("engine3d fillbench: B5 (2-iter NR) vs B3 full-frame diff on dragon", "[fillbench][.disabled]") {
+TEST_CASE("engine3d fillbench: B5 (2-iter NR) vs per-pixel reference full-frame diff on dragon", "[fillbench][.disabled]") {
     dragon_scene::seedSd("engine3d_fillbench_diff");
     dragon_scene::buildDragonScene(true);
     setShadingMode3D(SHADING3D_PERPIXEL);
@@ -83,7 +83,7 @@ TEST_CASE("engine3d fillbench: B5 (2-iter NR) vs B3 full-frame diff on dragon", 
     struct Stats { int diffPx; int maxCh; long long chSum; long long chN; };
     for (int nearest = 0; nearest <= 1; nearest++) {
         setWorld3DNormalFilter3D(nearest != 0);
-        setLightBlockMode3D(4, 4, true);  // B3
+        setLightBlockMode3D(1, 1, false);  // per-pixel reference (blkMode 0)
         updateWorld3D();
         drawWorld3D();
         std::vector<uint16_t> a(sdl_tft_buffer, sdl_tft_buffer + 320 * 240);
@@ -102,7 +102,7 @@ TEST_CASE("engine3d fillbench: B5 (2-iter NR) vs B3 full-frame diff on dragon", 
             st.chSum += dr + dg + db;
             st.chN += 3;
         }
-        printf("B3-vs-B5 (%s nm): diffPx=%d (%.3f%%)  maxChDiff=%d  meanChDiff=%.4f\n",
+        printf("reference-vs-B5 (%s nm): diffPx=%d (%.3f%%)  maxChDiff=%d  meanChDiff=%.4f\n",
                nearest ? "nearest" : "bilinear", st.diffPx,
                100.0 * st.diffPx / (320 * 240), st.maxCh,
                st.chN ? (double)st.chSum / st.chN : 0.0);
@@ -114,11 +114,11 @@ TEST_CASE("engine3d fillbench: B5 (2-iter NR) vs B3 full-frame diff on dragon", 
     resetWorld3D();
 }
 
-TEST_CASE("engine3d fillbench: B3 dragon snapshot dump (regression baseline)", "[fillbench][.disabled]") {
+TEST_CASE("engine3d fillbench: B5 dragon snapshot dump (regression baseline)", "[fillbench][.disabled]") {
     dragon_scene::seedSd("engine3d_fillbench_dump");
     dragon_scene::buildDragonScene(true);
     setShadingMode3D(SHADING3D_PERPIXEL);
-    setLightBlockMode3D(4, 4, true);
+    setLightBlockMode3D(4, 4, true, false, true);  // B5
     initSDLBuffer();
     REQUIRE(sdl_tft_buffer != nullptr);
     updateWorld3D();
@@ -127,7 +127,7 @@ TEST_CASE("engine3d fillbench: B3 dragon snapshot dump (regression baseline)", "
     if (!out.is_open()) SKIP("dump path /tmp/opencode unavailable");
     out.write((const char*)sdl_tft_buffer, 320 * 240 * 2);
     out.close();
-    printf("dumped B3 dragon frame to /tmp/opencode/b3_dump.bin\n");
+    printf("dumped B5 dragon frame to /tmp/opencode/b5_dump.bin\n");
     int litDump = 0;
     for (int i = 0; i < 320 * 240; i++) if (sdl_tft_buffer[i]) litDump++;
     CHECK(litDump > 1000);

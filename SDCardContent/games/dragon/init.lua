@@ -179,8 +179,6 @@ COIN_RIM = rgb(128, 96, 34)
 COIN_HI = rgb(246, 216, 126)
 SHADE_TXT = rgb(140, 190, 255)
 TIP_TXT = rgb(210, 210, 210)
-BLK_BG = rgb(96, 96, 104)
-BLK_TXT = rgb(255, 200, 120)
 
 function mul6(a0, a1, a2, a3, b0, b1, b2, b3)
   local p = a0 * b0
@@ -599,10 +597,6 @@ shadeMode = 3
 shadeBtnPrev = false
 shadeTapPrev = false
 shadeTapZone = {0, 210, 80, 30}
-blockTest = 3
-blockTapPrev = false
-blockTapZone = {276, 30, 44, 48}
-BLOCK_TEST = {{2, 2, false, false}, {4, 4, true, false}, {4, 4, true, true}, {4, 4, true, false, true}}
 SHADE_MODE = {0, 2, 2, 2}
 SHADE_NM = {-1, 0, 1, 2}
 SHADE_NAME = {"shade vertex", "px nm off", "px nm bilinear", "px nm nearest"}
@@ -646,9 +640,7 @@ if nmBoot >= 0 then
   setNmState(nmBoot)
 end
 if SetLightBlockMode then
-  local cfg = BLOCK_TEST[blockTest + 1]
-  SetLightBlockMode(cfg[1], cfg[2], cfg[3] and true or false,
-                    cfg[4] and true or false, cfg[5] and true or false)
+  SetLightBlockMode(4, 4, true, false, true)
 end
 if SetZBufferEnabled then
   SetZBufferEnabled(false)
