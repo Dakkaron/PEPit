@@ -122,10 +122,11 @@ local bob = BOB_AMP * DRAGON_SCALE * math.sin(2 * phase) * mag
 PositionEntity(root, px, bob, pz)
 RotateEntity(root, 0, yaw, bank)
 
-local legPitchL = LEG_AMP * mag * math.sin(phase)
-local legPitchR = LEG_AMP * mag * math.sin(phase + math.pi)
-local armPitchL = ARM_AMP * mag * math.sin(phase + math.pi)
-local armPitchR = ARM_AMP * mag * math.sin(phase)
+local sp = math.sin(phase)
+local legPitchL = LEG_AMP * mag * sp
+local legPitchR = -LEG_AMP * mag * sp
+local armPitchL = -ARM_AMP * mag * sp
+local armPitchR = ARM_AMP * mag * sp
 RotateEntity(hipL, legPitchL, 0, -LEG_SPREAD)
 RotateEntity(hipR, legPitchR, 0, LEG_SPREAD)
 RotateEntity(shoulderL, armPitchL, 0, -ARM_SPREAD)
@@ -147,17 +148,16 @@ end
 local L = flameLevel
 RotateEntity(neckPivot, -6 + 18 * L, 0, 0)
 
-local msm = Ms or 0
-local wingFlap = WING_REST + WING_FLAP_WALK * mag * math.sin(phase) + WING_FLAP_IDLE * math.sin(msm * 0.0041)
-wingFlap = wingFlap + WING_FLAP_BLOW * L * (0.55 + 0.45 * math.sin(msm * 0.0092))
+local ms = Ms or 0
+local wingFlap = WING_REST + WING_FLAP_WALK * mag * sp + WING_FLAP_IDLE * math.sin(ms * 0.0041)
+wingFlap = wingFlap + WING_FLAP_BLOW * L * (0.55 + 0.45 * math.sin(ms * 0.0092))
 local wingPitch = WING_PITCH * mag * math.sin(phase + 1.0)
 RotateEntity(wingLPivot, wingPitch, 0, -wingFlap)
 RotateEntity(wingRPivot, wingPitch, 0, wingFlap)
 
-local t = (Ms or 0) * 0.0025
+local t = ms * 0.0025
 ScaleEntity(bodyEnt, 1 + 0.02 * math.sin(t), 1 + 0.03 * math.sin(t), 1)
 
-local ms = Ms or 0
 local fsz = FLAME_SZ0 + FLAME_SZ1 * L
 local fsy = FLAME_SY0 + FLAME_SY1 * L
 
@@ -190,20 +190,30 @@ tipX = px + tipLZ * syaw
 tipZ = pz + tipLZ * cyaw
 tipY = NECK_Y + FLAME_Y + FLAME_TIP_Y * fsy
 
+local pBB = particleBB
+local pAge = particleAge
+local pPX = particlePosX
+local pPZ = particlePosZ
+local pVX = particleVelX
+local pVZ = particleVelZ
+local pY0 = particleY0
+local pSpin = particleSpin
+local pWob = particleWob
+local pSz = particleSize
 for i = 1, FLAME_PART_N do
-  local bb = particleBB[i]
+  local bb = pBB[i]
   if bb >= 0 then
-    local age = particleAge[i]
+    local age = pAge[i]
     if age >= 0 then
       age = age + md
       if age >= FLAME_PART_T then
-        particleAge[i] = -1
+        pAge[i] = -1
         HideBillboard(bb, 1)
       else
-        particleAge[i] = age
+        pAge[i] = age
         local u = age / FLAME_PART_T
-        local pxx = particlePosX[i] + particleVelX[i] * dt
-        local pzz = particlePosZ[i] + particleVelZ[i] * dt
+        local pxx = pPX[i] + pVX[i] * dt
+        local pzz = pPZ[i] + pVZ[i] * dt
         local cdx = pxx - px
         local cdz = pzz - pz + CAM_BACK
         local cl2 = cdx * cdx + cdz * cdz
@@ -212,17 +222,16 @@ for i = 1, FLAME_PART_N do
           pxx = pxx + cdx * dr
           pzz = pzz + cdz * dr
         end
-        particlePosX[i] = pxx
-        particlePosZ[i] = pzz
-        local sz = particleSize[i]
-        PositionBillboard(bb, pxx, particleY0[i] + 2.2 * u, pzz)
+        pPX[i] = pxx
+        pPZ[i] = pzz
+        local sz = pSz[i]
+        PositionBillboard(bb, pxx, pY0[i] + 2.2 * u, pzz)
         ScaleBillboard(bb, sz * (0.80 + 0.30 * u) * 0.60, sz * (0.80 + 0.30 * u))
-        RotateBillboard(bb, particleSpin[i] + particleWob[i] * math.sin(ms * 0.011 + i))
+        RotateBillboard(bb, pSpin[i] + pWob[i] * math.sin(ms * 0.011 + i))
         SetBillboardEmissive(bb,
           math.floor(250 * (1 - u) * (1 - u)),
           math.floor(196 * (1 - u) * (1 - u)),
           math.floor(96 * (1 - u)))
-        HideBillboard(bb, 0)
       end
     end
   end
@@ -236,112 +245,124 @@ if ms >= particleSpawnNext then
   particleSpawnNext = ms + math.floor(spawnGap * 1000)
   if DIAG_FAN ~= nil and fanIdx < 4 then
     for i = 1, FLAME_PART_N do
-      if particleBB[i] >= 0 and particleAge[i] < 0 and fanIdx < 4 then
+      if pBB[i] >= 0 and pAge[i] < 0 and fanIdx < 4 then
         fanIdx = fanIdx + 1
-        particleAge[i] = 0
-        particlePosX[i] = px - 120 + (1 - (fanIdx % 2) * 2) * 22
-        particlePosZ[i] = pz + 100
-        particleY0[i] = muzzleY - (fanIdx - 1) * 30
-        particleVelX[i] = 0
-        particleVelZ[i] = 0
-        particleSpin[i] = (fanIdx - 1) * 90
-        particleSize[i] = 30
-        particleWob[i] = 0
+        pAge[i] = 0
+        HideBillboard(pBB[i], 0)
+        pPX[i] = px - 120 + (1 - (fanIdx % 2) * 2) * 22
+        pPZ[i] = pz + 100
+        pY0[i] = muzzleY - (fanIdx - 1) * 30
+        pVX[i] = 0
+        pVZ[i] = 0
+        pSpin[i] = (fanIdx - 1) * 90
+        pSz[i] = 30
+        pWob[i] = 0
       end
     end
   end
   for i = 1, FLAME_PART_N do
-    if particleBB[i] >= 0 and particleAge[i] < 0 then
+    if pBB[i] >= 0 and pAge[i] < 0 then
       local jitter = math.sin(ms * 0.037 + i * 2.3)
-      particleAge[i] = 0
-      particlePosX[i] = muzzleX
-      particlePosZ[i] = muzzleZ
-      particleY0[i] = muzzleY
+      pAge[i] = 0
+      HideBillboard(pBB[i], 0)
+      pPX[i] = muzzleX
+      pPZ[i] = muzzleZ
+      pY0[i] = muzzleY
       local spd = FLAME_PART_SP0 + FLAME_PART_SP1 * L
-      particleVelX[i] = spd * syaw + jitter * 3.0 + FLAME_PART_WALK * walkVX
-      particleVelZ[i] = spd * cyaw + math.cos(ms * 0.029 + i * 1.7) * 3.0 + FLAME_PART_WALK * walkVZ
-      particleSpin[i] = yaw + jitter * 10
-      particleWob[i] = 4
-      particleSize[i] = FLAME_PART_SZ0 + FLAME_PART_SZ1 * L
+      pVX[i] = spd * syaw + jitter * 3.0 + FLAME_PART_WALK * walkVX
+      pVZ[i] = spd * cyaw + math.cos(ms * 0.029 + i * 1.7) * 3.0 + FLAME_PART_WALK * walkVZ
+      pSpin[i] = yaw + jitter * 10
+      pWob[i] = 4
+      pSz[i] = FLAME_PART_SZ0 + FLAME_PART_SZ1 * L
       break
     end
   end
 end
 
-updateCells()
-pruneCells()
-updateRubble()
-snapGrid()
-updateTorches()
-updateChest()
+if px ~= lastWXP or pz ~= lastWZP then
+  lastWXP = px
+  lastWZP = pz
+  updateCells()
+  pruneCells()
+  updateRubble()
+  snapGrid()
+  updateTorches()
+  updateChest()
+end
 
+local tFlame = torchFlameBB
+local tLight = torchLight
 for s = 1, TORCH_POOL do
   local rec = torchShown[s]
   if rec ~= 0 and rec.lit then
-    if torchFlameBB[s][1] >= 0 then
+    local fbb = tFlame[s]
+    if fbb[1] >= 0 then
       local fk = 1 + 0.12 * math.sin(ms * 0.013 + s * 2.1)
+      local e = 0.92 + 0.08 * math.sin(ms * 0.0113 + s * 2.7)
       for k = 1, TORCH_FLAME_N do
-        local bb = torchFlameBB[s][k]
+        local bb = fbb[k]
         if bb >= 0 then
           local hh = TORCH_BBG_H * TORCH_FLAME_HH[k] * fk
           ScaleBillboard(bb, hh * TORCH_BBG_WF * TORCH_FLAME_HW[k], hh)
           RotateBillboard(bb, (2.2 + 2.4 * k) * math.sin(ms * 0.0057 + s * 1.9 + k * 1.4))
-        end
-      end
-      local e = 0.92 + 0.08 * math.sin(ms * 0.0113 + s * 2.7)
-      for k = 1, TORCH_FLAME_N do
-        local bb = torchFlameBB[s][k]
-        if bb >= 0 then
           local ek = e * (k == 1 and 1.0 or 0.82 + 0.18 * k)
           SetBillboardEmissive(bb, math.min(255, math.floor(205 * ek)), math.min(255, math.floor(140 * ek)), math.min(255, math.floor(55 * ek)))
         end
       end
     end
-    if torchLight[s] >= 0 then
-      SetLightRange(torchLight[s], TORCH_RANGE * (1 - 0.08 * (0.5 + 0.5 * math.sin(ms * 0.011 + s * 1.7))))
+    if tLight[s] >= 0 then
+      SetLightRange(tLight[s], TORCH_RANGE * (1 - 0.08 * (0.5 + 0.5 * math.sin(ms * 0.011 + s * 1.7))))
     end
   end
 end
 
+local tEnt = torchEnt
 if blowing then
   local rT = HIT_TORCH0 + HIT_TORCH1 * L
-  local pulse = ((Ms or 0) % 400) < 200
+  local pulse = (ms % 400) < 200
   for s = 1, TORCH_POOL do
     local rec = torchShown[s]
     if rec ~= 0 then
+      local st = 3
       if rec.lit then
-        EntityColor(torchEnt[s], 255, 205, 140)
-      elseif hitRec(rec, TORCH_HIT_TOP, rT) then
-        if pulse then
-          EntityColor(torchEnt[s], 255, 245, 215)
+        st = 1
+      elseif hitRec(rec, TORCH_HIT_TOP, rT) and pulse then
+        st = 2
+      end
+      if rec.colState ~= st then
+        rec.colState = st
+        if st == 1 then
+          EntityColor(tEnt[s], 255, 205, 140)
+        elseif st == 2 then
+          EntityColor(tEnt[s], 255, 245, 215)
         else
-          EntityColor(torchEnt[s], 215, 190, 160)
+          EntityColor(tEnt[s], 215, 190, 160)
         end
-      else
-        EntityColor(torchEnt[s], 215, 190, 160)
       end
     end
   end
   local crec = chestShown
   if crec ~= 0 and not crec.opened then
-    if hitRec(crec, CHEST_TOP, HIT_CHEST0 + HIT_CHEST1 * L) then
-      if pulse then
+    local cst = (hitRec(crec, CHEST_TOP, HIT_CHEST0 + HIT_CHEST1 * L) and pulse) and 2 or 3
+    if crec.colState ~= cst then
+      crec.colState = cst
+      if cst == 2 then
         EntityColor(chestClosedEnt, 255, 240, 205)
       else
         EntityColor(chestClosedEnt, 215, 190, 150)
       end
-    else
-      EntityColor(chestClosedEnt, 215, 190, 150)
     end
   end
 else
   for s = 1, TORCH_POOL do
     local rec = torchShown[s]
-    if rec ~= 0 and not rec.lit then
-      EntityColor(torchEnt[s], 215, 190, 160)
+    if rec ~= 0 and not rec.lit and rec.colState ~= 3 then
+      rec.colState = 3
+      EntityColor(tEnt[s], 215, 190, 160)
     end
   end
-  if chestShown ~= 0 and not chestShown.opened then
+  if chestShown ~= 0 and not chestShown.opened and chestShown.colState ~= 3 then
+    chestShown.colState = 3
     EntityColor(chestClosedEnt, 215, 190, 150)
   end
 end
@@ -410,8 +431,12 @@ if flashT >= 0 then
     math.floor(AMBIENT_BASE_R + (FLASH_R - AMBIENT_BASE_R) * f),
     math.floor(AMBIENT_BASE_G + (FLASH_G - AMBIENT_BASE_G) * f),
     math.floor(AMBIENT_BASE_B + (FLASH_B - AMBIENT_BASE_B) * f))
+  ambState = 1
 else
-  AmbientLight(AMBIENT_BASE_R, AMBIENT_BASE_G, AMBIENT_BASE_B)
+  if ambState ~= 0 then
+    ambState = 0
+    AmbientLight(AMBIENT_BASE_R, AMBIENT_BASE_G, AMBIENT_BASE_B)
+  end
 end
 
 PositionCamera(cam, px, CAM_H, pz - CAM_BACK)
@@ -419,22 +444,25 @@ RotateCamera(cam, CAM_PITCH, 0, 0)
 
 RenderWorld()
 
-FillRect(0, 0, 320, 26, rgb(16, 22, 34))
-FillRect(0, 26, 320, 1, rgb(112, 92, 40))
-local hudMoney = "$" .. money
-local hudSize = #hudMoney > 5 and 1 or 2
-local hudMoneyX = 314 - 6 * hudSize * #hudMoney
-SetTextColor(rgb(255, 226, 142))
+if money ~= lastMoney then
+  lastMoney = money
+  hudMoney = "$" .. money
+  hudSize = #hudMoney > 5 and 1 or 2
+  hudMoneyX = 314 - 6 * hudSize * #hudMoney
+end
+FillRect(0, 0, 320, 26, HUD_BG)
+FillRect(0, 26, 320, 1, HUD_LINE)
+SetTextColor(HUD_MONEY)
 SetTextSize(hudSize)
 DrawString(hudMoney, hudMoneyX, 6)
 local coinX = hudMoneyX - 12
-FillCircle(coinX, 13, 8, rgb(214, 170, 62))
-DrawCircle(coinX, 13, 8, rgb(128, 96, 34))
-FillCircle(coinX - 3, 10, 3, rgb(246, 216, 126))
+FillCircle(coinX, 13, 8, COIN_FILL)
+DrawCircle(coinX, 13, 8, COIN_RIM)
+FillCircle(coinX - 3, 10, 3, COIN_HI)
 SetTextSize(1)
 
 if shadeMode > 0 then
-  SetTextColor(rgb(140, 190, 255))
+  SetTextColor(SHADE_TXT)
   DrawString(SHADE_NAME[shadeMode + 1], 6, 30)
 end
 
@@ -465,25 +493,27 @@ for i = #floats, 1, -1 do
   end
 end
 
-if (Ms or 0) < 4000 then
-  SetTextColor(rgb(210, 210, 210))
+if ms < 4000 then
+  SetTextColor(TIP_TXT)
   DrawString("stick/touch walk, blow lights", 70, 178)
   DrawString("lower-left tap / stick press: shading", 40, 192)
 end
 
 if SetZBufferEnabled then
-  FillRect(zBufTapZone[1], zBufTapZone[2], zBufTapZone[3], zBufTapZone[4], rgb(16, 22, 34))
-  DrawRect(zBufTapZone[1], zBufTapZone[2], zBufTapZone[3], zBufTapZone[4], zBufOn and rgb(120, 200, 130) or rgb(96, 96, 104))
-  SetTextColor(zBufOn and rgb(150, 255, 165) or rgb(140, 140, 148))
+  local zb = zBufTapZone
+  FillRect(zb[1], zb[2], zb[3], zb[4], HUD_BG)
+  DrawRect(zb[1], zb[2], zb[3], zb[4], zBufOn and ZBG_ON or ZBG_OFF)
+  SetTextColor(zBufOn and ZTXT_ON or ZTXT_OFF)
   SetTextSize(1)
-  DrawString("Z", zBufTapZone[1] + 8, zBufTapZone[2] + 4)
+  DrawString("Z", zb[1] + 8, zb[2] + 4)
 end
 
 if SetLightBlockMode then
-  DrawRect(blockTapZone[1], blockTapZone[2], blockTapZone[3], blockTapZone[4], rgb(96, 96, 104))
-  SetTextColor(rgb(255, 200, 120))
+  local bk = blockTapZone
+  DrawRect(bk[1], bk[2], bk[3], bk[4], BLK_BG)
+  SetTextColor(BLK_TXT)
   SetTextSize(1)
-  DrawString(blockTest == 0 and "B1" or (blockTest == 1 and "B3" or (blockTest == 2 and "B4" or "B5")), blockTapZone[1] + 6, blockTapZone[2] + 4)
+  DrawString(blockTest == 0 and "B1" or (blockTest == 1 and "B3" or (blockTest == 2 and "B4" or "B5")), bk[1] + 6, bk[2] + 4)
 end
 
 if DEBUG then

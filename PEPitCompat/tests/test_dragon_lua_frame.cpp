@@ -62,6 +62,54 @@ namespace {
 constexpr int kW = 320;
 constexpr int kH = 240;
 
+// ---- Lua line-hook counter (DRAGON_LUAHOOK=1): per-line execution +
+// C-call counts with source attribution. Structural profile: where the VM
+// spends its events, not wall time (the hook itself costs ~0.5ms/frame).
+#include <map>
+#include <array>
+struct HookKey {
+  std::string src;
+  int line;
+};
+struct HookKeyLess {
+  bool operator()(const HookKey& a, const HookKey& b) const {
+    if (a.src != b.src) return a.src < b.src;
+    return a.line < b.line;
+  }
+};
+std::map<HookKey, std::array<uint64_t, 3>, HookKeyLess> g_hookCounts;
+bool g_hookOn = false;
+// Last LINE event (src+line) = the call site for the CALL event that
+// follows (Lua pre-fills currentline for LINE, not for CALL).
+struct LastSite { std::string src; int line; } g_lastSite{"?", 0};
+
+void luaCountHook(lua_State* L, lua_Debug* ar) {
+  if (!g_hookOn) return;
+  if (ar->event == LUA_HOOKLINE) {
+    lua_getinfo(L, "Sn", ar);
+    HookKey key{ar->short_src ? ar->short_src : "?", ar->currentline};
+    g_hookCounts[key][0]++;
+    g_lastSite = {key.src, key.line};
+  } else if (ar->event == LUA_HOOKCALL) {
+    int isC = (lua_type(L, -1) == LUA_TFUNCTION) && lua_iscfunction(L, -1);
+    HookKey key{g_lastSite.src, g_lastSite.line};
+    auto& c = g_hookCounts[key];
+    c[1]++;
+    if (isC) c[2]++;
+  }
+}
+
+void dumpHookCounts(const char* path) {
+  std::ofstream out(path);
+  for (const auto& kv : g_hookCounts) {
+    out << kv.first.src << "\t" << kv.first.line << "\t" << kv.second[0]
+        << "\t" << kv.second[1] << "\t" << kv.second[2] << "\n";
+  }
+  out.close();
+  fprintf(stderr, "[dragonlua] hook counts -> %s (%zu lines)\n", path,
+          g_hookCounts.size());
+}
+
 // ---- SIGPROF sampler: grouped backtraces (phase attribution offline) ----
 constexpr int kMaxDepth = 8;
 constexpr size_t kRingSamples = 1u << 16;
@@ -201,6 +249,35 @@ TEST_CASE("dragon lua frame harness: real game runs N frames (profiling)",
   // Warmup: lazy allocs (strip buffers, xf pool, recorder, caches) + Lua
   // script compile cache.
   runFrames(40, 1000);
+
+  // Optional line-hook counting window (restored before the timed passes).
+  if (getenv("DRAGON_LUAHOOK")) {
+    g_hookCounts.clear();
+    g_hookOn = true;
+    lua_sethook(luaState, luaCountHook, LUA_MASKLINE | LUA_MASKCALL, 0);
+    runFrames(20, 500000);
+    lua_sethook(luaState, nullptr, 0, 0);
+    g_hookOn = false;
+    const char* hookOut = getenv("DRAGON_HOOK_OUT");
+    dumpHookCounts(hookOut ? hookOut : "dragon_hook_counts.txt");
+  }
+
+  // Optional walking phase: shove the player forward so the move-gated
+  // world scans, cell caches and merged rubble pass all execute.
+  if (getenv("DRAGON_WALK")) {
+    String werr;
+    for (int f = 0; f < 40; f++) {
+      werr = lua_dostring("px = px + 25", "walk");
+      blowData.ms = 700000 + (uint32_t)f * 80;
+      drawShortBlowGame(&forkText, &blowData, &werr);
+      if (!werr.isEmpty()) {
+        INFO("walk frame " << f << " error: " << werr.c_str());
+        REQUIRE(werr.isEmpty());
+      }
+      blitWorld3DFrame3D();
+    }
+    fprintf(stderr, "[dragonlua] walk phase: 40 frames OK\n");
+  }
 
   struct timespec t0, t1;
   // Pass A: normal GC + PC sampling.

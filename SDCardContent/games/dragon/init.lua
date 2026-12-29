@@ -171,6 +171,21 @@ function rgb(r, g, b)
   return ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
 end
 
+HUD_BG = rgb(16, 22, 34)
+HUD_LINE = rgb(112, 92, 40)
+HUD_MONEY = rgb(255, 226, 142)
+COIN_FILL = rgb(214, 170, 62)
+COIN_RIM = rgb(128, 96, 34)
+COIN_HI = rgb(246, 216, 126)
+SHADE_TXT = rgb(140, 190, 255)
+TIP_TXT = rgb(210, 210, 210)
+ZBG_ON = rgb(120, 200, 130)
+ZBG_OFF = rgb(96, 96, 104)
+ZTXT_ON = rgb(150, 255, 165)
+ZTXT_OFF = rgb(140, 140, 148)
+BLK_BG = rgb(96, 96, 104)
+BLK_TXT = rgb(255, 200, 120)
+
 function mul6(a0, a1, a2, a3, b0, b1, b2, b3)
   local p = a0 * b0
   local o0 = p & 0xFFFF
@@ -304,6 +319,9 @@ end
 function updateCells()
   local c0x = math.floor(px / CELL)
   local c0z = math.floor(pz / CELL)
+  if c0x == lastCCX and c0z == lastCCZ then return end
+  lastCCX = c0x
+  lastCCZ = c0z
   local ar2 = ACTIVATE_R * ACTIVATE_R
   for cz = c0z - CELL_SCAN, c0z + CELL_SCAN do
     for cx = c0x - CELL_SCAN, c0x + CELL_SCAN do
@@ -1028,27 +1046,28 @@ end
 function updateRubble()
   local c0x = math.floor(px / RUBBLE_CELL)
   local c0z = math.floor(pz / RUBBLE_CELL)
-  for cz = c0z - RUBBLE_SCAN, c0z + RUBBLE_SCAN do
-    for cx = c0x - RUBBLE_SCAN, c0x + RUBBLE_SCAN do
-      local k = cellKey(cx, cz)
-      if not rubbleRecs[k] then
-        makeRubble(cx, cz)
+  if c0x ~= lastRCX or c0z ~= lastRCZ then
+    lastRCX = c0x
+    lastRCZ = c0z
+    for cz = c0z - RUBBLE_SCAN, c0z + RUBBLE_SCAN do
+      for cx = c0x - RUBBLE_SCAN, c0x + RUBBLE_SCAN do
+        local k = cellKey(cx, cz)
+        if not rubbleRecs[k] then
+          makeRubble(cx, cz)
+        end
       end
     end
   end
   local pr2 = RUBBLE_PRUNE * RUBBLE_PRUNE
+  local n = 0
   for key, rec in pairs(rubbleRecs) do
     local dx = (rec.cx + 0.5) * RUBBLE_CELL - px
     local dz = (rec.cz + 0.5) * RUBBLE_CELL - pz
     if dx * dx + dz * dz > pr2 then
       rubbleRecs[key] = nil
-    end
-  end
-  local n = 0
-  for _, rec in pairs(rubbleRecs) do
-    if rec.kind > 0 and rec.shown == 0 and inFrustum(rec.x, 3, rec.z, -RUBBLE_ENTER) then
-      local dz = rec.z - pz
-      rec.d2 = (rec.x - px) * (rec.x - px) + dz * dz
+    elseif rec.kind > 0 and rec.shown == 0 and inFrustum(rec.x, 3, rec.z, -RUBBLE_ENTER) then
+      local rdz = rec.z - pz
+      rec.d2 = (rec.x - px) * (rec.x - px) + rdz * rdz
       n = n + 1
       rubbleCand[n] = rec
     end
