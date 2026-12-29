@@ -23,6 +23,7 @@
 
 #define BUCKET3D_COUNT 4096
 #define PLANE_BAND_SIZE 1024   // top 1024 buckets: unkeyed plane quads, painted before all scene quads
+#define SCENE_BAND3D (BUCKET3D_COUNT - PLANE_BAND_SIZE)  // bucket math bound: opaque quads sort below this
 #define DEG3D_TO_RAD 0.01745329252f
 #define RAD3D_TO_DEG 57.29577951f
 // Vertical field of view at CameraZoom 1 is 60 degrees: 0.5/tan(30deg)
@@ -284,11 +285,19 @@ static Shade3D* shade3D = nullptr;
 static int32_t shadeCount3D = 0;
 static int16_t* bucketHeads3D = nullptr;
 static int16_t* bucketRevHeads3D = nullptr;
+/* (b)2: the xf helper bucket-inserts its arena half into its own heads array
+ * (PSRAM, written only by the helper core) + its own used bitmap; the game
+ * core M2C-invalidates the array post-done and merges the bitmap with an OR
+ * (internal DRAM, coherent, done-ordered). Sequential frames never read the
+ * helper pair — w3dHelperChainsLive3D gates every walk, so stale contents are
+ * unreferenced and nobody has to clear them. */
+static int16_t* bucketHeadsHelper3D = nullptr;
 // Used-bucket bitmap (512 B internal): the bucket arrays live in PSRAM and a
 // frame fills well under a quarter of the 4096 buckets, so the chain build and
 // the raster walks skip empty buckets through this cache-resident bitmap
 // instead of paying a PSRAM miss per empty bucket.
 static uint32_t bucketUsed3D[BUCKET3D_COUNT / 32] = {0};
+static uint32_t bucketUsedHelper3D[BUCKET3D_COUNT / 32] = {0};
 static int32_t drawCount3D = 0;
 /* Face-tail split: the draw/shade arenas halve into two line-aligned halves —
  * slots [0, W3D_DRAW_HALF3D) belong to the game core, the rest to the xf
@@ -642,11 +651,12 @@ static bool ensureWorld3D() {
   shade3D = (Shade3D*)allocLeg64(sizeof(Shade3D) * WORLD3D_MAX_TRIANGLES, MALLOC_CAP_SPIRAM);
   bucketHeads3D = (int16_t*)allocLeg64(sizeof(int16_t) * BUCKET3D_COUNT, MALLOC_CAP_SPIRAM);
   bucketRevHeads3D = (int16_t*)allocLeg64(sizeof(int16_t) * BUCKET3D_COUNT, MALLOC_CAP_SPIRAM);
+  bucketHeadsHelper3D = (int16_t*)allocLeg64(sizeof(int16_t) * BUCKET3D_COUNT, MALLOC_CAP_SPIRAM);
   // A missing chain arena is not fatal: the strip loop falls back to the
   // full bucket walk for every frame.
   stripChain3D = (uint16_t*)allocLeg64((size_t)WORLD3D_MAX_TRIANGLES * STRIP3D_COUNT * sizeof(uint16_t),
                                        MALLOC_CAP_SPIRAM);
-  if (!drawList3D || !shade3D || !bucketHeads3D || !bucketRevHeads3D) {
+  if (!drawList3D || !shade3D || !bucketHeads3D || !bucketRevHeads3D || !bucketHeadsHelper3D) {
     Serial.println("engine3d: failed to allocate world memory in PSRAM!");
     return false;
   }
@@ -2484,10 +2494,34 @@ void blitWorld3DFrame3D() {
 #define w3dXfHelperRes3D (w3dSplitShared3D.res)
 #define w3dXfScratch3D (w3dSplitShared3D.scratch)
 
+/* (b)2: bucket params the game core publishes before the bucketGo give.
+ * Internal DRAM (uncached, coherent): the semaphore orders the hand-off, no
+ * cache leg. Both cores insert through ONE copy of the bucket math, so the
+ * merged two-head chain walk sees a single sort. */
+typedef struct {
+  float zLo;            // frame-wide depth low (all passes merged)
+  float bucketScale;    // 4095 / (zHi - zLo)
+  float zLoP;           // unkeyed plane-quad depth low
+  float planeBandScale; // (PLANE_BAND_SIZE - 1) / (zHiP - zLoP); 0 = planes share the scene sort
+} W3dBucketParams3D;
+static W3dBucketParams3D w3dXfParams3D;
+// Helper per-strip chain counts, precomputed at the face tail (sy[] hot) and
+// added into stripChainCnt3D post-done. Internal DRAM, done-ordered.
+static int32_t w3dXfHelperStripCnt3D[STRIP3D_COUNT];
+// True only on frames where the helper's inserts are referenced (chain build
+// + raster fallback walk bucketHeadsHelper3D); false leaves the array
+// unreferenced, so sequential/degraded frames need no clearing of it.
+static bool w3dHelperChainsLive3D = false;
+
 static bool w3dSplitXf3D = true;
 static bool w3dSplitTried3D = false;
 static SemaphoreHandle_t w3dXfStart3D = nullptr;
 static SemaphoreHandle_t w3dXfDone3D = nullptr;
+// (b)2: facesReady = helper's depth range + failure flag published; bucketGo
+// = bucket params published, insert phase starts. Both pair 1:1 every split
+// frame (the helper takes/gives them on every path, failure included).
+static SemaphoreHandle_t w3dXfFacesReady3D = nullptr;
+static SemaphoreHandle_t w3dXfBucketGo3D = nullptr;
 static QueueHandle_t w3dXfQueue3D = nullptr;
 static TaskHandle_t w3dXfTask3DHandle = nullptr;
 static ViewVertex3D* w3dXfPool3D = nullptr;
@@ -3551,6 +3585,51 @@ static void planePass3D(const XfFrameCtx3D* ctx, float* zLo, float* zHi, float* 
   }
 }
 
+/* Row span of a tri in screen rows, clamped like rasterTriPart3D's band clamp
+ * (ceil of the top vertex, floor of the bottom vertex, viewport edges) so a
+ * tri lands in a chain exactly when some part of it can paint a row of that
+ * strip; the raster entry re-checks per part, so over-inclusion is harmless. */
+static inline bool triStripRows3D(const TriDraw3D* d, int32_t* row0, int32_t* row1) {
+  int32_t ymin = d->sy[0], ymax = d->sy[0];
+  for (uint8_t k = 1; k < d->vertexCount; k++) {
+    if (d->sy[k] < ymin) ymin = d->sy[k];
+    if (d->sy[k] > ymax) ymax = d->sy[k];
+  }
+  *row0 = (ymin + 255) >> 8;
+  if (*row0 < vpT3D) *row0 = vpT3D;
+  *row1 = ymax >> 8;
+  if (*row1 >= vpB3D) *row1 = vpB3D - 1;
+  return *row0 <= *row1;
+}
+
+/* (b)2: ONE insert body for both cores — the bucket math is the old sequential
+ * walk verbatim (same clamps, same orderOff sub-banding), so a split frame
+ * sorts into exactly the buckets a serial frame would. Each core inserts
+ * through its own heads + used bitmap (no shared word, no atomics); the merge
+ * is a post-done bitmap OR plus the two-head chain walk. Within a bucket the
+ * two chains sit at the same depth, so their relative order is the same
+ * freedom the within-chain insertion order always had (opaque, z-tested). */
+static void bucketInsertDraw3D(int32_t i, int16_t* heads, uint32_t* used, const W3dBucketParams3D* p) {
+  TriDraw3D* d = &drawList3D[i];
+  int32_t bucket;
+  if (d->zBand && d->keyColor < 0) {
+    if (p->planeBandScale > 0.0f) {
+      bucket = BUCKET3D_COUNT - 1 - (int32_t)((d->zKey - p->zLoP) * p->planeBandScale);
+      if (bucket < SCENE_BAND3D) bucket = SCENE_BAND3D;
+      else if (bucket >= BUCKET3D_COUNT) bucket = BUCKET3D_COUNT - 1;
+    } else {
+      bucket = SCENE_BAND3D;
+    }
+  } else {
+    bucket = (int32_t)((d->zKey - p->zLo) * p->bucketScale) + (int32_t)d->orderOff * 32;
+    if (bucket < 0) bucket = 0;
+    else if (bucket >= SCENE_BAND3D) bucket = SCENE_BAND3D - 1;
+  }
+  d->next = heads[bucket];
+  heads[bucket] = (int16_t)i;
+  used[bucket >> 5] |= 1u << (bucket & 31);
+}
+
 static void w3dXfTaskLoop3D(void*) {
   for (;;) {
     xSemaphoreTake(w3dXfStart3D, portMAX_DELAY);
@@ -3588,15 +3667,21 @@ static void w3dXfTaskLoop3D(void*) {
           !xfCacheInvalidate3D(rpFloor64_3D(m->uvQ), rpPad64_3D(m->uvQ, (size_t)m->vertexCount * 2 * sizeof(int32_t)), "helper uvQ M2C")) { failed3D = true; break; }
       faceEntityPass3D(ei, &w3dXfCtx3D, sc, &zLo, &zHi, &out);
     }
-    /* The upper half is PSRAM this core wrote: push it out before the done
-     * signal, or core 0's bucket pass and the rp task would read stale PSRAM
-     * (core 0's rp3 C2M does not cover this core's dirty lines). On failure
-     * the counts publish as 0: the half stays unreferenced and core 0 skips
-     * the helper's entities, the same degradation as a failed xf drain. */
+    /* (b)2: strip counts ride the face tail while sy[] is cache-hot here —
+     * they need no frame z range, so they predate the bucket params. */
     if (!failed3D) {
-      if (hDraws && !xfCacheFlush3D(drawList3D + W3D_DRAW_HALF3D, (size_t)hDraws * sizeof(TriDraw3D), "helper draws C2M")) failed3D = true;
-      if (hShades && !xfCacheFlush3D(shade3D + W3D_DRAW_HALF3D, (size_t)hShades * sizeof(Shade3D), "helper shades C2M")) failed3D = true;
+      memset(w3dXfHelperStripCnt3D, 0, sizeof(w3dXfHelperStripCnt3D));
+      for (int32_t i = W3D_DRAW_HALF3D; i < W3D_DRAW_HALF3D + hDraws; i++) {
+        int32_t row0, row1;
+        if (triStripRows3D(&drawList3D[i], &row0, &row1)) {
+          for (int32_t s = row0 / H_STRIP3D, sEnd = row1 / H_STRIP3D; s <= sEnd; s++) {
+            w3dXfHelperStripCnt3D[s]++;
+          }
+        }
+      }
     }
+    /* Phase-1 publish: the depth range + failure flag the game core folds
+     * into the bucket params; the facesReady give orders its read. */
     w3dXfHelperRes3D.verts = verts;
     w3dXfHelperRes3D.culledLo = culled[0];
     w3dXfHelperRes3D.culledHi = culled[1];
@@ -3605,6 +3690,29 @@ static void w3dXfTaskLoop3D(void*) {
     w3dXfHelperRes3D.shades = failed3D ? 0 : hShades;
     w3dXfHelperRes3D.zLo = zLo;
     w3dXfHelperRes3D.zHi = zHi;
+    xSemaphoreGive(w3dXfFacesReady3D);
+    /* The game core has now published the frame's bucket params (final merged
+     * zLo/zHi + scales) and started its own half's inserts; this core runs the
+     * other half against the same params, in parallel with it. */
+    xSemaphoreTake(w3dXfBucketGo3D, portMAX_DELAY);
+    if (!failed3D) {
+      memset(bucketHeadsHelper3D, 0xFF, sizeof(int16_t) * BUCKET3D_COUNT);
+      memset(bucketUsedHelper3D, 0, sizeof(bucketUsedHelper3D));
+      for (int32_t i = W3D_DRAW_HALF3D; i < W3D_DRAW_HALF3D + hDraws; i++) {
+        bucketInsertDraw3D(i, bucketHeadsHelper3D, bucketUsedHelper3D, &w3dXfParams3D);
+      }
+      /* One C2M pass covers the face-pass writes AND the insert's next links
+       * (same lines); the done give below orders the game core's M2C legs,
+       * and the rp task shares this core's cache so it needs no leg. On
+       * failure the counts republish as failed: the half stays unreferenced
+       * and the game core skips the helper's entities, the same degradation
+       * as a failed xf drain. */
+      if (hDraws && !xfCacheFlush3D(drawList3D + W3D_DRAW_HALF3D, (size_t)hDraws * sizeof(TriDraw3D), "helper draws C2M")) failed3D = true;
+      if (hShades && !xfCacheFlush3D(shade3D + W3D_DRAW_HALF3D, (size_t)hShades * sizeof(Shade3D), "helper shades C2M")) failed3D = true;
+    }
+    w3dXfHelperRes3D.failed = failed3D ? 1 : 0;
+    w3dXfHelperRes3D.draws = failed3D ? 0 : hDraws;
+    w3dXfHelperRes3D.shades = failed3D ? 0 : hShades;
     w3dXfHelperRes3D.busyUs = (int32_t)(esp_timer_get_time() - busyT0);
     xSemaphoreGive(w3dXfDone3D);
   }
@@ -3617,8 +3725,10 @@ static bool w3dSplitReady3D() {
   w3dSplitTried3D = true;
   w3dXfStart3D = xSemaphoreCreateBinary();
   w3dXfDone3D = xSemaphoreCreateBinary();
+  w3dXfFacesReady3D = xSemaphoreCreateBinary();
+  w3dXfBucketGo3D = xSemaphoreCreateBinary();
   w3dXfQueue3D = xQueueCreate(ENTITY3D_LIMIT, sizeof(int16_t));
-  if (!w3dXfStart3D || !w3dXfDone3D || !w3dXfQueue3D) {
+  if (!w3dXfStart3D || !w3dXfDone3D || !w3dXfFacesReady3D || !w3dXfBucketGo3D || !w3dXfQueue3D) {
     Serial.println("engine3d split: semaphore/queue creation failed");
     return false;
   }
@@ -3635,36 +3745,16 @@ void setWorld3DSplitXf3D(bool enabled) {
   w3dSplitXf3D = enabled;
 }
 
-/* Row span of a tri in screen rows, clamped like rasterTriPart3D's band clamp
- * (ceil of the top vertex, floor of the bottom vertex, viewport edges) so a
- * tri lands in a chain exactly when some part of it can paint a row of that
- * strip; the raster entry re-checks per part, so over-inclusion is harmless. */
-static inline bool triStripRows3D(const TriDraw3D* d, int32_t* row0, int32_t* row1) {
-  int32_t ymin = d->sy[0], ymax = d->sy[0];
-  for (uint8_t k = 1; k < d->vertexCount; k++) {
-    if (d->sy[k] < ymin) ymin = d->sy[k];
-    if (d->sy[k] > ymax) ymax = d->sy[k];
-  }
-  *row0 = (ymin + 255) >> 8;
-  if (*row0 < vpT3D) *row0 = vpT3D;
-  *row1 = ymax >> 8;
-  if (*row1 >= vpB3D) *row1 = vpB3D - 1;
-  return *row0 <= *row1;
-}
-
-/* Pass 1 counts chain entries, pass 2 appends tri indices while walking the
- * bucket lists in painter order (buckets far->near, insertion-desc within a
- * bucket), so each chain is exactly the per-strip subsequence of the order
- * rasterBuckets3D paints. The drawCount bound keeps the total inside the
- * arena; the guard only degrades to the bucket-walk fallback if that ever
- * stops holding. Counts reset per frame. */
 /* Reverse chains (insertion order, the early-Z near->far opaque walk) and the
  * per-strip painter chains in ONE chase walk over the bucket chains. The old
  * split (rev walk + count walk + fill walk) paid the PSRAM pointer-chase cost
- * three times per frame; strip counts now arrive from the sequential bucket
- * pass in updateWorld3D. Fill order = walk order = buckets far->near,
- * within-bucket `next` order — chain contents match the old pass-2 entry for
- * entry, and the per-bucket nextRev assignment sequence is unchanged. */
+ * three times per frame; strip counts arrive from the bucket passes in
+ * updateWorld3D (this core's walk + the helper's published counts). Fill
+ * order = walk order = buckets far->near, within-bucket the game core's chain
+ * then the helper's ((b)2; both at the same depth, so their relative order is
+ * the same freedom insertion order always had) — chain contents match the old
+ * pass-2 entry for entry on sequential frames, and the per-bucket nextRev
+ * assignment sequence is unchanged. */
 static void buildRevAndStripChains3D() {
   stripChainsReady3D = false;
   uint32_t total3D = 0;
@@ -3687,20 +3777,31 @@ static void buildRevAndStripChains3D() {
       const int32_t msb = 31 - __builtin_clz(bits);
       const int32_t b = (w << 5) + msb;
       bits &= ~(1u << msb);
-      int16_t idx = bucketHeads3D[b];
       int16_t revHead = -1;
-      while (idx >= 0) {
-        drawList3D[idx].nextRev = revHead;
-        revHead = idx;
-        if (chainsOk3D) {
-          int32_t row0, row1;
-          if (triStripRows3D(&drawList3D[idx], &row0, &row1)) {
-            for (int32_t s = row0 / H_STRIP3D, sEnd = row1 / H_STRIP3D; s <= sEnd; s++) {
-              stripChain3D[stripChainCnt3D[s]++] = (uint16_t)idx;
+      /* Two-head walk (b)2: the game core's chain, then the helper's — the
+       * helper bitmap was OR-merged into bucketUsed3D post-done, so its
+       * buckets land here too. w3dHelperChainsLive3D gates the second array:
+       * on sequential/degraded frames it stays null and the helper's stale
+       * contents are never referenced (nothing has to clear them). */
+      const int16_t* headSets3D[2] = {bucketHeads3D,
+                                      w3dHelperChainsLive3D ? bucketHeadsHelper3D : nullptr};
+      for (int32_t h = 0; h < 2; h++) {
+        const int16_t* heads3D = headSets3D[h];
+        if (!heads3D) continue;
+        int16_t idx = heads3D[b];
+        while (idx >= 0) {
+          drawList3D[idx].nextRev = revHead;
+          revHead = idx;
+          if (chainsOk3D) {
+            int32_t row0, row1;
+            if (triStripRows3D(&drawList3D[idx], &row0, &row1)) {
+              for (int32_t s = row0 / H_STRIP3D, sEnd = row1 / H_STRIP3D; s <= sEnd; s++) {
+                stripChain3D[stripChainCnt3D[s]++] = (uint16_t)idx;
+              }
             }
           }
+          idx = drawList3D[idx].next;
         }
-        idx = drawList3D[idx].next;
       }
       bucketRevHeads3D[b] = revHead;
     }
@@ -3714,6 +3815,7 @@ void updateWorld3D() {
   int64_t perfSub3D = perfT0;
   drawCount3D = 0;
   shadeCount3D = 0;
+  w3dHelperChainsLive3D = false;
   int16_t camEnt = -1;
   for (int16_t i = 0; i < ENTITY3D_LIMIT; i++) {
     if (entities3D[i].inUse && !entities3D[i].hidden &&
@@ -3905,6 +4007,8 @@ void updateWorld3D() {
   FaceOut3D gameOut = {&drawCount3D, drawList3D, w3dDrawCap3D,
                        &shadeCount3D, shade3D, 0};
   int32_t helperDraws3D = 0;
+  int32_t helperVerts3D = 0;
+  int32_t drainUs3D = 0;
 
   bool splitResOk3D = false;
   int32_t faceSplitUs3D = 0;
@@ -3915,10 +4019,10 @@ void updateWorld3D() {
       xfClaimed3D[ei >> 6] |= 1ULL << (ei & 63);
       xfVerts3D += (int32_t)xfEntityPass3D(ei, ctx, xfCulled3D, w3dXfScratch3D[ei]);
     }
-    const int32_t drainUs3D = (int32_t)(esp_timer_get_time() - drainT0);
+    drainUs3D = (int32_t)(esp_timer_get_time() - drainT0);
     /* Face-pass the entities this core claimed while the helper still runs:
      * their scratch was written by this core and is final, so core 1 stays
-     * busy through the done-wait instead of idling on core 0's slowness. */
+     * busy through the facesReady wait instead of idling on core 0's slowness. */
     {
       const int64_t faceT0 = perf3DEnabled ? esp_timer_get_time() : 0;
       for (int16_t ei2 = 0; ei2 < ENTITY3D_LIMIT; ei2++) {
@@ -3928,51 +4032,22 @@ void updateWorld3D() {
       }
       if (perf3DEnabled) faceSplitUs3D = (int32_t)(esp_timer_get_time() - faceT0);
     }
-    xSemaphoreTake(w3dXfDone3D, portMAX_DELAY);
-    int32_t helperVerts3D = 0;
-    // Internal DRAM is shared directly; the done semaphore orders the read.
+    /* (b)2: the helper publishes its depth range + failure flag here, then
+     * waits for the bucket-params give instead of the frame's done — its
+     * bucket insert now runs parallel to this core's own insert below. The
+     * merge stays here because the bucket params need the full z range. */
+    xSemaphoreTake(w3dXfFacesReady3D, portMAX_DELAY);
+    // Internal DRAM is shared directly; the semaphore orders the read.
     splitResOk3D = (w3dXfHelperRes3D.failed == 0);
     if (splitResOk3D) {
       helperVerts3D = w3dXfHelperRes3D.verts;
       xfCulled3D[0] |= w3dXfHelperRes3D.culledLo;
       xfCulled3D[1] |= w3dXfHelperRes3D.culledHi;
       xfVerts3D += helperVerts3D;
-      /* This core's clean copies of the helper half date from last frame's
-       * bucket pass / raster; the helper flushed its writes C2M before the
-       * done signal, so drop the copies and refetch from PSRAM. A failed leg
-       * degrades like a failed helper: its entities are skipped this frame
-       * (helperDraws3D stays 0, the half stays unreferenced) and the split
-       * drops permanently. */
-      bool helperUsable3D = true;
-      if (w3dXfHelperRes3D.draws &&
-          !xfCacheInvalidate3D(rpFloor64_3D(drawList3D + W3D_DRAW_HALF3D),
-                               rpPad64_3D(drawList3D + W3D_DRAW_HALF3D,
-                                          (size_t)w3dXfHelperRes3D.draws * sizeof(TriDraw3D)),
-                               "split helper draws M2C"))
-        helperUsable3D = false;
-      if (helperUsable3D && w3dXfHelperRes3D.shades &&
-          !xfCacheInvalidate3D(rpFloor64_3D(shade3D + W3D_DRAW_HALF3D),
-                               rpPad64_3D(shade3D + W3D_DRAW_HALF3D,
-                                          (size_t)w3dXfHelperRes3D.shades * sizeof(Shade3D)),
-                               "split helper shades M2C"))
-        helperUsable3D = false;
-      if (helperUsable3D) {
-        helperDraws3D = w3dXfHelperRes3D.draws;
-        if (w3dXfHelperRes3D.zLo < zLo) zLo = w3dXfHelperRes3D.zLo;
-        if (w3dXfHelperRes3D.zHi > zHi) zHi = w3dXfHelperRes3D.zHi;
-      } else {
-        w3dSplitXf3D = false;
-      }
+      if (w3dXfHelperRes3D.zLo < zLo) zLo = w3dXfHelperRes3D.zLo;
+      if (w3dXfHelperRes3D.zHi > zHi) zHi = w3dXfHelperRes3D.zHi;
     } else {
       w3dSplitXf3D = false;
-    }
-    static uint32_t splitFrames3D = 0;
-    splitFrames3D++;
-    if (helperVerts3D > 0 && splitFrames3D % 240 == 3) {
-      Serial.printf("engine3d split: core1=%d/%ldus helper=%d/%ldus draws=%d queued=%d\n",
-                    (int)(xfVerts3D - helperVerts3D), (long)drainUs3D,
-                    (int)helperVerts3D, (long)w3dXfHelperRes3D.busyUs,
-                    (int)helperDraws3D, (int)xfQueuedCount3D);
     }
     if (perf3DEnabled) {
       perf3D.vertsTransformed += xfVerts3D;
@@ -4038,44 +4113,74 @@ void updateWorld3D() {
    * planes are painted before every opaque quad, and the opaque quads sort among
    * themselves in the low band. Keyed planes keep the shared sort: they must
    * composite at their depth with the geometry behind them. */
-  const int32_t sceneBand = BUCKET3D_COUNT - PLANE_BAND_SIZE;
   float planeBandScale = (zHiP > zLoP) ? (float)(PLANE_BAND_SIZE - 1) * fastRecip3D(zHiP - zLoP) : 0.0f;
+  /* (b)2: one params struct serves both roles — the hand-off copy the helper
+   * inserts its half with (same math, own heads + bitmap) and the local copy
+   * this core's walk uses. Filling it unconditionally keeps the sequential
+   * path bit-identical to the old inline walk. */
+  w3dXfParams3D.zLo = zLo;
+  w3dXfParams3D.bucketScale = bucketScale;
+  w3dXfParams3D.zLoP = zLoP;
+  w3dXfParams3D.planeBandScale = planeBandScale;
+  if (splitXf3D) xSemaphoreGive(w3dXfBucketGo3D);
   memset(stripChainCnt3D, 0, sizeof(stripChainCnt3D));
-  /* Two arena halves: the game core's [0, drawCount3D) and — when the
-   * face-tail split ran — the helper's [W3D_DRAW_HALF3D, +helperDraws3D).
-   * The gap between them is never referenced (chains hold real slot ids
-   * only), so both ranges bucket exactly as one walk used to. */
-  const int32_t bucketRange3D[2][2] = {
-    {0, drawCount3D},
-    {W3D_DRAW_HALF3D, W3D_DRAW_HALF3D + helperDraws3D}
-  };
-  for (int32_t rr = 0; rr < 2; rr++)
-  for (int32_t i = bucketRange3D[rr][0]; i < bucketRange3D[rr][1]; i++) {
-    TriDraw3D* d = &drawList3D[i];
-    int32_t bucket;
-    if (d->zBand && d->keyColor < 0) {
-      if (planeBandScale > 0.0f) {
-        bucket = BUCKET3D_COUNT - 1 - (int32_t)((d->zKey - zLoP) * planeBandScale);
-        if (bucket < sceneBand) bucket = sceneBand;
-        else if (bucket >= BUCKET3D_COUNT) bucket = BUCKET3D_COUNT - 1;
-      } else {
-        bucket = sceneBand;
-      }
-    } else {
-      bucket = (int32_t)((d->zKey - zLo) * bucketScale) + (int32_t)d->orderOff * 32;
-      if (bucket < 0) bucket = 0;
-      else if (bucket >= sceneBand) bucket = sceneBand - 1;
-    }
-    d->next = bucketHeads3D[bucket];
-    bucketHeads3D[bucket] = (int16_t)i;
-    bucketUsed3D[bucket >> 5] |= 1u << (bucket & 31);
-    // Strip counts ride this sequential pass: the sy[] reads stay cache-warm
-    // here, so the chain walk below is the frame's only PSRAM pointer chase.
+  /* This core's draws only: on split frames the helper bucket-inserts its own
+   * half in parallel (the two arena halves never share a bucket word); the
+   * gap between the halves is never referenced, so the walks compose exactly
+   * as the old two-range walk did. */
+  for (int32_t i = 0; i < drawCount3D; i++) {
+    bucketInsertDraw3D(i, bucketHeads3D, bucketUsed3D, &w3dXfParams3D);
+    // Strip counts ride this pass: the sy[] reads stay cache-warm here, so
+    // the chain walk below is the frame's only PSRAM pointer chase.
     int32_t row0, row1;
-    if (triStripRows3D(d, &row0, &row1)) {
+    if (triStripRows3D(&drawList3D[i], &row0, &row1)) {
       for (int32_t s = row0 / H_STRIP3D, sEnd = row1 / H_STRIP3D; s <= sEnd; s++) {
         stripChainCnt3D[s]++;
       }
+    }
+  }
+  if (splitXf3D) {
+    /* (b)2 phase 2: the helper's inserts + C2M legs are done-ordered. Its
+     * head array was flushed by its own core before the give — drop this
+     * core's clean copies and refetch. The helper republishes .failed if its
+     * insert phase failed, so this re-read covers both failure windows. A
+     * failed leg degrades like a failed helper: its entities are skipped this
+     * frame (the half stays unreferenced) and the split drops permanently. */
+    xSemaphoreTake(w3dXfDone3D, portMAX_DELAY);
+    bool helperUsable3D = (w3dXfHelperRes3D.failed == 0);
+    if (helperUsable3D && w3dXfHelperRes3D.draws &&
+        !xfCacheInvalidate3D(rpFloor64_3D(drawList3D + W3D_DRAW_HALF3D),
+                             rpPad64_3D(drawList3D + W3D_DRAW_HALF3D,
+                                        (size_t)w3dXfHelperRes3D.draws * sizeof(TriDraw3D)),
+                             "split helper draws M2C"))
+      helperUsable3D = false;
+    if (helperUsable3D && w3dXfHelperRes3D.shades &&
+        !xfCacheInvalidate3D(rpFloor64_3D(shade3D + W3D_DRAW_HALF3D),
+                             rpPad64_3D(shade3D + W3D_DRAW_HALF3D,
+                                        (size_t)w3dXfHelperRes3D.shades * sizeof(Shade3D)),
+                             "split helper shades M2C"))
+      helperUsable3D = false;
+    if (helperUsable3D &&
+        !xfCacheInvalidate3D(rpFloor64_3D(bucketHeadsHelper3D),
+                             rpPad64_3D(bucketHeadsHelper3D, sizeof(int16_t) * BUCKET3D_COUNT),
+                             "split helper heads M2C"))
+      helperUsable3D = false;
+    if (helperUsable3D) {
+      helperDraws3D = w3dXfHelperRes3D.draws;
+      for (int32_t s = 0; s < STRIP3D_COUNT; s++) stripChainCnt3D[s] += w3dXfHelperStripCnt3D[s];
+      // Internal DRAM bitmap: the merge is a plain OR, no cache leg.
+      for (int32_t w = 0; w < BUCKET3D_COUNT / 32; w++) bucketUsed3D[w] |= bucketUsedHelper3D[w];
+      w3dHelperChainsLive3D = true;
+    } else {
+      w3dSplitXf3D = false;
+    }
+    static uint32_t splitFrames3D = 0;
+    splitFrames3D++;
+    if (helperVerts3D > 0 && splitFrames3D % 240 == 3) {
+      Serial.printf("engine3d split: core1=%d/%ldus helper=%d/%ldus draws=%d queued=%d\n",
+                    (int)(xfVerts3D - helperVerts3D), (long)drainUs3D,
+                    (int)helperVerts3D, (long)w3dXfHelperRes3D.busyUs,
+                    (int)helperDraws3D, (int)xfQueuedCount3D);
     }
   }
   if (perf3DEnabled) {
@@ -6904,23 +7009,33 @@ static void rasterBuckets3D(int slot) {
     }
     zWrite3D[slot] = false;
     for (int32_t bucket = BUCKET3D_COUNT - 1; bucket >= 0; bucket--) {
-      int16_t idx = bucketHeads3D[bucket];
-      while (idx >= 0) {
-        TriDraw3D* d = &drawList3D[idx];
-        int16_t nextIdx = d->next;
-        if (d->keyColor >= 0) rasterTri3D(d, slot);
-        idx = nextIdx;
+      for (int32_t h = 0; h < 2; h++) {
+        const int16_t* heads3D = h == 0 ? bucketHeads3D
+                                : (w3dHelperChainsLive3D ? bucketHeadsHelper3D : nullptr);
+        if (!heads3D) continue;
+        int16_t idx = heads3D[bucket];
+        while (idx >= 0) {
+          TriDraw3D* d = &drawList3D[idx];
+          int16_t nextIdx = d->next;
+          if (d->keyColor >= 0) rasterTri3D(d, slot);
+          idx = nextIdx;
+        }
       }
     }
     return;
   }
   for (int32_t bucket = BUCKET3D_COUNT - 1; bucket >= 0; bucket--) {
-    int16_t idx = bucketHeads3D[bucket];
-    while (idx >= 0) {
-      TriDraw3D* d = &drawList3D[idx];
-      int16_t nextIdx = d->next;
-      rasterTri3D(d, slot);
-      idx = nextIdx;
+    for (int32_t h = 0; h < 2; h++) {
+      const int16_t* heads3D = h == 0 ? bucketHeads3D
+                              : (w3dHelperChainsLive3D ? bucketHeadsHelper3D : nullptr);
+      if (!heads3D) continue;
+      int16_t idx = heads3D[bucket];
+      while (idx >= 0) {
+        TriDraw3D* d = &drawList3D[idx];
+        int16_t nextIdx = d->next;
+        rasterTri3D(d, slot);
+        idx = nextIdx;
+      }
     }
   }
 }
