@@ -603,7 +603,7 @@ shadeMode = 3
 shadeBtnPrev = false
 shadeTapPrev = false
 shadeTapZone = {0, 210, 80, 30}
-zBufOn = true
+zBufOn = false
 zBufTapPrev = false
 zBufTapZone = {272, 184, 44, 20}
 blockTest = 3
@@ -656,6 +656,9 @@ if SetLightBlockMode then
   local cfg = BLOCK_TEST[blockTest + 1]
   SetLightBlockMode(cfg[1], cfg[2], cfg[3] and true or false,
                     cfg[4] and true or false, cfg[5] and true or false)
+end
+if SetZBufferEnabled then
+  SetZBufferEnabled(zBufOn)
 end
 
 function snapGrid()
