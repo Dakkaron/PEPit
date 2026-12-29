@@ -26,7 +26,6 @@ if (jb and not shadeBtnPrev) or (shadeTap and not shadeTapPrev) then
   end
   if SetShadingMode then
     if shadeMode >= 1 then
-      -- px modes: ground-only per-pixel, everything else stays vertex
       SetShadingMode(0)
       if SetEntityShadingMode and groundEnt >= 0 then
         SetEntityShadingMode(groundEnt, 2)
