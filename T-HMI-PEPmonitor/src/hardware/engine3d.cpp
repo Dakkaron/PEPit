@@ -2359,6 +2359,9 @@ void reportWorld3DFrame3D(int32_t pushUs) {
   d.sortUs -= perf3DReportBase3D.sortUs;
   d.chainUs -= perf3DReportBase3D.chainUs;
   d.texRebuildUs -= perf3DReportBase3D.texRebuildUs;
+  d.flushUs -= perf3DReportBase3D.flushUs;
+  d.invalUs -= perf3DReportBase3D.invalUs;
+  d.fillUs -= perf3DReportBase3D.fillUs;
   d.texMissUs -= perf3DReportBase3D.texMissUs;
   d.texMissCount -= perf3DReportBase3D.texMissCount;
   d.texMissBytes -= perf3DReportBase3D.texMissBytes;
@@ -2397,6 +2400,8 @@ void reportWorld3DFrame3D(int32_t pushUs) {
   Serial.printf("engine3d perf: bucket parts: billboard=%.2f plane=%.2f sort=%.2f chain=%.2f texrebuild=%.2f\n",
                 d.billboardUs / 1000.0 / f, d.planeUs / 1000.0 / f, d.sortUs / 1000.0 / f,
                 d.chainUs / 1000.0 / f, d.texRebuildUs / 1000.0 / f);
+  Serial.printf("engine3d perf: draw parts: flush=%.2f inval=%.2f fill=%.2f\n",
+                d.flushUs / 1000.0 / f, d.invalUs / 1000.0 / f, d.fillUs / 1000.0 / f);
   {
     // luaUs wraps the game-script run INCLUDING RenderWorld, while "other"
     // excludes update — report the lua part net of update so the parts sum
@@ -7015,13 +7020,15 @@ static void warnRecorderDrops3D() {
  * split never does a cross-core read-modify-write on perf3D. */
 static void drawStrip3D(int32_t strip, int slot,
                         gfx2d::Gfx2DRecorder& rec, bool recFrame, bool bgCoversBand3D,
-                        int32_t* replayUs3D, int32_t* rasterUs3D, int32_t* presentUs3D) {
+                        int32_t* fillUs3D, int32_t* replayUs3D, int32_t* rasterUs3D,
+                        int32_t* presentUs3D) {
   uint16_t* buf = selectStripBuf3D(slot);
   const int32_t y0 = strip * H_STRIP3D;
   const int32_t y1 = (y0 + H_STRIP3D > SCREEN_HEIGHT) ? SCREEN_HEIGHT : (y0 + H_STRIP3D);
   gfx2d::Target t = gfx2d::makeTarget(buf, (int16_t)SCREEN_WIDTH, (int16_t)(y1 - y0));
+  int64_t t0 = perf3DEnabled ? esp_timer_get_time() : 0;
   if (!bgCoversBand3D) gfx2d::fillScreen(t, stripBG3D);
-  int64_t t0 = 0;
+  if (perf3DEnabled) *fillUs3D += (int32_t)(esp_timer_get_time() - t0);
   // Phase 4: 2D-below-3D content replays band-clipped before the raster,
   // so 3D paints over it exactly where geometry lands.
   if (recFrame) {
@@ -7058,13 +7065,16 @@ static void drawStrip3D(int32_t strip, int slot,
  * deltas land in the caller's counters so the two-core split never does a
  * cross-core read-modify-write on perf3D. */
 static void replayStrip3D(int32_t strip, gfx2d::Gfx2DRecorder& rec,
-                          bool bgFirst3D, int32_t* replayUs3D, int32_t* presentUs3D) {
+                          bool bgFirst3D, int32_t* fillUs3D, int32_t* replayUs3D,
+                          int32_t* presentUs3D) {
   uint16_t* buf = selectStripBuf3D(w3dRastSlot3D());
   const int32_t y0 = strip * H_STRIP3D;
   const int32_t y1 = (y0 + H_STRIP3D > SCREEN_HEIGHT) ? SCREEN_HEIGHT : (y0 + H_STRIP3D);
   gfx2d::Target t = gfx2d::makeTarget(buf, (int16_t)SCREEN_WIDTH, (int16_t)(y1 - y0));
-  if (!bgFirst3D) gfx2d::fillScreen(t, stripBG3D);
   int64_t t0 = perf3DEnabled ? esp_timer_get_time() : 0;
+  if (!bgFirst3D) gfx2d::fillScreen(t, stripBG3D);
+  if (perf3DEnabled) *fillUs3D += (int32_t)(esp_timer_get_time() - t0);
+  t0 = perf3DEnabled ? esp_timer_get_time() : 0;
   gfx2d::gfxReplay(rec, t, gfx2d::GFX2D_PASS_UNDER | gfx2d::GFX2D_PASS_OVER, y0);
   if (perf3DEnabled) *replayUs3D += (int32_t)(esp_timer_get_time() - t0);
   t0 = perf3DEnabled ? esp_timer_get_time() : 0;
@@ -7104,6 +7114,8 @@ static int32_t w3dRpMode3D = 0;
 static int32_t w3dRpReplayUs3D = 0;
 static int32_t w3dRpRasterUs3D = 0;
 static int32_t w3dRpPresentUs3D = 0;
+static int32_t w3dRpFillUs3D = 0;
+static int32_t w3dRpInvalUs3D = 0;
 static int32_t w3dRpFailed3D = 0;
 
 static bool w3dRpFlushRec3D(const gfx2d::Gfx2DRecorder& rec) {
@@ -7179,6 +7191,8 @@ static void w3dRpTaskLoop3D(void*) {
     xSemaphoreTake(w3dRpStart3D, portMAX_DELAY);
     gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
     int32_t replayUs3D = 0, rasterUs3D = 0, presentUs3D = 0;
+    int32_t fillUs3D = 0, invalUs3D = 0;
+    int64_t tInv = perf3DEnabled ? esp_timer_get_time() : 0;
     w3dRpFailed3D = 0;
     if (w3dRpMode3D == 1) {
       const bool recFrame = rec.pool && rec.cmdCount > 0;
@@ -7188,27 +7202,33 @@ static void w3dRpTaskLoop3D(void*) {
       const bool bgCoversBand3D = recFrame && rec.pool[0] == gfx2d::GFX2D_OP_BG &&
                                   rec.pool[1] == gfx2d::GFX2D_LAYER_UNDER;
       if (w3dRpInvalFrame3D(rec)) {
+        if (perf3DEnabled) invalUs3D += (int32_t)(esp_timer_get_time() - tInv);
         const int slot = w3dRastSlot3D();
         zTest3D[slot] = zBufEnabled3D && stripZBuf3D[slot] != nullptr;
         for (int32_t s = 1; s < STRIP3D_COUNT; s += 2) {
           drawStrip3D(s, slot, rec, recFrame, bgCoversBand3D,
-                      &replayUs3D, &rasterUs3D, &presentUs3D);
+                      &fillUs3D, &replayUs3D, &rasterUs3D, &presentUs3D);
         }
         zTest3D[slot] = false;
       } else {
+        if (perf3DEnabled) invalUs3D += (int32_t)(esp_timer_get_time() - tInv);
         w3dRpFailed3D = 1;  // nothing rendered; the game core redoes the odd strips
       }
     } else if (w3dRpInvalRec3D(rec)) {
+      if (perf3DEnabled) invalUs3D += (int32_t)(esp_timer_get_time() - tInv);
       const bool bgFirst3D = rec.pool[0] == gfx2d::GFX2D_OP_BG;
       for (int32_t s = 1; s < STRIP3D_COUNT; s += 2) {
-        replayStrip3D(s, rec, bgFirst3D, &replayUs3D, &presentUs3D);
+        replayStrip3D(s, rec, bgFirst3D, &fillUs3D, &replayUs3D, &presentUs3D);
       }
     } else {
+      if (perf3DEnabled) invalUs3D += (int32_t)(esp_timer_get_time() - tInv);
       w3dRpFailed3D = 1;
     }
     w3dRpReplayUs3D = replayUs3D;
     w3dRpRasterUs3D = rasterUs3D;
     w3dRpPresentUs3D = presentUs3D;
+    w3dRpFillUs3D = fillUs3D;
+    w3dRpInvalUs3D = invalUs3D;
     xSemaphoreGive(w3dRpDone3D);
   }
 }
@@ -7258,9 +7278,13 @@ static void drawWorld3DStrip3D() {
   const bool bgCoversBand3D = recFrame && rec.pool[0] == gfx2d::GFX2D_OP_BG &&
                               rec.pool[1] == gfx2d::GFX2D_LAYER_UNDER;
   int32_t replayUs3D = 0, rasterUs3D = 0, presentUs3D = 0;
+  int32_t fillUs3D = 0, flushUs3D = 0, invalUs3D = 0;
 #if defined(ESP32) || defined(ESP_PLATFORM)
   bool split3D = w3dRpSplit3D && stripBufs3D[0] && stripBufs3D[1] && w3dRpReady3D();
-  if (split3D && !w3dRpFlushFrame3D(rec)) split3D = false;
+  int64_t tFlush = perf3DEnabled ? esp_timer_get_time() : 0;
+  bool flushOk3D = !split3D || w3dRpFlushFrame3D(rec);
+  if (perf3DEnabled) flushUs3D += (int32_t)(esp_timer_get_time() - tFlush);
+  if (split3D && !flushOk3D) split3D = false;
   if (split3D) {
     // Internal-DRAM static: the helper reads it after the start take, no
     // cache leg needed.
@@ -7276,7 +7300,7 @@ static void drawWorld3DStrip3D() {
 #endif
   for (int32_t s = 0; s < STRIP3D_COUNT; s += step3D) {
     drawStrip3D(s, slot, rec, recFrame, bgCoversBand3D,
-                &replayUs3D, &rasterUs3D, &presentUs3D);
+                &fillUs3D, &replayUs3D, &rasterUs3D, &presentUs3D);
   }
 #if defined(ESP32) || defined(ESP_PLATFORM)
   if (split3D) {
@@ -7287,19 +7311,24 @@ static void drawWorld3DStrip3D() {
       w3dRpSplit3D = false;
       for (int32_t s = 1; s < STRIP3D_COUNT; s += 2) {
         drawStrip3D(s, slot, rec, recFrame, bgCoversBand3D,
-                    &replayUs3D, &rasterUs3D, &presentUs3D);
+                    &fillUs3D, &replayUs3D, &rasterUs3D, &presentUs3D);
       }
     } else {
       replayUs3D += w3dRpReplayUs3D;
       rasterUs3D += w3dRpRasterUs3D;
       presentUs3D += w3dRpPresentUs3D;
     }
+    fillUs3D += w3dRpFillUs3D;
+    invalUs3D += w3dRpInvalUs3D;
   }
 #endif
   if (perf3DEnabled) {
     perf3D.replayUs += replayUs3D;
     perf3D.rasterUs += rasterUs3D;
     perf3D.presentUs += presentUs3D;
+    perf3D.fillUs += fillUs3D;
+    perf3D.flushUs += flushUs3D;
+    perf3D.invalUs += invalUs3D;
   }
   int64_t t0 = perf3DEnabled ? esp_timer_get_time() : 0;
   gfx2d::gfxBackendPresentDrain();
@@ -7321,9 +7350,13 @@ void presentRecordedFrame3D() {
   // the pre-fill is dead there regardless of the BG's layer.
   const bool bgFirst3D = rec.pool[0] == gfx2d::GFX2D_OP_BG;
   int32_t replayUs3D = 0, presentUs3D = 0;
+  int32_t fillUs3D = 0, flushUs3D = 0, invalUs3D = 0;
 #if defined(ESP32) || defined(ESP_PLATFORM)
   bool splitRp3D = w3dRpSplit3D && stripBufs3D[0] && stripBufs3D[1] && w3dRpReady3D();
-  if (splitRp3D && !w3dRpFlushRec3D(rec)) splitRp3D = false;
+  int64_t tFlush = perf3DEnabled ? esp_timer_get_time() : 0;
+  bool flushOk3D = !splitRp3D || w3dRpFlushRec3D(rec);
+  if (perf3DEnabled) flushUs3D += (int32_t)(esp_timer_get_time() - tFlush);
+  if (splitRp3D && !flushOk3D) splitRp3D = false;
   if (splitRp3D) {
     w3dRpMode3D = 0;  // 2D-only frame: the helper replays, no 3D streams
     if (xSemaphoreGive(w3dRpStart3D) != pdTRUE) {
@@ -7336,7 +7369,7 @@ void presentRecordedFrame3D() {
   const int32_t step3D = 1;
 #endif
   for (int32_t s = 0; s < STRIP3D_COUNT; s += step3D) {
-    replayStrip3D(s, rec, bgFirst3D, &replayUs3D, &presentUs3D);
+    replayStrip3D(s, rec, bgFirst3D, &fillUs3D, &replayUs3D, &presentUs3D);
   }
 #if defined(ESP32) || defined(ESP_PLATFORM)
   if (splitRp3D) {
@@ -7346,17 +7379,24 @@ void presentRecordedFrame3D() {
     if (w3dRpFailed3D) {
       w3dRpSplit3D = false;
       for (int32_t s = 1; s < STRIP3D_COUNT; s += 2) {
-        replayStrip3D(s, rec, bgFirst3D, &replayUs3D, &presentUs3D);
+        replayStrip3D(s, rec, bgFirst3D, &fillUs3D, &replayUs3D, &presentUs3D);
       }
     } else if (perf3DEnabled) {
       perf3D.replayUs += w3dRpReplayUs3D;
       perf3D.presentUs += w3dRpPresentUs3D;
+    }
+    if (perf3DEnabled) {
+      fillUs3D += w3dRpFillUs3D;
+      invalUs3D += w3dRpInvalUs3D;
     }
   }
 #endif
   if (perf3DEnabled) {
     perf3D.replayUs += replayUs3D;
     perf3D.presentUs += presentUs3D;
+    perf3D.fillUs += fillUs3D;
+    perf3D.flushUs += flushUs3D;
+    perf3D.invalUs += invalUs3D;
   }
   int64_t t0 = perf3DEnabled ? esp_timer_get_time() : 0;
   gfx2d::gfxBackendPresentDrain();

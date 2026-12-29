@@ -201,6 +201,11 @@ typedef struct {
   int32_t sortUs;        // inside the bucketUs window: bucket sort + reverse chains
   int32_t chainUs;       // inside the bucketUs window: strip chain build
   int32_t texRebuildUs;  // inside the bucketUs window: texcache rebuild
+  // draw-wall breakdown (the unattributed-gap hunt): the rp hand-off cache
+  // legs and the BG pre-fill that the replay/raster/present counters skip.
+  int32_t flushUs;        // game core: w3dRpFlushFrame3D/Rec C2M legs
+  int32_t invalUs;        // rp task: w3dRpInvalFrame3D/Rec M2C legs
+  int32_t fillUs;         // both cores: BG pre-fill into the strip buffer
   int32_t texMissUs;     // texcache memcpy misses this window
   uint32_t texMissCount; // texcache misses this window
   uint32_t texMissBytes; // bytes memcpy'd into texcache this window
