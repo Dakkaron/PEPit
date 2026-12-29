@@ -3809,7 +3809,7 @@ void updateWorld3D() {
     }
     static uint32_t splitFrames3D = 0;
     splitFrames3D++;
-    if (helperVerts3D > 0 && splitFrames3D % 240 == 3) {
+    if (perf3DEnabled && helperVerts3D > 0 && splitFrames3D % 240 == 3) {
       Serial.printf("engine3d split: core1=%d/%ldus helper=%d/%ldus draws=%d queued=%d\n",
                     (int)(xfVerts3D - helperVerts3D), (long)drainUs3D,
                     (int)helperVerts3D, (long)w3dXfHelperRes3D.busyUs,

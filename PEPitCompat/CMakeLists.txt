@@ -76,8 +76,6 @@ set(ORIGINAL_SOURCES
     src/hardware/matrix.h
     src/hardware/engine3d.cpp
     src/hardware/engine3d.hpp
-    src/hardware/pieProbe.cpp
-    src/hardware/pieProbe.hpp
     # NOTE: xpt2046.cpp is EXCLUDED — replaced by shim/touch.cpp
     src/hardware/xpt2046.h
     src/games/games.cpp

@@ -18,10 +18,7 @@
 #define ENGINE3D_TEXCACHE 1
 #endif
 #ifndef W3D_PERF_DEBUG
-#define W3D_PERF_DEBUG 1  // 1 = per-second engine3d perf breakdown on serial
-#endif
-#ifndef W3D_PIE_PROBE
-#define W3D_PIE_PROBE 1  // 1 = one-shot ESP32-S3 PIE-SIMD probe on boot serial (probe builds only; production = 0)
+#define W3D_PERF_DEBUG 0  // 0 = production (silent); 1 = per-second engine3d perf breakdown on serial
 #endif
 #ifndef W3D_LIGHT_EVERY
 #define W3D_LIGHT_EVERY 1  // retired by the W×H block mechanism (setLightBlockMode3D); kept as a dormant fallback

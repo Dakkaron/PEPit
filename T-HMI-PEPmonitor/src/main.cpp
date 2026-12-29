@@ -16,7 +16,6 @@
 
 #include "hardware/gfxHandler.hpp"
 #include "hardware/engine3d.hpp"
-#include "hardware/pieProbe.hpp"
 #include "hardware/panel.hpp"
 #include "gfx2d.hpp"
 #include "hardware/pressuresensor.h"
@@ -216,10 +215,6 @@ void setup() {
   }
   heapDumpBoot("boot-start");
   xTaskCreatePinnedToCore(bootResetReasonLogger, "bootreason", 4096, nullptr, 1, nullptr, 0);
-
-#if W3D_PIE_PROBE && defined(ESP32)
-  pieProbeRunStaged([](const char* s) { Serial.println(s); });
-#endif
 
   pinMode(PWR_EN_PIN, OUTPUT);
   digitalWrite(PWR_EN_PIN, HIGH);
