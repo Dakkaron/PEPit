@@ -179,10 +179,6 @@ COIN_RIM = rgb(128, 96, 34)
 COIN_HI = rgb(246, 216, 126)
 SHADE_TXT = rgb(140, 190, 255)
 TIP_TXT = rgb(210, 210, 210)
-ZBG_ON = rgb(120, 200, 130)
-ZBG_OFF = rgb(96, 96, 104)
-ZTXT_ON = rgb(150, 255, 165)
-ZTXT_OFF = rgb(140, 140, 148)
 BLK_BG = rgb(96, 96, 104)
 BLK_TXT = rgb(255, 200, 120)
 
@@ -603,12 +599,9 @@ shadeMode = 3
 shadeBtnPrev = false
 shadeTapPrev = false
 shadeTapZone = {0, 210, 80, 30}
-zBufOn = false
-zBufTapPrev = false
-zBufTapZone = {272, 184, 44, 20}
 blockTest = 3
 blockTapPrev = false
-blockTapZone = {276, 30, 44, 16}
+blockTapZone = {276, 30, 44, 48}
 BLOCK_TEST = {{2, 2, false, false}, {4, 4, true, false}, {4, 4, true, true}, {4, 4, true, false, true}}
 SHADE_MODE = {0, 2, 2, 2}
 SHADE_NM = {-1, 0, 1, 2}
@@ -658,7 +651,7 @@ if SetLightBlockMode then
                     cfg[4] and true or false, cfg[5] and true or false)
 end
 if SetZBufferEnabled then
-  SetZBufferEnabled(zBufOn)
+  SetZBufferEnabled(false)
 end
 
 function snapGrid()

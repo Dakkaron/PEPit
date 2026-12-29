@@ -12,7 +12,7 @@ end
 local jx, jy = GetJoystickXY()
 local tx = GetTouchX()
 local ty = GetTouchY()
-local touching = IsTouchInZone(0, 0, 320, 240) and not IsTouchInZone(240, 210, 80, 30) and not IsTouchInZone(0, 210, 80, 30) and not IsTouchInZone(zBufTapZone[1], zBufTapZone[2], zBufTapZone[3], zBufTapZone[4]) and not IsTouchInZone(blockTapZone[1], blockTapZone[2], blockTapZone[3], blockTapZone[4])
+local touching = IsTouchInZone(0, 0, 320, 240) and not IsTouchInZone(240, 210, 80, 30) and not IsTouchInZone(0, 210, 80, 30) and not IsTouchInZone(blockTapZone[1], blockTapZone[2], blockTapZone[3], blockTapZone[4])
 
 local jb = false
 if IsJoystickPresent() ~= 0 then
@@ -54,16 +54,6 @@ if (jb and not shadeBtnPrev) or (shadeTap and not shadeTapPrev) then
 end
 shadeBtnPrev = jb
 shadeTapPrev = shadeTap
-
-local zBufTap = IsTouchInZone(zBufTapZone[1], zBufTapZone[2], zBufTapZone[3], zBufTapZone[4])
-if zBufTap and not zBufTapPrev then
-  zBufOn = not zBufOn
-  if SetZBufferEnabled then
-    SetZBufferEnabled(zBufOn)
-  end
-  SerialPrintln("dragon zbuf " .. (zBufOn and "on" or "off"))
-end
-zBufTapPrev = zBufTap
 
 local blockTap = IsTouchInZone(blockTapZone[1], blockTapZone[2], blockTapZone[3], blockTapZone[4])
 if blockTap and not blockTapPrev then
@@ -499,21 +489,12 @@ if ms < 4000 then
   DrawString("lower-left tap / stick press: shading", 40, 192)
 end
 
-if SetZBufferEnabled then
-  local zb = zBufTapZone
-  FillRect(zb[1], zb[2], zb[3], zb[4], HUD_BG)
-  DrawRect(zb[1], zb[2], zb[3], zb[4], zBufOn and ZBG_ON or ZBG_OFF)
-  SetTextColor(zBufOn and ZTXT_ON or ZTXT_OFF)
-  SetTextSize(1)
-  DrawString("Z", zb[1] + 8, zb[2] + 4)
-end
-
 if SetLightBlockMode then
   local bk = blockTapZone
   DrawRect(bk[1], bk[2], bk[3], bk[4], BLK_BG)
   SetTextColor(BLK_TXT)
   SetTextSize(1)
-  DrawString(blockTest == 0 and "B1" or (blockTest == 1 and "B3" or (blockTest == 2 and "B4" or "B5")), bk[1] + 6, bk[2] + 4)
+  DrawString(blockTest == 0 and "B1" or (blockTest == 1 and "B3" or (blockTest == 2 and "B4" or "B5")), bk[1] + 6, bk[2] + 20)
 end
 
 if DEBUG then
