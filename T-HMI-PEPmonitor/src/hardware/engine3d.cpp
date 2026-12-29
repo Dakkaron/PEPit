@@ -373,20 +373,18 @@ static int32_t bandY03D[2] = {0, 0}, bandY13D[2] = {0x7FFFFFFF, 0x7FFFFFFF};
 // RenderWorld call composite into the strips too (spec 4.1 steps 3-7).
 static bool w3dFrameDeferred3D = false;
 static uint32_t stripBG3D = 0x0000;  // logical RGB565; stored panel-ordered
-/* Triple-buffered strip color pool, shared by both cores: the GDMA streams
- * straight from these (no bounce memcpy), and the state machine below keeps
- * one buffer free as a render target while the others raster or DMA. [0] is
- * mandatory; [1]/[2] missing only degrades pipelining. Host: one buffer,
- * synchronous present, no state machine. */
-static uint16_t* stripBufs3D[3] = {nullptr, nullptr, nullptr};
+/* Per-slot strip color pair (slot = hardware core, w3dRastSlot3D): each core
+ * alternates between its own two buffers — the GDMA streams straight from
+ * them (no bounce memcpy), and the pair-mate's last transfer is two strips
+ * old (~13 ms), long finished when the cursor returns, so selection never
+ * blocks. The shared 3-buffer pool's hand-off wait (own GDMA pending while
+ * the third buffer is the other core's render) is gone by construction: each
+ * slot is touched by exactly one task, so the flip needs no lock. Slots
+ * [0]/[1] = rp task (hw core 0), [2]/[3] = game core (hw core 1). Host: one
+ * buffer, synchronous present. */
+static uint16_t* stripBufs3D[4] = {nullptr, nullptr, nullptr, nullptr};
 static int32_t stripBufPoolCount3D = 0;
-#if defined(ESP32) || defined(ESP_PLATFORM)
-#define STRIP_BUF_FREE3D 0
-#define STRIP_BUF_RENDERING3D 1
-#define STRIP_BUF_IN_GDMA3D 2
-static uint8_t stripBufState3D[3] = {STRIP_BUF_FREE3D, STRIP_BUF_FREE3D, STRIP_BUF_FREE3D};
-static SemaphoreHandle_t stripBufMutex3D = nullptr;
-#endif
+static uint8_t nextStripBuf3D[2] = {0, 0};
 /* Phase 3.5 early-Z (spec 4.5): per-strip quantized view-Z, 0xFFFF = untouched.
  * zBufEnabled3D is the runtime toggle (default ON, re-armed by resetWorld3D);
  * zTest3D is only set during a strip draw. zScale/zOff normalize this frame's
@@ -6946,29 +6944,22 @@ static void rasterStripChains3D(int32_t strip, int slot) {
 // The replay split may also take an alt color buffer for the core-0 helper;
 // losing it only costs the split, never the frame.
 static bool ensureStripBufs3D(int32_t w) {
-  if (stripBufs3D[0]) return true;
+  if (stripBufs3D[2] && stripBufs3D[3]) return true;  // the game-core pair is ready
   const size_t bytes = (size_t)w * H_STRIP3D * sizeof(uint16_t);
 #if defined(ESP32) || defined(ESP_PLATFORM)
-  for (int32_t i = 0; i < 3; i++) {
+  for (int32_t i = 0; i < 4; i++) {
+    if (stripBufs3D[i]) { stripBufPoolCount3D = i + 1; continue; }
     // 64-byte alignment: GDMA alignment constraints and cache-line exactness.
     stripBufs3D[i] = (uint16_t*)heap_caps_aligned_alloc(64, bytes, MALLOC_CAP_INTERNAL);
     if (!stripBufs3D[i]) break;
     stripBufPoolCount3D = i + 1;
   }
-  if (!stripBufs3D[0]) {
+  if (!stripBufs3D[2] || !stripBufs3D[3]) {
     Serial.println("engine3d: strip buffer allocation failed");
     return false;
   }
-  if (stripBufPoolCount3D < 3) {
-    Serial.printf("engine3d: strip pool degraded to %d buffers (less pipelining)\n",
-                  (int)stripBufPoolCount3D);
-  }
-  if (!stripBufMutex3D) {
-    stripBufMutex3D = xSemaphoreCreateMutex();
-    if (!stripBufMutex3D) {
-      Serial.println("engine3d: strip buffer mutex creation failed");
-      return false;
-    }
+  if (!stripBufs3D[0] || !stripBufs3D[1]) {
+    Serial.println("engine3d: rp strip pair incomplete; replay stays single-core");
   }
 #else
   stripBufs3D[0] = (uint16_t*)heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL);
@@ -6990,41 +6981,19 @@ static bool ensureStripBufs3D(int32_t w) {
 }
 
 #if defined(ESP32) || defined(ESP_PLATFORM)
-/* Pick a pool buffer to render into. Blocks while every buffer is busy: wait
- * for the in-flight GDMA to drain, then reclaim every IN_GDMA buffer. Progress
- * is guaranteed — the selecting core just presented, so its own buffer is
- * IN_GDMA (not RENDERING) and at most one other buffer can be RENDERING,
- * leaving at least one reclaimable. A waitIdle failure still reclaims:
- * correctness over perfection; a lost strip matches the panel-fail path. */
-static uint16_t* selectStripBuf3D() {
-  for (;;) {
-    xSemaphoreTake(stripBufMutex3D, portMAX_DELAY);
-    for (int32_t i = 0; i < stripBufPoolCount3D; i++) {
-      if (stripBufState3D[i] == STRIP_BUF_FREE3D) {
-        stripBufState3D[i] = STRIP_BUF_RENDERING3D;
-        xSemaphoreGive(stripBufMutex3D);
-        return stripBufs3D[i];
-      }
-    }
-    xSemaphoreGive(stripBufMutex3D);
-    gfx2d::gfxBackendPresentWaitIdle();
-    xSemaphoreTake(stripBufMutex3D, portMAX_DELAY);
-    for (int32_t i = 0; i < stripBufPoolCount3D; i++)
-      if (stripBufState3D[i] == STRIP_BUF_IN_GDMA3D) stripBufState3D[i] = STRIP_BUF_FREE3D;
-    xSemaphoreGive(stripBufMutex3D);
-  }
-}
-
-static void markStripBufInGdma3D(uint16_t* buf) {
-  xSemaphoreTake(stripBufMutex3D, portMAX_DELAY);
-  for (int32_t i = 0; i < stripBufPoolCount3D; i++)
-    if (stripBufs3D[i] == buf && stripBufState3D[i] == STRIP_BUF_RENDERING3D)
-      stripBufState3D[i] = STRIP_BUF_IN_GDMA3D;
-  xSemaphoreGive(stripBufMutex3D);
+/* The pair-mate's GDMA is two strips old (~13 ms >> the 0.51 ms transfer),
+ * so the returned buffer is always idle — no wait, no lock (one task per
+ * slot). The frame-end drain covers the cross-frame case; a panel failure
+ * re-inits and clears the bus state, and the cursor simply keeps flipping
+ * (a lost strip matches the existing panel-fail behavior). */
+static inline uint16_t* selectStripBuf3D(int slot) {
+  uint8_t& i = nextStripBuf3D[slot];
+  uint16_t* buf = stripBufs3D[slot * 2 + i];
+  i ^= 1;
+  return buf;
 }
 #else
-static inline uint16_t* selectStripBuf3D() { return stripBufs3D[0]; }
-static inline void markStripBufInGdma3D(uint16_t*) {}
+static inline uint16_t* selectStripBuf3D(int) { return stripBufs3D[0]; }
 #endif
 
 // Recorder overflow drops ops silently (a visible glitch with no trace);
@@ -7047,7 +7016,7 @@ static void warnRecorderDrops3D() {
 static void drawStrip3D(int32_t strip, int slot,
                         gfx2d::Gfx2DRecorder& rec, bool recFrame, bool bgCoversBand3D,
                         int32_t* replayUs3D, int32_t* rasterUs3D, int32_t* presentUs3D) {
-  uint16_t* buf = selectStripBuf3D();
+  uint16_t* buf = selectStripBuf3D(slot);
   const int32_t y0 = strip * H_STRIP3D;
   const int32_t y1 = (y0 + H_STRIP3D > SCREEN_HEIGHT) ? SCREEN_HEIGHT : (y0 + H_STRIP3D);
   gfx2d::Target t = gfx2d::makeTarget(buf, (int16_t)SCREEN_WIDTH, (int16_t)(y1 - y0));
@@ -7081,7 +7050,6 @@ static void drawStrip3D(int32_t strip, int slot,
   fb3D[slot] = nullptr;  // stray writes fail loudly instead of corrupting
   t0 = perf3DEnabled ? esp_timer_get_time() : 0;
   gfx2d::gfxBackendPresentStripAsync(0, y0, SCREEN_WIDTH, y1 - y0, buf);
-  markStripBufInGdma3D(buf);
   if (perf3DEnabled) *presentUs3D += (int32_t)(esp_timer_get_time() - t0);
 }
 
@@ -7091,7 +7059,7 @@ static void drawStrip3D(int32_t strip, int slot,
  * cross-core read-modify-write on perf3D. */
 static void replayStrip3D(int32_t strip, gfx2d::Gfx2DRecorder& rec,
                           bool bgFirst3D, int32_t* replayUs3D, int32_t* presentUs3D) {
-  uint16_t* buf = selectStripBuf3D();
+  uint16_t* buf = selectStripBuf3D(w3dRastSlot3D());
   const int32_t y0 = strip * H_STRIP3D;
   const int32_t y1 = (y0 + H_STRIP3D > SCREEN_HEIGHT) ? SCREEN_HEIGHT : (y0 + H_STRIP3D);
   gfx2d::Target t = gfx2d::makeTarget(buf, (int16_t)SCREEN_WIDTH, (int16_t)(y1 - y0));
@@ -7101,7 +7069,6 @@ static void replayStrip3D(int32_t strip, gfx2d::Gfx2DRecorder& rec,
   if (perf3DEnabled) *replayUs3D += (int32_t)(esp_timer_get_time() - t0);
   t0 = perf3DEnabled ? esp_timer_get_time() : 0;
   gfx2d::gfxBackendPresentStripAsync(0, y0, SCREEN_WIDTH, y1 - y0, buf);
-  markStripBufInGdma3D(buf);
   if (perf3DEnabled) *presentUs3D += (int32_t)(esp_timer_get_time() - t0);
 }
 
@@ -7110,11 +7077,11 @@ static void replayStrip3D(int32_t strip, gfx2d::Gfx2DRecorder& rec,
  * the game core takes the even ones. The start handshake carries the frame mode
  * (w3dRpMode3D): 2D-only frames replay the recorder strips, 3D frames run the
  * full strip body (BG + UNDER/OVER replay + raster) on the helper side. Strips
- * are disjoint; the strip color buffers come from the shared triple-buffer pool
- * (stripBufs3D) under stripBufMutex3D — a core renders into a FREE buffer and
- * marks it IN_GDMA at present, so neither core can overwrite a buffer the
- * other core's GDMA is still reading (the old bounce-memcpy safety argument is
- * gone with the bounce). Depth buffers stay per-core exclusive.
+ * are disjoint; each core renders into its OWN strip-buffer pair (select by
+ * w3dRastSlot3D, flip per present) and the GDMA streams straight from it —
+ * the pair-mate's transfer is always two strips old, so selection never waits
+ * and neither core can touch a buffer the other core's GDMA reads. Depth
+ * buffers stay per-core exclusive.
  *
  * The recorder pool and tracking arrays are PSRAM written by the game core
  * during record, and the 3D frames also hand over the draw list / bucket heads
@@ -7292,7 +7259,7 @@ static void drawWorld3DStrip3D() {
                               rec.pool[1] == gfx2d::GFX2D_LAYER_UNDER;
   int32_t replayUs3D = 0, rasterUs3D = 0, presentUs3D = 0;
 #if defined(ESP32) || defined(ESP_PLATFORM)
-  bool split3D = w3dRpSplit3D && stripBufPoolCount3D >= 2 && w3dRpReady3D();
+  bool split3D = w3dRpSplit3D && stripBufs3D[0] && stripBufs3D[1] && w3dRpReady3D();
   if (split3D && !w3dRpFlushFrame3D(rec)) split3D = false;
   if (split3D) {
     // Internal-DRAM static: the helper reads it after the start take, no
@@ -7355,7 +7322,7 @@ void presentRecordedFrame3D() {
   const bool bgFirst3D = rec.pool[0] == gfx2d::GFX2D_OP_BG;
   int32_t replayUs3D = 0, presentUs3D = 0;
 #if defined(ESP32) || defined(ESP_PLATFORM)
-  bool splitRp3D = w3dRpSplit3D && stripBufPoolCount3D >= 2 && w3dRpReady3D();
+  bool splitRp3D = w3dRpSplit3D && stripBufs3D[0] && stripBufs3D[1] && w3dRpReady3D();
   if (splitRp3D && !w3dRpFlushRec3D(rec)) splitRp3D = false;
   if (splitRp3D) {
     w3dRpMode3D = 0;  // 2D-only frame: the helper replays, no 3D streams
