@@ -81,11 +81,15 @@
 /* ST7789 8080 write cycle: TWC min 66 ns (ST7789V) / 16 ns (ST7789V3) — the
  * old "450 ns" note was TRCFM (read from frame memory), not the write cycle.
  * LCD_CAM runs off PLL_F160M with the mandatory group /2 -> 80 MHz resolution;
- * I80_PCLK_HZ 40 MHz = 80/2 exactly (prescale 2), 25 ns cycle. The module ran
- * at 40-53 MHz effective on IDF 5.4.1 for weeks without an artifact report;
- * 20 MHz was the conservative floor. Fallback ladder if this ever garbles:
- * 26.7 MHz (80/3) then 20 MHz. */
-#define I80_PCLK_HZ    40000000
+ * I80_PCLK_HZ steps are 80/k: 40 (k=2), 26.7 (k=3), 20 (k=4). DEVICE VERDICT
+ * 2026-12-29: 40 MHz (25 ns cycle) corrupts the panel — image doubled and
+ * squished, colors broken, black blocks at chunk boundaries — this module
+ * does not tolerate it; 20 MHz (50 ns) is the known-good operating point and
+ * ships. The pre-upgrade "40-53 MB/s effective" was never a verified panel
+ * operating point (likely an unapplied/default prescaler regime), so it is
+ * not evidence of tolerance. 26.7 MHz (37.5 ns) is the only untested rung
+ * between the two — a gamble, one flash to test. */
+#define I80_PCLK_HZ    20000000
 #define I80_MAX_CHUNK  8192      // GDMA chunk size and bounce buffer size. 24576 cost ~97.5KB
                                  // internal (2x bounce + GDMA) at first present and starved the
                                  // BLE controller+NimBLE host on IDF 5.5.5; present is bus-bound.
