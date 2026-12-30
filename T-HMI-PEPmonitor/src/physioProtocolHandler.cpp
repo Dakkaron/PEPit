@@ -11,7 +11,6 @@
 #include <esp_timer.h>
 #include "hardware/serialHandler.h"
 #include "games/games.h"
-#include "games/gameLua.h"
 #include "constants.h"
 #include "updateHandler.h"
 #include "systemStateHandler.h"
@@ -297,7 +296,7 @@ void drawManometerModeDisplay() {
 // defers the 3D strip loop), the HUD + chrome record OVER, and
 // blitWorld3DFrame3D composites + presents every strip. The frame clear is
 // the per-strip BG fill, so no separate frame fill happens here.
-static void drawInhalationDisplayRecorded() {
+void drawInhalationDisplay() {
   gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   gfx2d::gfxRecorderReset(rec);
@@ -330,10 +329,6 @@ static void drawInhalationDisplayRecorded() {
   gfx2d::gfxRecorderReset(rec);
 }
 
-void drawInhalationDisplay() {
-  drawInhalationDisplayRecorded();
-}
-
 // gfx2d sprite mirror of the inhale/exhale icon overlay: raw-loaded (the
 // fork's 2-arg loadBmp == options 0 / mask TFT_BLACK), the 0xf81f
 // transparency key applied at blit time (== the fork's pushToSprite transp
@@ -341,16 +336,19 @@ void drawInhalationDisplay() {
 static void drawInhaleExhaleIconsRecorded(BlowData* blowData) {
   static int32_t inhaleSlot = -1;
   static int32_t exhaleSlot = -1;
-  static bool iconsLoaded = false;
-  if (!iconsLoaded) {
-    iconsLoaded = true;
-    inhaleSlot = gfx2d::gfxSpriteFindFree();
-    if (inhaleSlot >= 0) {
-      gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(inhaleSlot), INHALE_ICON_PATH, 0, 0x0000);
+  // Latch per icon only once its pixels exist: a failed load leaves the slot
+  // free (pixels still null), so retry next frame — a transient SD error must
+  // not kill the cue for the whole session.
+  if (inhaleSlot < 0) {
+    int32_t slot = gfx2d::gfxSpriteFindFree();
+    if (slot >= 0 && gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(slot), INHALE_ICON_PATH, 0, 0x0000)) {
+      inhaleSlot = slot;
     }
-    exhaleSlot = gfx2d::gfxSpriteFindFree();
-    if (exhaleSlot >= 0) {
-      gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(exhaleSlot), EXHALE_ICON_PATH, 0, 0x0000);
+  }
+  if (exhaleSlot < 0) {
+    int32_t slot = gfx2d::gfxSpriteFindFree();
+    if (slot >= 0 && gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(slot), EXHALE_ICON_PATH, 0, 0x0000)) {
+      exhaleSlot = slot;
     }
   }
   const int32_t slot = blowData->negativePressure ? inhaleSlot : exhaleSlot;
@@ -360,12 +358,12 @@ static void drawInhaleExhaleIconsRecorded(BlowData* blowData) {
                     0xf81f, 1.0f, 0, 0, -1, -1, TRANSP_MASK);
 }
 
-// Whole-frame recorder path — see drawInhalationDisplayRecorded for the
-// contract. The HUD text ops snapshot the live fork text state (size/color/
-// datum): the display code's own setTextSize/setCursor/setTextColor calls run
-// in both paths, and printShaded's recorded variant mutates no state, so the
+// Whole-frame recorder path — see drawInhalationDisplay for the contract. The
+// HUD text ops snapshot the live fork text state (size/color/datum): the
+// display code's own setTextSize/setCursor/setTextColor calls run in both
+// paths, and printShaded's recorded variant mutates no state, so the
 // snapshots equal what the legacy drawString/print would have used.
-static void drawPEPDisplayRecorded() {
+void drawPEPDisplay() {
   gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   gfx2d::gfxRecorderReset(rec);
@@ -414,14 +412,10 @@ static void drawPEPDisplayRecorded() {
   gfx2d::gfxRecorderReset(rec);
 }
 
-void drawPEPDisplay() {
-  drawPEPDisplayRecorded();
-}
-
-// Whole-frame recorder path — see drawInhalationDisplayRecorded. The mm:ss
+// Whole-frame recorder path — see drawInhalationDisplay. The mm:ss
 // timer's sequential print() pieces collapse to one string at the raw cursor
 // (L_BASELINE placement, proven pixel-identical by the manometer migration).
-static void drawTrampolineDisplayRecorded() {
+void drawTrampolineDisplay() {
   gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   gfx2d::gfxRecorderReset(rec);
@@ -447,10 +441,6 @@ static void drawTrampolineDisplayRecorded() {
   doSystemTasks();
   blitWorld3DFrame3D();
   gfx2d::gfxRecorderReset(rec);
-}
-
-void drawTrampolineDisplay() {
-  drawTrampolineDisplayRecorded();
 }
 
 static void handleLogExecutions() {
@@ -562,8 +552,6 @@ static void drawFinished() {
     winscreenTimeout = millis() + WIN_SCREEN_TIMEOUT;
     bool isUpdateStarted = false;
     while (!isUpdateStarted && millis() < winscreenTimeout) {
-      // Update modal appears SHOW_SYSTEM_UPDATE_ON_WINSCREEN_TIMEOUT after the
-      // win screen starts; with no update the restart button shows immediately.
       const bool showModal = updateAvailable && ((int32_t)(millis() - modalShowMs) >= 0);
       gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
       gfx2d::gfxRecorderReset(rec);

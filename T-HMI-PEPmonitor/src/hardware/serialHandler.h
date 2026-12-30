@@ -10,7 +10,8 @@
 #include "transport.h"
 
 struct CommandReader {
-  char buffer[16];
+  // 16 command chars + the NUL slot handleCommands writes at buffer[characterCount]
+  char buffer[17];
   uint32_t characterCount = 0;
 };
 

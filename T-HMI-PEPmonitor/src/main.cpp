@@ -35,19 +35,8 @@
 #include "hardware/joystickHandler.h"
 #include "hardware/prefsHandler.h"
 
-// [heap-dump] boot-stage heap diagnostics for the 55.03.312-1 internal-RAM OOM
-// (BLE_INIT Malloc failed / sdmmc DMA NO_MEM). Remove after root-causing.
 #ifndef PEPIT_COMPAT
 #include <esp_heap_caps.h>
-static void heapDumpBoot(const char* stage) {
-  Serial.printf("[heap-dump] %s: int_free=%u int_largest=%u psram_free=%u\n",
-                stage,
-                (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-                (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
-                (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
-}
-#else
-static inline void heapDumpBoot(const char* stage) { (void)stage; }
 #endif
 
 #define LEDC_TIMER              LEDC_TIMER_0
@@ -202,6 +191,10 @@ void setup() {
   // not 20×100ms (2s): killing the monitor with the cable plugged keeps isPlugged() true
   // and stalls the game. The small wait rescues burst output; normal output fits the
   // 1024B ring. Monitor connect/reconnect unaffected (writes succeed when ring has space).
+  // Deliberate trade: over-budget writes truncate (Transport::write ignores the short
+  // count) — the firmware never stalls on a slow host; scripts/filemanager.py tolerates
+  // truncated responses via read timeouts + retries (block resend on missing ACK,
+  // length-checked catl reads).
   Serial.setTxTimeoutMs(1);
   esp_reset_reason_t resetReason = esp_reset_reason();
   // A pio/esptool flash resets the chip over USB and leaves the ESP32-S3's
@@ -213,26 +206,22 @@ void setup() {
     Serial.println("[power] USB-flash reset: one esp_restart to clear deep-sleep state");
     esp_restart();
   }
-  heapDumpBoot("boot-start");
   xTaskCreatePinnedToCore(bootResetReasonLogger, "bootreason", 4096, nullptr, 1, nullptr, 0);
 
   pinMode(PWR_EN_PIN, OUTPUT);
   digitalWrite(PWR_EN_PIN, HIGH);
 
   getSystemUpdateAvailableStatus(); // Trigger connecting to Wifi
-  heapDumpBoot("after-wifi-trigger");
   panelInit();
   panelFillScreen(TFT_BLACK);
 
   initGfxHandler();
   gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
-  heapDumpBoot("after-gfx-recorder");
   forkText.setTextSize(2);
   if (!isSkipSplashScreen()) {
     recordSplashGreetingFrame();
     presentRecordedFrame3D();
   }
-  heapDumpBoot("after-splash");
   String errorMessage;
   initPressureSensor(&errorMessage);
   buttonPwr.attachClick(power_off);
@@ -244,9 +233,7 @@ void setup() {
 
   randomSeed(analogRead(0));
   
-  heapDumpBoot("pre-sd");
   initSD(&errorMessage);
-  heapDumpBoot("post-sd");
   checkFailWithMessage(errorMessage);
   
   panelFillScreen(TFT_BLACK);
@@ -304,9 +291,7 @@ void setup() {
   Serial.println(isJoystickPresent());
 
   Serial.println("Connecting to trampoline...");
-  heapDumpBoot("pre-ble");
   connectToTrampoline(false);
-  heapDumpBoot("post-ble");
   Serial.println("MARKER DONE");
   setSystemState(STATE_PROFILE_SELECTION);
   #ifdef INIT_MODE
