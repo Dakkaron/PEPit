@@ -149,10 +149,10 @@ void seedNativeGame(const std::filesystem::path& root, const std::string& gameDi
                     const std::string& ini, bool withAttackBmps) {
   pepit_test::writeSdFile(root, gameDir + "/gameconfig.ini", ini);
   // validateMigration existence-checks every monster imagePath; the skeleton
-  // derives anim_front/back.bmp from it, so seed the real layout.
+  // derives anim_front.bmp/back.bmp from it, so seed the real layout.
   for (const char* m : {"gfx/monsters/m0", "gfx/monsters/m1", "gfx/monsters/m3"}) {
     pepit_test::writeSdFile(root, gameDir + "/" + m + "/anim_front.bmp", makeBmp(64, 64));
-    pepit_test::writeSdFile(root, gameDir + "/" + m + "/anim_back.bmp", makeBmp(64, 64));
+    pepit_test::writeSdFile(root, gameDir + "/" + m + "/back.bmp", makeBmp(64, 64));
   }
   if (withAttackBmps) {
     pepit_test::writeSdFile(root, gameDir + "/gfx/attacks/scratch.bmp", makeBmp(64, 32));
@@ -174,6 +174,22 @@ struct ForkTextGuard {
   ~ForkTextGuard() { forkText = saved; }
 private:
   ForkTextState saved;
+};
+
+// REQUIRE aborts skip manual restore lines; the guard restores on every
+// exit path so a failing case cannot leak globals into later ones.
+struct StateGuard {
+  StateGuard() : dev(systemConfig.devServer), blow(blowData), jump(jumpData) {
+    systemConfig.devServer = false;
+  }
+  ~StateGuard() {
+    systemConfig.devServer = dev;
+    blowData = blow;
+    jumpData = jump;
+  }
+  bool dev;
+  BlowData blow;
+  JumpData jump;
 };
 
 }  // namespace
@@ -326,7 +342,7 @@ TEST_CASE("migrateMonsterGame: failure paths leave the game native and invisible
   }
 }
 
-TEST_CASE("converted monster game: init + one frame run without lua errors", "[monster-migration][smoke]") {
+TEST_CASE("converted monster game: init + one frame per lua path run without lua errors", "[monster-migration][smoke]") {
   auto root = pepit_test::makeSdRoot("monster_migrate_smoke");
   seedSkeleton(root);
   seedNativeGame(root, "games/smokeGame", NATIVE_INI, true);
@@ -342,16 +358,14 @@ TEST_CASE("converted monster game: init + one frame run without lua errors", "[m
   initGames("/games/smokeGame/", &initErr);
   REQUIRE(initErr.isEmpty());
   REQUIRE(isLuaGame());
-  const bool savedDevServer = systemConfig.devServer;
-  systemConfig.devServer = false;
-
-  BlowData savedBlowData = blowData;
-  JumpData savedJumpData = jumpData;
+  StateGuard sg;
 
   // The migration itself is a pure file transformation and the happy-path
-  // case pins its outputs; rendering the full task matrix here would only
-  // re-cover what test_lua_game_frame already covers with its own fixtures.
-  // One frame proves the converted game inits and draws without lua errors.
+  // case pins its outputs; one frame per distinct Lua path (shortblow,
+  // longblow, trampoline, menu) proves the converted game inits and draws
+  // on every script the skeleton ships — no other suite case executes the
+  // monster skeleton's safari/progression scripts. The full blow-count
+  // matrix is deliberately not re-run here.
   blowData = BlowData{};
   blowData.taskType = PROFILE_TASK_TYPE_SHORTBLOWS;
   blowData.ms = 10200;
@@ -369,7 +383,38 @@ TEST_CASE("converted monster game: init + one frame run without lua errors", "[m
   INFO("shortblow frame");
   REQUIRE(frameErr.isEmpty());
 
-  blowData = savedBlowData;
-  jumpData = savedJumpData;
-  systemConfig.devServer = savedDevServer;
+  blowData = BlowData{};
+  blowData.taskType = PROFILE_TASK_TYPE_LONGBLOWS;
+  blowData.ms = 20400;
+  blowData.blowStartMs = blowData.ms - 900;
+  blowData.blowEndMs = blowData.ms - 400;
+  blowData.targetDurationMs = 1000;
+  blowData.totalBlowCount = 4;
+  blowData.blowCount = 2;
+  blowData.lastBlowStatus = 1;
+  blowData.taskNumber = 1;
+  blowData.cycleNumber = 1;
+  blowData.totalTaskNumber = 2;
+  String longErr;
+  drawLongBlowGame(&forkText, &blowData, &longErr);
+  INFO("longblow frame");
+  REQUIRE(longErr.isEmpty());
+
+  jumpData = JumpData{};
+  jumpData.ms = 5000;
+  jumpData.msLeft = 65000;
+  jumpData.totalTime = 120000;
+  jumpData.jumpCount = 7;
+  jumpData.taskNumber = 1;
+  jumpData.cycleNumber = 1;
+  jumpData.totalTaskNumber = 2;
+  String trampErr;
+  drawTrampolineGame(&forkText, &jumpData, &trampErr);
+  INFO("trampoline frame");
+  REQUIRE(trampErr.isEmpty());
+
+  String menuErr;
+  REQUIRE(displayProgressionMenu(&forkText, &menuErr));
+  INFO("progression menu frame");
+  REQUIRE(menuErr.isEmpty());
 }
