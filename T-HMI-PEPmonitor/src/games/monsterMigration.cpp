@@ -576,6 +576,13 @@ bool writeGameConfig(const String& path, const MigrationParser& parser, String* 
     ok = writeString(file, line, errorMessage);
   }
   if (ok) {
+    // strictMode makes the skeleton's empty-data bail (init.lua error())
+    // fatal — without it the game runs on with nil PlayerMonster and spams
+    // per-frame lua errors instead of stopping with the diagnostic.
+    line = "strictMode = true\n";
+    ok = writeString(file, line, errorMessage);
+  }
+  if (ok) {
     line = "monsterCount = ";
     line.concat(parser.monsterCount);
     line += '\n';

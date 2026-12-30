@@ -174,6 +174,7 @@ TEST_CASE("migrateMonsterGame: happy path rewrites config, data files and script
 
   const std::string config = pepit_test::readSdFile(root, "games/happyGame/gameconfig.ini");
   REQUIRE(config.find("template = lua") != std::string::npos);
+  REQUIRE(config.find("strictMode = true") != std::string::npos);
   REQUIRE(config.find("name = Legacy Monsters") != std::string::npos);
   REQUIRE(config.find("prefsNamespace = game-legacy") != std::string::npos);
   REQUIRE(config.find("monsterCount = 3") != std::string::npos);
