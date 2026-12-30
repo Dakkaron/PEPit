@@ -412,6 +412,7 @@ static uint16_t* stripChain3D = nullptr;
 static uint32_t stripChainCnt3D[STRIP3D_COUNT];  // write cursor while building; end offset after
 static uint32_t stripChainOff3D[STRIP3D_COUNT];
 static bool stripChainsReady3D = false;
+static int32_t w3dHelperDraws3D = 0;
 
 /* Render viewport semantics: the projection scale stays tied to the full
  * display height and the camera axis hits the viewport center, so the
@@ -2208,6 +2209,16 @@ void resetWorld3D() {
   ambient3D[0] = 0.5f; ambient3D[1] = 0.5f; ambient3D[2] = 0.5f;
   drawCount3D = 0;
   shadeCount3D = 0;
+  stripChainsReady3D = false;
+  w3dHelperDraws3D = 0;
+  memset(stripChainCnt3D, 0, sizeof(stripChainCnt3D));
+  if (bucketHeads3D) {
+    memset(bucketHeads3D, 0xFF, sizeof(int16_t) * BUCKET3D_COUNT);
+    memset(bucketRevHeads3D, 0xFF, sizeof(int16_t) * BUCKET3D_COUNT);
+  }
+#if ENGINE3D_TEXCACHE
+  texCacheFlush3D();
+#endif
   zBufEnabled3D = true;  // spec 4.5: early-Z defaults ON, re-armed per world reset
   world3DNormalNearest3D = false;  // nm sampler bilinear default, re-armed per world reset
   setWorld3DViewport3D(0, 0, 0, 0); // viewport is a per-game setting
@@ -3596,7 +3607,16 @@ void updateWorld3D() {
       break;
     }
   }
-  if (camEnt < 0) return;
+  if (camEnt < 0) {
+    stripChainsReady3D = false;
+    w3dHelperDraws3D = 0;
+    memset(stripChainCnt3D, 0, sizeof(stripChainCnt3D));
+    if (bucketHeads3D) {
+      memset(bucketHeads3D, 0xFF, sizeof(int16_t) * BUCKET3D_COUNT);
+      memset(bucketRevHeads3D, 0xFF, sizeof(int16_t) * BUCKET3D_COUNT);
+    }
+    return;
+  }
   Camera3D* cam = &cameras3D[entities3D[camEnt].compIndex];
   if (cam->nearPlane < 0.01f) cam->nearPlane = 0.01f;
   if (cam->farPlane <= cam->nearPlane) cam->farPlane = cam->nearPlane + 100.0f;
@@ -3778,7 +3798,7 @@ void updateWorld3D() {
   w3dDrawCap3D = splitXf3D ? W3D_DRAW_HALF3D : WORLD3D_MAX_TRIANGLES;
   FaceOut3D gameOut = {&drawCount3D, drawList3D, w3dDrawCap3D,
                        &shadeCount3D, shade3D, 0};
-  int32_t helperDraws3D = 0;
+  w3dHelperDraws3D = 0;
 
   bool splitResOk3D = false;
   int32_t faceSplitUs3D = 0;
@@ -3815,7 +3835,7 @@ void updateWorld3D() {
        * bucket pass / raster; the helper flushed its writes C2M before the
        * done signal, so drop the copies and refetch from PSRAM. A failed leg
        * degrades like a failed helper: its entities are skipped this frame
-       * (helperDraws3D stays 0, the half stays unreferenced) and the split
+       * (w3dHelperDraws3D stays 0, the half stays unreferenced) and the split
        * drops permanently. */
       bool helperUsable3D = true;
       if (w3dXfHelperRes3D.draws &&
@@ -3831,7 +3851,7 @@ void updateWorld3D() {
                                "split helper shades M2C"))
         helperUsable3D = false;
       if (helperUsable3D) {
-        helperDraws3D = w3dXfHelperRes3D.draws;
+        w3dHelperDraws3D = w3dXfHelperRes3D.draws;
         if (w3dXfHelperRes3D.zLo < zLo) zLo = w3dXfHelperRes3D.zLo;
         if (w3dXfHelperRes3D.zHi > zHi) zHi = w3dXfHelperRes3D.zHi;
       } else {
@@ -3846,7 +3866,7 @@ void updateWorld3D() {
       Serial.printf("engine3d split: core1=%d/%ldus helper=%d/%ldus draws=%d queued=%d\n",
                     (int)(xfVerts3D - helperVerts3D), (long)drainUs3D,
                     (int)helperVerts3D, (long)w3dXfHelperRes3D.busyUs,
-                    (int)helperDraws3D, (int)xfQueuedCount3D);
+                    (int)w3dHelperDraws3D, (int)xfQueuedCount3D);
     }
     if (perf3DEnabled) {
       perf3D.vertsTransformed += xfVerts3D;
@@ -3916,12 +3936,12 @@ void updateWorld3D() {
   float planeBandScale = (zHiP > zLoP) ? (float)(PLANE_BAND_SIZE - 1) * fastRecip3D(zHiP - zLoP) : 0.0f;
   memset(stripChainCnt3D, 0, sizeof(stripChainCnt3D));
   /* Two arena halves: the game core's [0, drawCount3D) and — when the
-   * face-tail split ran — the helper's [W3D_DRAW_HALF3D, +helperDraws3D).
+   * face-tail split ran — the helper's [W3D_DRAW_HALF3D, +w3dHelperDraws3D).
    * The gap between them is never referenced (chains hold real slot ids
    * only), so both ranges bucket exactly as one walk used to. */
   const int32_t bucketRange3D[2][2] = {
     {0, drawCount3D},
-    {W3D_DRAW_HALF3D, W3D_DRAW_HALF3D + helperDraws3D}
+    {W3D_DRAW_HALF3D, W3D_DRAW_HALF3D + w3dHelperDraws3D}
   };
   for (int32_t rr = 0; rr < 2; rr++)
   for (int32_t i = bucketRange3D[rr][0]; i < bucketRange3D[rr][1]; i++) {
@@ -5382,17 +5402,20 @@ static bool w3dRpInvalRec3D(const gfx2d::Gfx2DRecorder& rec) {
 
 /* 3D-frame legs on top of the recorder pool: the draw list, bucket heads and
  * chain arena are PSRAM the game core writes in updateWorld3D and
- * buildRevAndStripChains3D before the give. With the face-tail split this
- * covers the game-core half only — the helper half was flushed C2M by the
- * helper itself before its done signal, and the rp task's own copies of it
- * are clean-and-current (the helper shares this core's cache), so the M2C
- * legs below need no range for it either.
+ * buildRevAndStripChains3D before the give. With the face-tail split the
+ * helper half's RECORD content was flushed C2M by the helper itself before
+ * its done signal (the rp task's copies are clean-and-current) — but the
+ * game core's bucket pass writes next/nextRev into the helper-half entries
+ * AFTER the give, so the helper-half range needs its own C2M leg below or
+ * the rp fallback would walk stale chains.
  * The chain range ends at the last strip's end offset, which is the arena total
  * once the offsets accumulated over every strip. */
 static bool w3dRpFlushFrame3D(const gfx2d::Gfx2DRecorder& rec) {
   const size_t chainBytes = (size_t)stripChainCnt3D[STRIP3D_COUNT - 1] * sizeof(uint16_t);
   return w3dRpFlushRec3D(rec) &&
          (drawCount3D == 0 || xfCacheFlush3D(drawList3D, (size_t)drawCount3D * sizeof(TriDraw3D), "rp3 drawList C2M")) &&
+         (w3dHelperDraws3D == 0 || xfCacheFlush3D(drawList3D + W3D_DRAW_HALF3D,
+             (size_t)w3dHelperDraws3D * sizeof(TriDraw3D), "rp3 helper-half C2M")) &&
          (shadeCount3D == 0 || xfCacheFlush3D(shade3D, (size_t)shadeCount3D * sizeof(Shade3D), "rp3 shade C2M")) &&
          xfCacheFlush3D(bucketHeads3D, sizeof(int16_t) * BUCKET3D_COUNT, "rp3 heads C2M") &&
          xfCacheFlush3D(bucketRevHeads3D, sizeof(int16_t) * BUCKET3D_COUNT, "rp3 revHeads C2M") &&
