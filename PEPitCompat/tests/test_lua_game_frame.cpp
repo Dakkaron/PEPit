@@ -15,6 +15,11 @@
  * mutates no fork state, so inheritance across frames could diverge) and
  * leaves a non-default datum + OVER-layer text behind, which the HUD text
  * ops snapshot — that is what the parity check exercises.
+ *
+ * Each test builds its reference in "Pass A": the frame's recorded ops (the
+ * wrappers are always-on) replayed full-frame into a vector, plus any
+ * independent raw primitives drawn over it. "Pass B" runs the production
+ * display fn — its strip-presented panel must reproduce Pass A pixel-for-pixel.
  */
 
 #include "catch_amalgamated.hpp"
@@ -83,8 +88,8 @@ std::string makeIconBmp(int w, int h) {
   for (int y = h - 1; y >= 0; y--) {
     for (int x = 0; x < w; x++) {
       const bool red = (x >= w / 4 && x < w - w / 4 && y >= h / 4 && y < h - h / 4);
-      s.push_back(red ? (char)0 : (char)0);     // B
-      s.push_back(red ? (char)0 : (char)0);     // G
+      s.push_back((char)0);                     // B
+      s.push_back((char)0);                     // G
       s.push_back(red ? (char)255 : (char)0);  // R
     }
     for (int p = w * 3; p < rowBytes; p++) s.push_back((char)0);
@@ -106,6 +111,21 @@ struct ForkTextGuard {
   ~ForkTextGuard() { forkText = saved; }
 private:
   ForkTextState saved;
+};
+
+// RAII restore of the globals the tests mutate: a failed REQUIRE throws, so
+// a manual restore after the assertions would leak state into later cases.
+struct StateGuard {
+  StateGuard() : devServer(systemConfig.devServer), blow(blowData), jump(jumpData) {}
+  ~StateGuard() {
+    systemConfig.devServer = devServer;
+    blowData = blow;
+    jumpData = jump;
+  }
+private:
+  bool devServer;
+  BlowData blow;
+  JumpData jump;
 };
 
 // The game script: clears, shapes UNDER RenderWorld, text UNDER, then text
@@ -284,11 +304,10 @@ TEST_CASE("drawPEPDisplay recorded frame (Lua game) == full-frame replay",
   REQUIRE(isLuaGame());
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
-  const bool savedDevServer = systemConfig.devServer;
+  StateGuard state;
   systemConfig.devServer = false;
 
   // INHALATIONPEP session: icons + Fertig box + the full HUD.
-  BlowData savedBlowData = blowData;
   blowData = BlowData{};
   blowData.taskType = PROFILE_TASK_TYPE_INHALATIONPEP;
   blowData.pressure = 50;
@@ -304,10 +323,6 @@ TEST_CASE("drawPEPDisplay recorded frame (Lua game) == full-frame replay",
 
   bool compared = false;
   for (int attempt = 0; attempt < 64 && !compared; attempt++) {
-    // Pass A: the frame replicated in a vector — the Lua game and the HUD
-    // helpers record (always-on), so their ops plus the chrome doSystemTasks
-    // records replay full-frame; the raw icon/Fertig references draw over it.
-    // Its pixels are what the recorded present must reproduce.
     String gameErr;
     drawInhalationBlowGame(&forkText, &blowData, &gameErr);
     REQUIRE(gameErr.isEmpty());
@@ -363,7 +378,7 @@ TEST_CASE("drawPEPDisplay recorded frame (Lua game) == full-frame replay",
 
     int sentinelPixels = 0;
     for (size_t i = 0; i < (size_t)kW * kH; i++) {
-      if (sdl_tft_buffer[i] == 0xCD) sentinelPixels++;
+      if (sdl_tft_buffer[i] == 0xCDCD) sentinelPixels++;
     }
     INFO("sentinel pixels: " << sentinelPixels);
     REQUIRE(sentinelPixels == 0);
@@ -373,9 +388,6 @@ TEST_CASE("drawPEPDisplay recorded frame (Lua game) == full-frame replay",
     compared = true;
   }
   REQUIRE(compared);
-
-  blowData = savedBlowData;
-  systemConfig.devServer = savedDevServer;
 }
 
 TEST_CASE("drawTrampolineDisplay recorded frame (Lua game) == full-frame replay",
@@ -392,11 +404,10 @@ TEST_CASE("drawTrampolineDisplay recorded frame (Lua game) == full-frame replay"
   REQUIRE(isLuaGame());
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
-  const bool savedDevServer = systemConfig.devServer;
+  StateGuard state;
   systemConfig.devServer = false;
 
   // 1:05 left of 2:00, mid-session jump count.
-  JumpData savedJumpData = jumpData;
   jumpData = JumpData{};
   jumpData.msLeft = 65000;
   jumpData.totalTime = 120000;
@@ -405,11 +416,6 @@ TEST_CASE("drawTrampolineDisplay recorded frame (Lua game) == full-frame replay"
 
   bool compared = false;
   for (int attempt = 0; attempt < 64 && !compared; attempt++) {
-    // Pass A: the frame replicated in a vector — the Lua game records (the
-    // wrappers are always-on), and the progress bar + chrome record too;
-    // their ops replay full-frame, then the count label + timer draw as raw
-    // primitives (the display records them as single L_BASELINE text ops the
-    // print pieces must match).
     String gameErr;
     drawTrampolineGame(&forkText, &jumpData, &gameErr);
     REQUIRE(gameErr.isEmpty());
@@ -471,7 +477,7 @@ TEST_CASE("drawTrampolineDisplay recorded frame (Lua game) == full-frame replay"
 
     int sentinelPixels = 0;
     for (size_t i = 0; i < (size_t)kW * kH; i++) {
-      if (sdl_tft_buffer[i] == 0xCD) sentinelPixels++;
+      if (sdl_tft_buffer[i] == 0xCDCD) sentinelPixels++;
     }
     INFO("sentinel pixels: " << sentinelPixels);
     REQUIRE(sentinelPixels == 0);
@@ -481,9 +487,6 @@ TEST_CASE("drawTrampolineDisplay recorded frame (Lua game) == full-frame replay"
     compared = true;
   }
   REQUIRE(compared);
-
-  jumpData = savedJumpData;
-  systemConfig.devServer = savedDevServer;
 }
 
 TEST_CASE("drawInhalationDisplay recorded frame (Lua game) == full-frame replay",
@@ -504,10 +507,9 @@ TEST_CASE("drawInhalationDisplay recorded frame (Lua game) == full-frame replay"
   REQUIRE(isLuaGame());
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
-  const bool savedDevServer = systemConfig.devServer;
+  StateGuard state;
   systemConfig.devServer = false;
 
-  BlowData savedBlowData = blowData;
   blowData = BlowData{};
   blowData.taskType = PROFILE_TASK_TYPE_INHALATION;
   blowData.pressure = 50;
@@ -522,9 +524,6 @@ TEST_CASE("drawInhalationDisplay recorded frame (Lua game) == full-frame replay"
 
   bool compared = false;
   for (int attempt = 0; attempt < 64 && !compared; attempt++) {
-    // Pass A: the frame replicated in a vector — the Lua game records (the
-    // wrappers are always-on), the bars + printShaded pieces + chrome record
-    // too; the whole thing replays full-frame as the reference.
     String gameErr;
     drawInhalationGame(&forkText, &blowData, &gameErr);
     REQUIRE(gameErr.isEmpty());
@@ -554,7 +553,7 @@ TEST_CASE("drawInhalationDisplay recorded frame (Lua game) == full-frame replay"
 
     int sentinelPixels = 0;
     for (size_t i = 0; i < (size_t)kW * kH; i++) {
-      if (sdl_tft_buffer[i] == 0xCD) sentinelPixels++;
+      if (sdl_tft_buffer[i] == 0xCDCD) sentinelPixels++;
     }
     INFO("sentinel pixels: " << sentinelPixels);
     REQUIRE(sentinelPixels == 0);
@@ -564,9 +563,6 @@ TEST_CASE("drawInhalationDisplay recorded frame (Lua game) == full-frame replay"
     compared = true;
   }
   REQUIRE(compared);
-
-  blowData = savedBlowData;
-  systemConfig.devServer = savedDevServer;
 }
 
 TEST_CASE("displayProgressionMenu recorded frame (Lua game) == full-frame replay",
@@ -586,14 +582,11 @@ TEST_CASE("displayProgressionMenu recorded frame (Lua game) == full-frame replay
   REQUIRE(isLuaGame());
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
-  const bool savedDevServer = systemConfig.devServer;
+  StateGuard state;
   systemConfig.devServer = false;
 
   bool compared = false;
   for (int attempt = 0; attempt < 64 && !compared; attempt++) {
-    // Pass A: the frame replicated in a vector — the menu frame records (the
-    // wrappers are always-on) and doSystemTasks records the chrome over it;
-    // the whole thing replays full-frame.
     String menuErr;
     REQUIRE(displayProgressionMenu(&forkText, &menuErr));
     REQUIRE(menuErr.isEmpty());
@@ -627,7 +620,7 @@ TEST_CASE("displayProgressionMenu recorded frame (Lua game) == full-frame replay
 
     int sentinelPixels = 0;
     for (size_t i = 0; i < (size_t)kW * kH; i++) {
-      if (sdl_tft_buffer[i] == 0xCD) sentinelPixels++;
+      if (sdl_tft_buffer[i] == 0xCDCD) sentinelPixels++;
     }
     INFO("sentinel pixels: " << sentinelPixels);
     REQUIRE(sentinelPixels == 0);
@@ -637,8 +630,6 @@ TEST_CASE("displayProgressionMenu recorded frame (Lua game) == full-frame replay
     compared = true;
   }
   REQUIRE(compared);
-
-  systemConfig.devServer = savedDevServer;
 }
 
 TEST_CASE("displayWinScreen recorded frame (Lua game) == full-frame replay",
@@ -655,14 +646,11 @@ TEST_CASE("displayWinScreen recorded frame (Lua game) == full-frame replay",
   REQUIRE(isLuaGame());
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
-  const bool savedDevServer = systemConfig.devServer;
+  StateGuard state;
   systemConfig.devServer = false;
 
   bool compared = false;
   for (int attempt = 0; attempt < 64 && !compared; attempt++) {
-    // Pass A: the frame replicated in a vector — the win-screen frame records
-    // (the wrappers are always-on) and doSystemTasks records the chrome over
-    // it; the whole thing replays full-frame.
     String winErr;
     REQUIRE(displayWinScreen(&forkText, &winErr));
     REQUIRE(winErr.isEmpty());
@@ -695,7 +683,7 @@ TEST_CASE("displayWinScreen recorded frame (Lua game) == full-frame replay",
 
     int sentinelPixels = 0;
     for (size_t i = 0; i < (size_t)kW * kH; i++) {
-      if (sdl_tft_buffer[i] == 0xCD) sentinelPixels++;
+      if (sdl_tft_buffer[i] == 0xCDCD) sentinelPixels++;
     }
     INFO("sentinel pixels: " << sentinelPixels);
     REQUIRE(sentinelPixels == 0);
@@ -705,6 +693,4 @@ TEST_CASE("displayWinScreen recorded frame (Lua game) == full-frame replay",
     compared = true;
   }
   REQUIRE(compared);
-
-  systemConfig.devServer = savedDevServer;
 }

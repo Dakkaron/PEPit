@@ -116,6 +116,15 @@ private:
   ForkTextState saved;
 };
 
+// RAII restore of systemConfig.devServer: a failed REQUIRE throws, so a manual
+// restore after the assertions would leak state into later cases.
+struct DevServerGuard {
+  DevServerGuard() : saved(systemConfig.devServer) {}
+  ~DevServerGuard() { systemConfig.devServer = saved; }
+private:
+  bool saved;
+};
+
 void seedMenuFixtures(const std::filesystem::path& root) {
   // Two visible games; the long names exercise the word-wrap stack (>13
   // chars). Logo background = 0xf81f (magenta) — the menu sprite key, so the
@@ -166,7 +175,7 @@ TEST_CASE("game selection page: recorded strip present == full-frame replay",
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
-  const bool savedDevServer = systemConfig.devServer;
+  DevServerGuard guard;
   systemConfig.devServer = false;
   REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
 
@@ -196,7 +205,7 @@ TEST_CASE("game selection page: recorded strip present == full-frame replay",
 
     int sentinelPixels = 0;
     for (size_t i = 0; i < (size_t)kMenuW * kMenuH; i++) {
-      if (sdl_tft_buffer[i] == 0xCD) sentinelPixels++;
+      if (sdl_tft_buffer[i] == 0xCDCD) sentinelPixels++;
     }
     INFO("joystickSelection " << joystickSelection << ": sentinel pixels: " << sentinelPixels);
     REQUIRE(sentinelPixels == 0);
@@ -225,7 +234,6 @@ TEST_CASE("game selection page: recorded strip present == full-frame replay",
     REQUIRE(diffs == 0);
   }
 
-  systemConfig.devServer = savedDevServer;
   gfx2d::gfx2dAppRecorderRelease();
 }
 
@@ -237,7 +245,7 @@ TEST_CASE("profile selection page: recorded strip present == full-frame replay",
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
-  const bool savedDevServer = systemConfig.devServer;
+  DevServerGuard guard;
   systemConfig.devServer = false;
   REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
 
@@ -266,7 +274,7 @@ TEST_CASE("profile selection page: recorded strip present == full-frame replay",
 
       int sentinelPixels = 0;
       for (size_t i = 0; i < (size_t)kMenuW * kMenuH; i++) {
-        if (sdl_tft_buffer[i] == 0xCD) sentinelPixels++;
+        if (sdl_tft_buffer[i] == 0xCDCD) sentinelPixels++;
       }
       INFO("status " << (int)status << " joystick " << joystickSelection
                      << ": sentinel pixels: " << sentinelPixels);
@@ -297,7 +305,6 @@ TEST_CASE("profile selection page: recorded strip present == full-frame replay",
     }
   }
 
-  systemConfig.devServer = savedDevServer;
   gfx2d::gfx2dAppRecorderRelease();
 }
 
@@ -351,7 +358,7 @@ TEST_CASE("datetime digit selector: recorded strip present == fork pixels",
 
     int sentinelPixels = 0;
     for (size_t i = 0; i < (size_t)kMenuW * kMenuH; i++) {
-      if (sdl_tft_buffer[i] == 0xCD) sentinelPixels++;
+      if (sdl_tft_buffer[i] == 0xCDCD) sentinelPixels++;
     }
     INFO("value " << value << ": sentinel pixels: " << sentinelPixels);
     REQUIRE(sentinelPixels == 0);
@@ -400,7 +407,7 @@ TEST_CASE("game description frame: recorded strip present == full-frame replay",
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
-  const bool savedDevServer = systemConfig.devServer;
+  DevServerGuard guard;
   systemConfig.devServer = false;
   REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
 
@@ -423,7 +430,7 @@ TEST_CASE("game description frame: recorded strip present == full-frame replay",
 
     int sentinelPixels = 0;
     for (size_t i = 0; i < (size_t)kMenuW * kMenuH; i++) {
-      if (sdl_tft_buffer[i] == 0xCD) sentinelPixels++;
+      if (sdl_tft_buffer[i] == 0xCDCD) sentinelPixels++;
     }
     INFO("focusedButton " << focusedButton << ": sentinel pixels: " << sentinelPixels);
     REQUIRE(sentinelPixels == 0);
@@ -452,7 +459,6 @@ TEST_CASE("game description frame: recorded strip present == full-frame replay",
     REQUIRE(diffs == 0);
   }
 
-  systemConfig.devServer = savedDevServer;
   gfx2d::gfx2dAppRecorderRelease();
 }
 
@@ -466,7 +472,7 @@ TEST_CASE("execution list frame: recorded strip present == full-frame replay",
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
-  const bool savedDevServer = systemConfig.devServer;
+  DevServerGuard guard;
   systemConfig.devServer = false;
   REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
 
@@ -500,7 +506,7 @@ TEST_CASE("execution list frame: recorded strip present == full-frame replay",
 
   int sentinelPixels = 0;
   for (size_t i = 0; i < (size_t)kMenuW * kMenuH; i++) {
-    if (sdl_tft_buffer[i] == 0xCD) sentinelPixels++;
+    if (sdl_tft_buffer[i] == 0xCDCD) sentinelPixels++;
   }
   INFO("sentinel pixels: " << sentinelPixels);
   REQUIRE(sentinelPixels == 0);
@@ -527,18 +533,12 @@ TEST_CASE("execution list frame: recorded strip present == full-frame replay",
              << firstA << " b=0x" << firstB << std::dec);
   REQUIRE(diffs == 0);
 
-  systemConfig.devServer = savedDevServer;
   gfx2d::gfx2dAppRecorderRelease();
 }
-// Win-screen tail smoke test: the unified recorder loop in drawFinished draws
-// the win image (gfx2d blit, 0x0000 key) + update modal (fillRect/text) as one
-// whole recorded frame. The legacy fork path drew the win image via drawBmpSlice
-// (tft.pushImage) and the modal via tft.*, then the spr.pushSpriteFast loops
-// overwrote them — so there is no correct legacy frame to parity against. This
-// verifies the gfx2d frame content (win image blit + modal, recorded UNDER/OVER
-// and strip-presented) equals the same content drawn with the direct gfx2d
-// primitives (keyed sprite blit / fillRect / gfxDrawString) — the kernels the
-// recorded ops replay through.
+// The legacy path's spr.pushSpriteFast loops overwrote the win image, so no
+// correct legacy frame exists to parity against — this only gates the
+// recorded gfx2d frame content against the same content drawn with direct
+// primitives.
 TEST_CASE("win screen frame content: recorded gfx2d == direct-primitive reference",
           "[gfx][winscreen][content]") {
   auto root = pepit_test::makeSdRoot("win_screen_content");
@@ -601,7 +601,7 @@ TEST_CASE("win screen frame content: recorded gfx2d == direct-primitive referenc
 
   int sentinelPixels = 0;
   for (size_t i = 0; i < (size_t)kMenuW * kMenuH; i++) {
-    if (sdl_tft_buffer[i] == 0xCD) sentinelPixels++;
+    if (sdl_tft_buffer[i] == 0xCDCD) sentinelPixels++;
   }
   INFO("sentinel pixels: " << sentinelPixels);
   REQUIRE(sentinelPixels == 0);
@@ -630,15 +630,9 @@ TEST_CASE("win screen frame content: recorded gfx2d == direct-primitive referenc
 
   gfx2d::gfx2dAppRecorderRelease();
 }
-// Rotate-screen smoke test: the unified recorder loop in displayPhysioRotateScreen
-// draws the task-change image (gfx2d blit, 0x0000 key) UNDER and the message +
-// OK button OVER as one recorded frame. The legacy fork path drew the image via
-// drawBmp (a direct tft.pushImage one-shot) that the spr.pushSpriteFast loops
-// overwrote — the image was never visible — so there is no correct legacy frame
-// to parity against. This verifies (a) the recorder fed the panel (0 sentinel),
-// (b) the image's non-key region now shows (the intentional fix), and (c) every
-// pixel outside that region — message text + OK-button geometry — equals the
-// direct-primitive reference exactly.
+// The legacy image draw was overwritten by the spr.pushSpriteFast loops, so no
+// correct legacy frame exists to parity against — this only gates recorded-
+// vs-direct gfx2d content; the image region showing through is the fix.
 TEST_CASE("rotate screen frame content: recorded gfx2d shows image, text/button == reference",
           "[gfx][rotate][content]") {
   auto root = pepit_test::makeSdRoot("rotate_screen_content");
@@ -691,16 +685,13 @@ TEST_CASE("rotate screen frame content: recorded gfx2d shows image, text/button 
   gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "OK", 245, 185, 0xFFFF, 4, TL_DATUM);
   presentRecordedFrame3D();
 
-  // (a) the recorder fed the panel.
   int sentinelPixels = 0;
   for (size_t i = 0; i < (size_t)kMenuW * kMenuH; i++) {
-    if (sdl_tft_buffer[i] == 0xCD) sentinelPixels++;
+    if (sdl_tft_buffer[i] == 0xCDCD) sentinelPixels++;
   }
   INFO("sentinel pixels: " << sentinelPixels);
   REQUIRE(sentinelPixels == 0);
 
-  // (b) the image is now visible: the BMP's green region shows through —
-  // except where the OK button (drawn OVER in both passes) covers it.
   const uint16_t fgColor = 0xE007;  // panel-order RGB565 of (0, 255, 0) == swapBytes16(0x07E0)
   int fgPixels = 0;
   for (int y = 60; y < 180; y++) {
@@ -713,9 +704,6 @@ TEST_CASE("rotate screen frame content: recorded gfx2d shows image, text/button 
   INFO("image-visible pixels checked: " << fgPixels);
   REQUIRE(fgPixels > 0);
 
-  // (c) outside the image region the recorded frame == the fork reference
-  // exactly (message + button geometry unchanged); inside it Pass B
-  // intentionally differs (the image now shows) — counted, not equated.
   int diffs = 0;
   int imageRegionDiffs = 0;
   for (int y = 0; y < kMenuH; y++) {
@@ -821,7 +809,7 @@ TEST_CASE("touch calibration frames: recorded circle == fork reference, text ren
 
     int sentinelPixels = 0;
     for (size_t i = 0; i < (size_t)kMenuW * kMenuH; i++) {
-      if (sdl_tft_buffer[i] == 0xCD) sentinelPixels++;
+      if (sdl_tft_buffer[i] == 0xCDCD) sentinelPixels++;
     }
     INFO("point " << point << " sentinel pixels: " << sentinelPixels);
     REQUIRE(sentinelPixels == 0);
@@ -865,7 +853,7 @@ TEST_CASE("touch calibration frames: recorded circle == fork reference, text ren
 
   int sentinelPixels = 0;
   for (size_t i = 0; i < (size_t)kMenuW * kMenuH; i++) {
-    if (sdl_tft_buffer[i] == 0xCD) sentinelPixels++;
+    if (sdl_tft_buffer[i] == 0xCDCD) sentinelPixels++;
   }
   INFO("done-frame sentinel pixels: " << sentinelPixels);
   REQUIRE(sentinelPixels == 0);
@@ -922,7 +910,7 @@ TEST_CASE("splash frames: greeting text, bmp blit, version parity, clear wipe",
   for (int y = 0; y < kMenuH; y++) {
     for (int x = 0; x < kMenuW; x++) {
       const uint16_t b = sdl_tft_buffer[(size_t)y * kMenuW + x];
-      if (b == 0xCD) {
+      if (b == 0xCDCD) {
         greetingSentinel++;
       } else if (b != 0x0000) {
         greetingText++;
@@ -954,7 +942,7 @@ TEST_CASE("splash frames: greeting text, bmp blit, version parity, clear wipe",
 
   int bmpSentinel = 0;
   for (size_t i = 0; i < (size_t)kMenuW * kMenuH; i++) {
-    if (sdl_tft_buffer[i] == 0xCD) bmpSentinel++;
+    if (sdl_tft_buffer[i] == 0xCDCD) bmpSentinel++;
   }
   INFO("bmp-frame sentinel: " << bmpSentinel);
   REQUIRE(bmpSentinel == 0);
@@ -971,7 +959,7 @@ TEST_CASE("splash frames: greeting text, bmp blit, version parity, clear wipe",
   int versionSentinel = 0, versionOffBmp = 0;
   for (size_t i = 0; i < (size_t)kMenuW * kMenuH; i++) {
     const uint16_t b = sdl_tft_buffer[i];
-    if (b == 0xCD) versionSentinel++;
+    if (b == 0xCDCD) versionSentinel++;
     else if (b != 0x0000 && b != 0xE007) versionOffBmp++;
   }
   INFO("version-frame sentinel: " << versionSentinel << ", off-bmp: " << versionOffBmp);
@@ -987,7 +975,7 @@ TEST_CASE("splash frames: greeting text, bmp blit, version parity, clear wipe",
 
   int versionNoBmpSentinel = 0, versionNoBmpVisible = 0;
   for (size_t i = 0; i < (size_t)kMenuW * kMenuH; i++) {
-    if (sdl_tft_buffer[i] == 0xCD) versionNoBmpSentinel++;
+    if (sdl_tft_buffer[i] == 0xCDCD) versionNoBmpSentinel++;
     else if (sdl_tft_buffer[i] != 0x0000) versionNoBmpVisible++;
   }
   INFO("version-no-bmp sentinel: " << versionNoBmpSentinel << ", visible: "
@@ -1005,7 +993,7 @@ TEST_CASE("splash frames: greeting text, bmp blit, version parity, clear wipe",
   for (int y = 0; y < kMenuH; y++) {
     for (int x = 0; x < kMenuW; x++) {
       const uint16_t b = sdl_tft_buffer[(size_t)y * kMenuW + x];
-      if (b == 0xCD) {
+      if (b == 0xCDCD) {
         versionVariantSentinel++;
       } else if (b == 0xFFFF) {
         if (y < 20 && x >= 140) versionVariantIn++;
@@ -1030,7 +1018,7 @@ TEST_CASE("splash frames: greeting text, bmp blit, version parity, clear wipe",
 
   int clearSentinel = 0, clearVisible = 0;
   for (size_t i = 0; i < (size_t)kMenuW * kMenuH; i++) {
-    if (sdl_tft_buffer[i] == 0xCD) clearSentinel++;
+    if (sdl_tft_buffer[i] == 0xCDCD) clearSentinel++;
     else if (sdl_tft_buffer[i] != 0x0000) clearVisible++;
   }
   INFO("clear-frame sentinel: " << clearSentinel << ", visible: " << clearVisible);

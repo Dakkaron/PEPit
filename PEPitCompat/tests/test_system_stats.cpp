@@ -78,8 +78,8 @@ std::string makeIconBmp(int w, int h) {
   for (int y = h - 1; y >= 0; y--) {  // bottom-up
     for (int x = 0; x < w; x++) {
       const bool red = (x >= w / 4 && x < w - w / 4 && y >= h / 4 && y < h - h / 4);
-      s.push_back(red ? (char)0 : (char)0);     // B
-      s.push_back(red ? (char)0 : (char)0);     // G
+      s.push_back((char)0);                     // B
+      s.push_back((char)0);                     // G
       s.push_back(red ? (char)255 : (char)0);  // R
     }
     for (int p = w * 3; p < rowBytes; p++) s.push_back((char)0);
@@ -101,6 +101,25 @@ struct ForkTextGuard {
   ~ForkTextGuard() { forkText = saved; }
 private:
   ForkTextState saved;
+};
+
+// RAII restore of the globals the tests mutate: a failed REQUIRE throws, so
+// a manual restore after the assertions would leak state into later cases.
+struct StateGuard {
+  StateGuard()
+      : devServer(systemConfig.devServer), blow(blowData),
+        taskType0(profileData.taskType[0]), task(currentTask) {}
+  ~StateGuard() {
+    systemConfig.devServer = devServer;
+    blowData = blow;
+    profileData.taskType[0] = taskType0;
+    currentTask = task;
+  }
+private:
+  bool devServer;
+  BlowData blow;
+  uint8_t taskType0;
+  uint32_t task;
 };
 
 void seedStatsFixtures(const std::filesystem::path& root) {
@@ -154,7 +173,7 @@ TEST_CASE("drawSystemStats recorded frame: full-frame replay == strip present",
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
-  const bool savedDevServer = systemConfig.devServer;
+  StateGuard state;
   systemConfig.devServer = false;  // pages are battery/clock; the IP page would
                                    // collide with the masked FPS region
   REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
@@ -193,7 +212,7 @@ TEST_CASE("drawSystemStats recorded frame: full-frame replay == strip present",
     // cover the frame even where no op lands).
     int sentinelPixels = 0;
     for (size_t i = 0; i < (size_t)kStatsW * kStatsH; i++) {
-      if (sdl_tft_buffer[i] == 0xCD) sentinelPixels++;
+      if (sdl_tft_buffer[i] == 0xCDCD) sentinelPixels++;
     }
     INFO("attempt " << attempt << ": sentinel pixels: " << sentinelPixels);
     REQUIRE(sentinelPixels == 0);
@@ -219,7 +238,6 @@ TEST_CASE("drawSystemStats recorded frame: full-frame replay == strip present",
   }
   REQUIRE(compared);
 
-  systemConfig.devServer = savedDevServer;
   gfx2d::gfx2dAppRecorderRelease();
 }
 
@@ -282,7 +300,7 @@ TEST_CASE("charging display frame: recorded strip present == full-frame replay",
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
-  const bool savedDevServer = systemConfig.devServer;
+  StateGuard state;
   systemConfig.devServer = false;
   REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
 
@@ -310,7 +328,7 @@ TEST_CASE("charging display frame: recorded strip present == full-frame replay",
 
     int sentinelPixels = 0;
     for (size_t i = 0; i < (size_t)kStatsW * kStatsH; i++) {
-      if (sdl_tft_buffer[i] == 0xCD) sentinelPixels++;
+      if (sdl_tft_buffer[i] == 0xCDCD) sentinelPixels++;
     }
     INFO("attempt " << attempt << ": sentinel pixels: " << sentinelPixels);
     REQUIRE(sentinelPixels == 0);
@@ -338,7 +356,6 @@ TEST_CASE("charging display frame: recorded strip present == full-frame replay",
   }
   REQUIRE(compared);
 
-  systemConfig.devServer = savedDevServer;
   gfx2d::gfx2dAppRecorderRelease();
 }
 
@@ -350,7 +367,7 @@ TEST_CASE("fullscreen message frame: recorded strip present == reference pixels"
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
-  const bool savedDevServer = systemConfig.devServer;
+  StateGuard state;
   systemConfig.devServer = false;
   // Pre-attach so the recorder pool is guaranteed before the frame runs.
   REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
@@ -392,7 +409,7 @@ TEST_CASE("fullscreen message frame: recorded strip present == reference pixels"
     // recorder would leave the 0xCD fill visible).
     int sentinelPixels = 0;
     for (size_t i = 0; i < (size_t)kStatsW * kStatsH; i++) {
-      if (sdl_tft_buffer[i] == 0xCD) sentinelPixels++;
+      if (sdl_tft_buffer[i] == 0xCDCD) sentinelPixels++;
     }
     INFO("attempt " << attempt << ": sentinel pixels: " << sentinelPixels);
     REQUIRE(sentinelPixels == 0);
@@ -420,7 +437,6 @@ TEST_CASE("fullscreen message frame: recorded strip present == reference pixels"
   }
   REQUIRE(compared);
 
-  systemConfig.devServer = savedDevServer;
   gfx2d::gfx2dAppRecorderRelease();
 }
 
@@ -432,15 +448,12 @@ TEST_CASE("drawManometerModeDisplay record path == fork dial pixels",
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
-  const bool savedDevServer = systemConfig.devServer;
+  StateGuard state;
   systemConfig.devServer = false;
   REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
 
   // Dial-branch state: LONGBLOWS task (not trampoline/inhalation), fixed
   // pressure -> deterministic needle; save/restore so later tests are clean.
-  BlowData savedBlowData = blowData;
-  uint8_t savedTaskType0 = profileData.taskType[0];
-  uint32_t savedCurrentTask = currentTask;
   profileData.taskType[0] = PROFILE_TASK_TYPE_LONGBLOWS;
   currentTask = 0;
   blowData = BlowData{};
@@ -535,10 +548,6 @@ TEST_CASE("drawManometerModeDisplay record path == fork dial pixels",
   }
   REQUIRE(compared);
 
-  blowData = savedBlowData;
-  profileData.taskType[0] = savedTaskType0;
-  currentTask = savedCurrentTask;
-  systemConfig.devServer = savedDevServer;
   gfx2d::gfx2dAppRecorderRelease();
 }
 
@@ -550,7 +559,7 @@ TEST_CASE("fullscreen multi-line message: recorded lines == fork println transcr
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
-  const bool savedDevServer = systemConfig.devServer;
+  StateGuard state;
   systemConfig.devServer = false;
   REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
 
@@ -579,13 +588,14 @@ TEST_CASE("fullscreen multi-line message: recorded lines == fork println transcr
 
   int sentinelPixels = 0;
   for (size_t i = 0; i < (size_t)kStatsW * kStatsH; i++) {
-    if (sdl_tft_buffer[i] == 0xCD) sentinelPixels++;
+    if (sdl_tft_buffer[i] == 0xCDCD) sentinelPixels++;
   }
   INFO("sentinel pixels: " << sentinelPixels);
   REQUIRE(sentinelPixels == 0);
 
-  // Compare below the chrome band only: the chrome (doSystemTasks) is gated
-  // by the blink-window test above, and its FPS text drifts between calls.
+  // Compare below the chrome band only: single-shot call (no blink retry),
+  // and the chrome's clock/FPS text drifts between building the reference and
+  // this frame — only the message region below it is gated.
   int diffs = 0;
   int firstX = -1, firstY = -1;
   for (int y = 26; y < kStatsH; y++) {
@@ -618,7 +628,6 @@ TEST_CASE("fullscreen multi-line message: recorded lines == fork println transcr
   REQUIRE(line2 > 0);
   REQUIRE(between == 0);  // the empty middle line draws nothing
 
-  systemConfig.devServer = savedDevServer;
   gfx2d::gfx2dAppRecorderRelease();
 }
 
@@ -665,7 +674,7 @@ TEST_CASE("drawProgressBar: unclamped overshoot fill + zero-percent drop == refe
 
   int sentinelPixels = 0;
   for (size_t i = 0; i < (size_t)kStatsW * kStatsH; i++) {
-    if (sdl_tft_buffer[i] == 0xCD) sentinelPixels++;
+    if (sdl_tft_buffer[i] == 0xCDCD) sentinelPixels++;
   }
   INFO("sentinel pixels: " << sentinelPixels);
   REQUIRE(sentinelPixels == 0);

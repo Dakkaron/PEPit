@@ -128,6 +128,21 @@ private:
   ForkTextState saved;
 };
 
+// RAII restore of the globals the tests mutate: a failed REQUIRE throws, so
+// a manual restore after the assertions would leak state into later cases.
+struct StateGuard {
+  StateGuard() : devServer(systemConfig.devServer), blow(blowData), jump(jumpData) {}
+  ~StateGuard() {
+    systemConfig.devServer = devServer;
+    blowData = blow;
+    jumpData = jump;
+  }
+private:
+  bool devServer;
+  BlowData blow;
+  JumpData jump;
+};
+
 void seedChromeFixtures(const std::filesystem::path& root) {
   const std::string icon = makeBlockBmp(16, 16, 255, 0, 0);
   for (const char* p : {"gfx/battery_low.bmp", "gfx/battery_half.bmp",
@@ -232,7 +247,7 @@ bool recordedPass(void (*drawFn)(), uint32_t m0, uint32_t m1,
   if (!blinkWindowOk(m0, m1)) return false;
   int sentinelPixels = 0;
   for (size_t i = 0; i < (size_t)kW * kH; i++) {
-    if (sdl_tft_buffer[i] == 0xCD) sentinelPixels++;
+    if (sdl_tft_buffer[i] == 0xCDCD) sentinelPixels++;
   }
   INFO("sentinel pixels: " << sentinelPixels);
   REQUIRE(sentinelPixels == 0);
@@ -280,10 +295,9 @@ TEST_CASE("drawPEPDisplay recorded frame (race game, long blows) == full-frame r
   REQUIRE(!isLuaGame());
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
-  const bool savedDevServer = systemConfig.devServer;
+  StateGuard state;
   systemConfig.devServer = false;
 
-  BlowData savedBlowData = blowData;
   blowData = BlowData{};
   blowData.taskType = PROFILE_TASK_TYPE_LONGBLOWS;
   blowData.pressure = 50;
@@ -329,9 +343,6 @@ TEST_CASE("drawPEPDisplay recorded frame (race game, long blows) == full-frame r
                             "full-frame replay vs recorded strip-present (race long)");
   }
   REQUIRE(compared);
-
-  blowData = savedBlowData;
-  systemConfig.devServer = savedDevServer;
 }
 
 TEST_CASE("drawPEPDisplay recorded frame (race game, short blows) == full-frame replay",
@@ -346,10 +357,9 @@ TEST_CASE("drawPEPDisplay recorded frame (race game, short blows) == full-frame 
   REQUIRE(err.isEmpty());
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
-  const bool savedDevServer = systemConfig.devServer;
+  StateGuard state;
   systemConfig.devServer = false;
 
-  BlowData savedBlowData = blowData;
   blowData = BlowData{};
   blowData.taskType = PROFILE_TASK_TYPE_SHORTBLOWS;
   blowData.pressure = 50;
@@ -384,9 +394,6 @@ TEST_CASE("drawPEPDisplay recorded frame (race game, short blows) == full-frame 
                             "full-frame replay vs recorded strip-present (race pitstop)");
   }
   REQUIRE(compared);
-
-  blowData = savedBlowData;
-  systemConfig.devServer = savedDevServer;
 }
 
 TEST_CASE("drawTrampolineDisplay recorded frame (race game) == full-frame replay",
@@ -401,10 +408,9 @@ TEST_CASE("drawTrampolineDisplay recorded frame (race game) == full-frame replay
   REQUIRE(err.isEmpty());
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
-  const bool savedDevServer = systemConfig.devServer;
+  StateGuard state;
   systemConfig.devServer = false;
 
-  JumpData savedJumpData = jumpData;
   jumpData = JumpData{};
   jumpData.msLeft = 65000;
   jumpData.totalTime = 120000;
@@ -474,7 +480,4 @@ TEST_CASE("drawTrampolineDisplay recorded frame (race game) == full-frame replay
                             "full-frame replay vs recorded strip-present (race nitro)");
   }
   REQUIRE(compared);
-
-  jumpData = savedJumpData;
-  systemConfig.devServer = savedDevServer;
 }

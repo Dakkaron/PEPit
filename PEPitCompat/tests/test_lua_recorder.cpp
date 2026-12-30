@@ -95,13 +95,26 @@ private:
 void compare(const std::vector<uint16_t>& a, const std::vector<uint16_t>& b,
              const char* what) {
   REQUIRE(a.size() == b.size());
+  size_t diffs = 0;
+  int firstX = -1, firstY = -1;
+  uint16_t av = 0, bv = 0;
   for (size_t i = 0; i < a.size(); i++) {
     if (a[i] != b[i]) {
-      INFO("first diff at pixel " << i << " (x=" << (i % kW) << ", y=" << (i / kW)
-           << "): direct=0x" << std::hex << a[i] << " replay=0x" << b[i] << std::dec);
-      REQUIRE(a[i] == b[i]);
+      if (diffs == 0) {
+        firstX = (int)(i % kW);
+        firstY = (int)(i / kW);
+        av = a[i];
+        bv = b[i];
+      }
+      diffs++;
     }
   }
+  if (diffs != 0) {
+    INFO("first diff at (" << firstX << "," << firstY << "): direct=0x" << std::hex
+         << av << " replay=0x" << bv << std::dec);
+    INFO(what << " differing pixels: " << diffs << " / " << a.size());
+  }
+  REQUIRE(diffs == 0);
   SUCCEED(what);
 }
 
@@ -345,6 +358,9 @@ TEST_CASE("lua recorder: native Mode7/Race op parity (full-frame + band-clipped)
 TEST_CASE("lua framework: blow/jump globals are set directly with stable types",
           "[lua][blowdata]") {
   initLua();
+  // Earlier cases may have fed the blow/jump globals; the first-frame delta
+  // assertions below need the process-wide statics pristine.
+  luaResetBlowJumpTiming();
 
   auto globalIsBool = [](const char* n, bool v) {
     lua_getglobal(luaState, n);

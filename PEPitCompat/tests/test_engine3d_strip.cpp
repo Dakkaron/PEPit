@@ -10,8 +10,9 @@
  * double-buffered pipeline; drawWorld3D is strip-only now.)
  *
  * Second case: ground-only scene (single depth layer). Third: z-fighting
- * probe — a second coplanar ground quad (equal depth; the painter resolves
- * ties by bucket LIFO order, early-Z by strict-test + insertion-order walk).
+ * probe — a second coplanar ground quad with a distinct tint, so a tie
+ * resolution that diverges from the painter's bucket LIFO / early-Z strict
+ * test would show; both pin the first-inserted quad (byte-identical).
  */
 
 #include <catch_amalgamated.hpp>
@@ -111,14 +112,23 @@ TEST_CASE("engine3d strip stream: z-fighting probe (coplanar ground quads)", "[s
     WorldResetGuard resetGuard;
     dragon_scene::seedSd("engine3d_strip_zfight");
     dragon_scene::buildDragonScene(false);
+    // Pin the shading mode the tint probe needs: vertex shading folds the
+    // entity color into the plane texels (per-pixel shading ignores it), and
+    // an explicitly-run fillbench case would otherwise leave PERPIXEL armed.
+    setShadingMode3D(SHADING3D_VERTEX);
 
     // Second unkeyed plane quad at the same height: equal per-pixel depth.
+    // The green tint makes the tie observable — painter (bucket LIFO,
+    // last-drawn-wins) and early-Z (insertion-order walk, strict test) both
+    // resolve the tie to the first-inserted quad, so both frames must show
+    // ground1; a divergent tie-break would paint green ground2 pixels.
     int16_t texGround = loadTexture3D(String("/gfx/ground.bmp"));
     REQUIRE(texGround >= 0);
     int16_t ground2 = createPlane3D(texGround, -1, true, 400);
     REQUIRE(ground2 >= 0);
     scaleEntity3D(ground2, 64, 1, 64);
     positionEntity3D(ground2, 0, 0, 0);
+    entityColor3D(ground2, 0, 255, 0);
 
     std::vector<uint16_t> painter = captureStrip(false);
     std::vector<uint16_t> earlyZ = captureStrip(true);

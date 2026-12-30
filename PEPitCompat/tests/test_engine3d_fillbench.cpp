@@ -108,7 +108,7 @@ TEST_CASE("engine3d fillbench: B5 (2-iter NR) vs per-pixel reference full-frame 
                st.chN ? (double)st.chSum / st.chN : 0.0);
         fflush(stdout);
         CHECK(st.maxCh <= 2);          // measured: 1 (bilinear + nearest)
-        CHECK(st.diffPx * 100 < 320 * 240);  // measured: 0.033% / 0.014%
+        CHECK(st.diffPx < 320 * 240 / 100);  // <1% gate; measured: 0.033% / 0.014%
     }
     setWorld3DNormalFilter3D(false);
     resetWorld3D();
@@ -123,7 +123,7 @@ TEST_CASE("engine3d fillbench: B5 dragon snapshot dump (regression baseline)", "
     REQUIRE(sdl_tft_buffer != nullptr);
     updateWorld3D();
     drawWorld3D();
-    std::ofstream out("/tmp/opencode/b3_dump.bin", std::ios::binary);
+    std::ofstream out("/tmp/opencode/b5_dump.bin", std::ios::binary);
     if (!out.is_open()) SKIP("dump path /tmp/opencode unavailable");
     out.write((const char*)sdl_tft_buffer, 320 * 240 * 2);
     out.close();

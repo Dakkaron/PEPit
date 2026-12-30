@@ -17,8 +17,9 @@
  *
  * The half-25 cube fixture at the origin has its uv-mapped camera-facing face
  * at world z=-25 (view z 75, view normal -z), projecting to screen
- * x [91,229], y [51,189]; its center is the pixel (160,120). Front-face uv
- * increases along world +x, so the right screen half samples texture u>=32.
+ * x [91,229], y [51,189]; its center is the pixel (160,120). Front-face u
+ * increases along world -y (OBJ vt mapping), so the lower screen half samples
+ * texture u>=32.
  * A light that lights that face sits between camera and face (world z < -25);
  * a directional beam pointing +z shines onto it.
  */
@@ -324,8 +325,8 @@ TEST_CASE("engine3d: per-pixel shading handles directional lights and spotlight 
     CHECK(std::abs(green6(d.pixel(160, 120)) - 63) <= 1);
 
     // Spotlight 15 in front of the face, 10/15 deg cone onto it: the center is
-    // lit (dist 15, att 0.85), a corner 77 units off-axis falls outside the
-    // cone and stays at ambient.
+    // lit (dist 15, att 0.85), a corner ~31 units off-axis (~64 deg from the
+    // beam) falls outside the cone and stays at ambient.
     int16_t spot = createLight3D(255, 255, 255, 0, 0, -40, 150, LIGHT3D_TYPE_SPOT);
     REQUIRE(spot >= 0);
     setLightDirection3D(spot, 0, 0, 1);

@@ -71,6 +71,7 @@ TEST_CASE("engine3d overdraw: dragon frame-0 scene", "[overdraw][.disabled]") {
     initSDLBuffer();
     World3DOverdrawStats3D s = renderTwoFrames();
     report("dragon frame-0", s);
+    resetWorld3D();
 #else
     SKIP("built without ENGINE3D_OVERDRAW_STATS");
 #endif
@@ -90,6 +91,7 @@ TEST_CASE("engine3d overdraw: dragon + props (busy-frame upper bound)", "[overdr
     getWorld3DPerf3D(&pf);
     std::cout << "  perf: trisSubmitted=" << pf.trisSubmitted << " trisClipped=" << pf.trisClipped
               << " spans=" << pf.spans << " pixels=" << pf.pixels << std::endl;
+    resetWorld3D();
 #else
     SKIP("built without ENGINE3D_OVERDRAW_STATS");
 #endif
