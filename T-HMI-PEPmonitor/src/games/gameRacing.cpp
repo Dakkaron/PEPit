@@ -99,8 +99,12 @@ static void raceLoadGfx(int32_t& slot, const String& path, uint8_t options) {
     slot = gfx2d::gfxSpriteFindFree();
     if (slot < 0) return;
   }
-  gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(slot), path.c_str(),
-                          options ? GFX2D_FLIPPED_H : 0, 0x0000);
+  // Release on failure: an unowned slot can be claimed by menu/physio/lua
+  // loaders, and a later in-place reload would free the other owner's pixels.
+  if (!gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(slot), path.c_str(),
+                                options ? GFX2D_FLIPPED_H : 0, 0x0000)) {
+    slot = -1;
+  }
 }
 
 void initGames_racing(String gamePath, GameConfig* gameConfig, String* errorMessage) {

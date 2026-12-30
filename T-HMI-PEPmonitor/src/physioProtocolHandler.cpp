@@ -540,9 +540,9 @@ static void drawFinished() {
     // sprites (0x0000 key, == the fork's pushImage(...,0x0000)).
     static int winImageSlot = -1;
     static int updateIconSlot = -1;
-    // Latch only on success: a transient SD error must not kill the win
-    // image / update icon for the session (failed loads leave the slot
-    // unowned, so the next frame retries).
+    // One-shot at this site: drawFinished runs once per boot and the loads
+    // sit outside the display loop, so a failed load degrades for the whole
+    // win screen (parity with main). The per-frame icon sites retry instead.
     if (winImageSlot < 0) {
       int slot = gfx2d::gfxSpriteFindFree();
       if (slot >= 0 &&

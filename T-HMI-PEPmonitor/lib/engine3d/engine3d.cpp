@@ -143,7 +143,7 @@ typedef struct {
   float bx, by, bz;
   float tx, ty, tz;     // direction towards the light (directional lights)
   // Fixed-point mirrors refreshed with the view caches, consumed by the
-  // per-pixel shading paths (raster modes 4/5). Q5 positions are clamped to
+  // per-pixel shading path (raster mode 5). Q5 positions are clamped to
   // +-4095.97 world units and ranges to 1181.25 units so that every product
   // downstream stays inside 32 bits.
   int32_t rQ, gQ, bQ;            // 0..255
@@ -154,7 +154,7 @@ typedef struct {
   int32_t cosInnerQ10, cosOuterQ10, cosInvDeltaQ10;
 } Light3D;
 
-/* Shading 4/5/6 payloads, out-of-line: modes 0-3 (vertex-lit / flat /
+/* Mode-5 shading payloads, out-of-line: modes 0-3 (vertex-lit / flat /
  * uniform-lit — most of a typical scene) never touch them, so keeping them
  * out shrinks the draw-list stride 304 B -> 132 B (sort/chain/face-write
  * traffic) and pixel-face payloads append to one dense PSRAM arena instead
@@ -3012,6 +3012,8 @@ static void billboardPass3D(const XfFrameCtx3D* ctx, float* zLo, float* zHi) {
   for (int32_t i = 0; i < BILLBOARD3D_LIMIT; i++) {
     Billboard3D* b = &billboards3D[i];
     if (!b->inUse || b->hidden) continue;
+    // freeTexture3D clears freed refs to -1; guard like the plane path.
+    if (b->textureIndex < 0 || b->textureIndex >= TEXTURE3D_LIMIT) continue;
     const Texture3D* tex = &textures3D[b->textureIndex];
     if (!tex->inUse || !tex->pixels) continue;
 

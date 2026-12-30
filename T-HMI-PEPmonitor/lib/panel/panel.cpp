@@ -417,10 +417,11 @@ extern "C" bool panelPresentRectI80Drain() {
   return panelPresentRectI80Finalize();
 }
 
-// Block until no transfer is in flight. The engine's strip-buffer pool calls
-// this before reclaiming a buffer whose GDMA must have ended; a failure
-// (stalled transfer) re-inits the panel via FailLocked and the caller
-// reclaims anyway — a lost strip matches the existing panel-fail behavior.
+// Block until no transfer is in flight. Available for pool reclaim after a
+// GDMA must have ended; the current engine pool instead relies on pair-mate
+// staleness + the frame-end drain (selectStripBuf3D). A failure (stalled
+// transfer) re-inits the panel via FailLocked and the caller reclaims anyway
+// — a lost strip matches the existing panel-fail behavior.
 extern "C" bool panelPresentRectI80WaitIdle() {
   std::lock_guard<std::mutex> busLock(panelBusMutex);
   while (i80TransferPending) {

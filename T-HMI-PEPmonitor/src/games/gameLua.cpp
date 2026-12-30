@@ -1934,6 +1934,8 @@ void luaResetBlowJumpTiming() {
   sJumpLastJumpMs = 0;
 }
 
+void luaResetLuaGamePath() { luaGamePath = ""; }
+
 void drawShortBlowGame_lua(ForkTextState* display, BlowData* blowData, String* errorMessage) {
   luaFrameStart();
   luaFramebuffer = display;

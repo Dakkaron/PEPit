@@ -155,8 +155,8 @@ struct MigrationParser {
     if (keyLen >= sizeof(keyBuf)) keyLen = sizeof(keyBuf) - 1;
     memcpy(keyBuf, start, keyLen);
     keyBuf[keyLen] = 0;
-    // The firmware's own INI reader trims spaces/tabs around keys and values;
-    // match it so "key = value" style configs migrate too.
+    // The firmware's INI reader trims key tails and value heads; trimming all
+    // four sides here is a superset, so "key = value" configs migrate too.
     while (keyLen > 0 && (keyBuf[keyLen - 1] == ' ' || keyBuf[keyLen - 1] == '\t')) keyLen--;
     keyBuf[keyLen] = 0;
     String key(keyBuf);
@@ -670,6 +670,14 @@ bool writeGameConfig(const String& path, const MigrationParser& parser, String* 
   // rename refused (a core without overwrite semantics): delete+rename with a
   // PSRAM backup so the original can be restored if that also fails.
   char* backup = readFileToNewPSBuffer(path.c_str());
+  if (backup == nullptr) {
+    // No backup possible: keep the original config intact and fail retryable.
+    SD_MMC.remove(tmpPath.c_str());
+    errorMessage->concat("Failed to commit ");
+    errorMessage->concat(path);
+    errorMessage->concat("\n");
+    return false;
+  }
   SD_MMC.remove(path.c_str());
   if (SD_MMC.rename(tmpPath.c_str(), path.c_str())) {
     if (backup != nullptr) free(backup);

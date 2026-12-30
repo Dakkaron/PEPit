@@ -24,6 +24,9 @@ bool displayWinScreen_lua(ForkTextState* display, String *errorMessage);
 // Test-only: zeroes the updateBlowData/updateJumpData frame-delta statics so
 // host tests aren't order-fragile. Production never calls this.
 void luaResetBlowJumpTiming();
+// Test-only: clears the game dir initGames_lua sets, so root-relative test
+// scripts can't inherit a previous case's luaGamePath. Production never calls this.
+void luaResetLuaGamePath();
 String lua_dofile(const String path);
 String lua_dostring(const char* script, String marker);
 String lua_dostring(const char* script, String marker, bool strictMode);
