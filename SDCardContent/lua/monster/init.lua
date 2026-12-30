@@ -31,6 +31,17 @@ for id, m in pairs(Monsters) do
   m.attack = Attacks[m.attackId]
 end
 
+if next(Monsters) == nil then
+  SerialPrintln("monster: data load failed - no monsters loaded")
+  error("monster data missing")
+end
+for id, m in pairs(Monsters) do
+  if m.attack == nil then
+    SerialPrintln("monster: attack data missing for monster " .. tostring(id))
+    error("monster attack data missing")
+  end
+end
+
 function MonsterById(id)
   return Monsters[id] or Monsters[1]
 end

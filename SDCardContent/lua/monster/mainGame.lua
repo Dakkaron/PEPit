@@ -134,6 +134,7 @@ end
 
 local function DrawCombat(list, isCatch, drawPlayerBar)
   local n = #list
+  if n == 0 then return end
   local drawAtk = list[(rep % n) + 1]
   local logicAtk = list[((rep + (status == 2 and 1 or 0)) % n) + 1]
   local drawFn = fnOf(drawAtk)
