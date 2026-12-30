@@ -3098,7 +3098,7 @@ typedef struct {
   int32_t keyColor;
   int8_t mode;
   int8_t orderOff;
-  // Shading 4/5 payload, prepared once per plane per frame.
+  // Mode-5 shading payload, prepared once per plane per frame.
   const uint16_t* normPix;  // null = constant plane normal
   float tbas[3][3];         // view-space [T,B,N] rows from the plane rotation
   int16_t tbasQ10[3][3];
