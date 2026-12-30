@@ -303,12 +303,10 @@ static float ambient3D[3] = {0.5f, 0.5f, 0.5f};
 static int8_t shadingMode3D = SHADING3D_VERTEX; // world default; -1 on an entity inherits it
 static bool world3DNormalNearest3D = false;   // nm sampler: bilinear 4-texel blend by default
 /* Block lighting (raster mode 5 only): 0 = off (the per-pixel reference
- * path), 5 = the 4x4 nm-per-pixel 2NR fill (B5). B5 is the only config
- * left after the 2026-12-29 verdicts: B1 "horrible", B3 narrowly but
- * strictly lost to B5, B2 was never in the game menu, B4 measured slower
- * than B3 (its kernel is preserved as a comment at its former fill site).
- * The fill is a separate noinline straight-line path (literal block size,
- * unrolled bodies). */
+ * path), 5 = the 4x4 nm-per-pixel 2NR fill (B5) — the only config armed
+ * after the 2026-12-29 verdicts (the retired B4 kernel is preserved as a
+ * comment at its former fill site). The fill is a separate noinline
+ * straight-line path (literal block size, unrolled bodies). */
 static int32_t g_blkMode3D = 0;
 
 void setLightBlockMode3D(int w, int h, bool nmPerPixel, bool simd, bool nr2) {
@@ -394,13 +392,8 @@ static float zOffFrame3D = 0.0f;
 static bool zTest3D[2] = {false, false};
 static bool zWrite3D[2] = {false, false};  // opaque pass writes depth; keyed pass is read-only
 /* Strip height: a multiple of 4 (the 4x4 lighting blocks sit on the absolute
- * screen grid — strip boundaries must land on block boundaries; H=15 was
- * rejected for splitting blocks) AND 240/H even, so the two-core even/odd
- * strip split balances exactly: 20 strips = 10+10. H=16 gave 15 strips =
- * 8+7, taxing the game core's chain +3.15 ms/frame (ideal raster wall
- * 47.25 vs its 50.4). H=12 also cuts strip+zbuf RAM 15 KB (pool 4x7,680 +
- * zbuf 2x7,680 = 46,080 B). Per-strip overhead (windows, (tri,strip) pairs)
- * rises ~30% — net ~-2.1 ms expected; device A/B pending. */
+ * screen grid, so strip boundaries must land on block boundaries) and a
+ * divisor of 240, so the two-core even/odd strip split balances exactly. */
 #ifndef H_STRIP3D
 #define H_STRIP3D 12
 #endif
@@ -2461,7 +2454,7 @@ void reportWorld3DFrame3D(int32_t pushUs) {
 }
 
 void presentStrip3D(int32_t y, int32_t h, const uint16_t* pixels) {
-  gfx2d::gfxBackendPresentStrip(0, y, 320, h, pixels);
+  gfx2d::gfxBackendPresentStrip(0, y, SCREEN_WIDTH, h, pixels);
 }
 
 void blitWorld3DFrame3D() {
@@ -3535,19 +3528,15 @@ static inline bool triStripRows3D(const TriDraw3D* d, int32_t* row0, int32_t* ro
   return *row0 <= *row1;
 }
 
-/* Pass 1 counts chain entries, pass 2 appends tri indices while walking the
- * bucket lists in painter order (buckets far->near, insertion-desc within a
- * bucket), so each chain is exactly the per-strip subsequence of the order
- * rasterBuckets3D paints. The drawCount bound keeps the total inside the
- * arena; the guard only degrades to the bucket-walk fallback if that ever
- * stops holding. Counts reset per frame. */
 /* Reverse chains (insertion order, the early-Z near->far opaque walk) and the
  * per-strip painter chains in ONE chase walk over the bucket chains. The old
  * split (rev walk + count walk + fill walk) paid the PSRAM pointer-chase cost
  * three times per frame; strip counts now arrive from the sequential bucket
  * pass in updateWorld3D. Fill order = walk order = buckets far->near,
  * within-bucket `next` order — chain contents match the old pass-2 entry for
- * entry, and the per-bucket nextRev assignment sequence is unchanged. */
+ * entry, and the per-bucket nextRev assignment sequence is unchanged. The
+ * arena guard (total entries <= tris * strips) only degrades to the
+ * bucket-walk fallback if it ever stops holding. */
 static void buildRevAndStripChains3D() {
   stripChainsReady3D = false;
   uint32_t total3D = 0;
@@ -4084,6 +4073,13 @@ struct BlkCtx5 {
   float stepUpU, stepUpV, stepUpW, stepUpPX, stepUpPY;
   float stepDnU, stepDnV, stepDnW, stepDnPX, stepDnPY;
 };
+
+/* B4 — the 8-px PIE SIMD light phase — was removed 2026-12-29: the kernel
+ * alone ran 3.91x the scalar light phase (proven in isolation), but the
+ * dragon's small per-block light load (~1-2 lights per ground block after
+ * the range prefilter) left the 8-px batching surround eating the gain —
+ * B4 measured 10.6 fps vs B3's 10.9, strictly slower. The scalar Q5 core
+ * remains the reference the device and host tests run. */
 
 /* ---- retired B4: ESP32-S3 PIE SIMD light phase (removed 2026-12-29) ----
  * B4 ran the 4x4 block-lighting math in 8-px SIMD batches: a 16-px block
@@ -5021,8 +5017,9 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2, in
           int32_t accB = shd->hybAmb[2] << 10;
           uint32_t lm = shd->lightMask;
           while (lm) {
-            int32_t slot = __builtin_ctz(lm);
-            lm &= lm - 1;            const Light3D* l = &lights3D[slot];
+            int32_t lslot = __builtin_ctz(lm);
+            lm &= lm - 1;
+            const Light3D* l = &lights3D[lslot];
             if (l->type == LIGHT3D_TYPE_DIRECTIONAL) {
               int32_t ndl = (nvx * -l->bwxQ10 + nvy * -l->bwyQ10 + nvz * -l->bwzQ10) >> 10;
               if (ndl <= 0) continue;
@@ -5036,7 +5033,8 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2, in
             if (dy > l->rangeQ5 || dy < -l->rangeQ5) continue;
             int32_t dz = l->vzQ5 - zQ5;
             if (dz > l->rangeQ5 || dz < -l->rangeQ5) continue;
-            uint32_t d2Q10 = (uint32_t)(dx*dx) + (uint32_t)(dy*dy) + (uint32_t)(dz*dz);            if (d2Q10 >= (uint32_t)l->rangeSqQ10) continue;
+            uint32_t d2Q10 = (uint32_t)(dx*dx) + (uint32_t)(dy*dy) + (uint32_t)(dz*dz);
+            if (d2Q10 >= (uint32_t)l->rangeSqQ10) continue;
             uint32_t rs = w3dRsqrtQ24(d2Q10);
             int32_t distQ5 = (int32_t)(((int64_t)d2Q10 * rs) >> 24);
             int32_t att = 1024 - (int32_t)(((int64_t)distQ5 * l->invRangeQ15) >> 10);
@@ -5057,11 +5055,13 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2, in
             int32_t ndl = (int32_t)(((int64_t)dot * rs) >> 24);
             if (ndl <= 0) continue;
             if (ndl > 1024) ndl = 1024;
-            int32_t w = (ndl * att) >> 10;            accR += l->rQ * w; accG += l->gQ * w; accB += l->bQ * w;
+            int32_t w = (ndl * att) >> 10;
+            accR += l->rQ * w; accG += l->gQ * w; accB += l->bQ * w;
           }
           lr = accR >> 10;
           lg = accG >> 10;
-          lb = accB >> 10;          if (lr < 0) lr = 0; else if (lr > 255) lr = 255;
+          lb = accB >> 10;
+          if (lr < 0) lr = 0; else if (lr > 255) lr = 255;
           if (lg < 0) lg = 0; else if (lg > 255) lg = 255;
           if (lb < 0) lb = 0; else if (lb > 255) lb = 255;
           uint32_t r5 = (((smp >> 11) & 31) * (uint32_t)lr + 128) >> 8;
@@ -5208,7 +5208,13 @@ static void rasterStripChains3D(int32_t strip, int slot) {
 // The replay split may also take an alt color buffer for the core-0 helper;
 // losing it only costs the split, never the frame.
 static bool ensureStripBufs3D(int32_t w) {
+#if defined(ESP32) || defined(ESP_PLATFORM)
   if (stripBufs3D[2] && stripBufs3D[3]) return true;  // the game-core pair is ready
+#else
+  // Host builds never allocate the replay pair, so early-out on the slot-0 +
+  // zbuf trio instead — otherwise every frame re-mallocs and leaks the old ones.
+  if (stripBufs3D[0] && stripZBuf3D[0] && stripZBuf3D[1]) return true;
+#endif
   const size_t bytes = (size_t)w * H_STRIP3D * sizeof(uint16_t);
 #if defined(ESP32) || defined(ESP_PLATFORM)
   for (int32_t i = 0; i < 4; i++) {
@@ -5226,17 +5232,20 @@ static bool ensureStripBufs3D(int32_t w) {
     Serial.println("engine3d: rp strip pair incomplete; replay stays single-core");
   }
 #else
-  stripBufs3D[0] = (uint16_t*)heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL);
   if (!stripBufs3D[0]) {
-    Serial.println("engine3d: strip buffer allocation failed");
-    return false;
+    stripBufs3D[0] = (uint16_t*)heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL);
+    if (!stripBufs3D[0]) {
+      Serial.println("engine3d: strip buffer allocation failed");
+      return false;
+    }
+    stripBufPoolCount3D = 1;
   }
-  stripBufPoolCount3D = 1;
 #endif
   // Only after the color buffer succeeded: a retry must not orphan a zbuf the
   // previous failed attempt allocated (internal RAM is the tight resource).
   // One depth buffer per core slot; a lost slot only costs that core its early-Z.
   for (int c = 0; c < 2; c++) {
+    if (stripZBuf3D[c]) continue;
     stripZBuf3D[c] = (uint16_t*)heap_caps_malloc((size_t)w * H_STRIP3D * sizeof(uint16_t),
                                                  MALLOC_CAP_INTERNAL);
     if (!stripZBuf3D[c]) Serial.println("engine3d: depth buffer allocation failed; painter fallback");
@@ -5275,8 +5284,11 @@ static void warnRecorderDrops3D() {
 
 /* One strip of a 3D frame: BG pre-fill (dead when a recorded UNDER BG leads),
  * UNDER replay, the strip's depth clear, the chain/bucket raster, OVER replay,
- * async present. Perf deltas land in the caller's counters so the two-core
- * split never does a cross-core read-modify-write on perf3D. */
+ * async present. Perf deltas land in the caller's counters, so the strip loop
+ * itself never touches the shared perf3D. Note: the perf3D counters are
+ * game-core-only authoritative — the helper face pass increments
+ * trisSubmitted/trisClipped too, but those are debug-only and may lose
+ * updates under contention. */
 static void drawStrip3D(int32_t strip, int slot,
                         gfx2d::Gfx2DRecorder& rec, bool recFrame, bool bgCoversBand3D,
                         int32_t* fillUs3D, int32_t* replayUs3D, int32_t* rasterUs3D,
@@ -5321,8 +5333,9 @@ static void drawStrip3D(int32_t strip, int slot,
 
 /* One strip of a recorded 2D frame: BG pre-fill (dead when a recorded BG
  * leads), the all-layers band-clipped replay, then the async present. Perf
- * deltas land in the caller's counters so the two-core split never does a
- * cross-core read-modify-write on perf3D. */
+ * deltas land in the caller's counters, so the strip loop itself never
+ * touches the shared perf3D (perf3D is game-core-only authoritative; see
+ * drawStrip3D). */
 static void replayStrip3D(int32_t strip, gfx2d::Gfx2DRecorder& rec,
                           bool bgFirst3D, int32_t* fillUs3D, int32_t* replayUs3D,
                           int32_t* presentUs3D) {
@@ -5444,6 +5457,13 @@ static bool w3dRpInvalFrame3D(const gfx2d::Gfx2DRecorder& rec) {
              rpPad64_3D(drawList3D + W3D_DRAW_HALF3D, (size_t)w3dHelperDraws3D * sizeof(TriDraw3D)),
              "rp3 helper-half M2C")) &&
          (shadeCount3D == 0 || xfCacheInvalidate3D(rpFloor64_3D(shade3D), rpPad64_3D(shade3D, (size_t)shadeCount3D * sizeof(Shade3D)), "rp3 shade M2C")) &&
+         /* The helper's own shade half: the rp rasterizer dereferences it for
+          * helper-owned tris, and the xf helper flushed it C2M before its done
+          * signal, so this leg only drops stale rp-task copies. Shades <= draws
+          * per core, so w3dHelperDraws3D bounds the range. */
+         (w3dHelperDraws3D == 0 || xfCacheInvalidate3D(rpFloor64_3D(shade3D + W3D_DRAW_HALF3D),
+             rpPad64_3D(shade3D + W3D_DRAW_HALF3D, (size_t)w3dHelperDraws3D * sizeof(Shade3D)),
+             "rp3 helper-shade M2C")) &&
          xfCacheInvalidate3D(rpFloor64_3D(bucketHeads3D), rpPad64_3D(bucketHeads3D, sizeof(int16_t) * BUCKET3D_COUNT), "rp3 heads M2C") &&
          xfCacheInvalidate3D(rpFloor64_3D(bucketRevHeads3D), rpPad64_3D(bucketRevHeads3D, sizeof(int16_t) * BUCKET3D_COUNT), "rp3 revHeads M2C") &&
          (!stripChainsReady3D || chainBytes == 0 ||
@@ -5520,9 +5540,9 @@ static bool w3dRpReady3D() {
 #endif  // ESP32
 
 /* Phase 3 strip compositor: per band, fill BG (FillSprite→BG), rasterize the
- * bucket walk clipped to the band, present the strip. No full framebuffer, no
- * coverage mask/gap fill — the BG fill makes every strip pixel valid. 2D
- * UNDER/OVER replay hooks land with the recorder wiring (Phase 4). */
+ * bucket walk clipped to the band, replay the recorded 2D UNDER/OVER ops
+ * around the raster, present the strip. No full framebuffer, no coverage
+ * mask/gap fill — the BG fill makes every strip pixel valid. */
 static void drawWorld3DStrip3D() {
   warnRecorderDrops3D();
   int64_t perfT0 = perf3DEnabled ? esp_timer_get_time() : 0;
