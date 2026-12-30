@@ -387,7 +387,9 @@ TEST_CASE("converted monster game: init + one frame per lua path run without lua
   REQUIRE(frameErr.isEmpty());
   // Ops gate: the draw wrappers discard lua_dofile's error string, so a
   // missing/failed script would otherwise pass silently — but it also records
-  // no ops. (Production surfaces script errors via checkFailWithMessage.)
+  // no ops. On-device only script compile/runtime errors under strictMode
+  // reach the FEHLER modal; a load failure stays silent there too, so this
+  // gate is the only catcher.
   REQUIRE(gfx2d::gfx2dAppRecorder().cmdCount > 0);
 
   blowData = BlowData{};
