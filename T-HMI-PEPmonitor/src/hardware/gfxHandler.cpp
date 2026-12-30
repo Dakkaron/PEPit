@@ -161,6 +161,14 @@ static void refreshAndDrawMenuSprite(ForkTextState* display, uint32_t slotId, St
     }
     // Cache the path only on success — a failed load must retry next frame.
     if (loaded) menuGfxPaths[slotId] = path;
+    else if (menuGfxSlot[slotId] >= 0) {
+      // A failed reload must not keep showing the previous path's pixels at
+      // this cell (legacy freed the sprite → empty cell). Release and let the
+      // next frame retry; clearing the cache avoids a stale short-circuit.
+      gfx2d::gfxSpriteFree(gfx2d::gfxSpriteAt(menuGfxSlot[slotId]));
+      menuGfxSlot[slotId] = -1;
+      menuGfxPaths[slotId] = "";
+    }
   }
   if (menuGfxSlot[slotId] < 0) return;
   const gfx2d::Sprite& sp = gfx2d::gfxSpriteAt(menuGfxSlot[slotId]);
