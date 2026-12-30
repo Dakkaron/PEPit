@@ -640,7 +640,7 @@ static bool ensureWorld3D() {
   texCacheInit3D();
 #endif
 #if ENGINE3D_OVERDRAW_STATS
-  if (!overdrawBuf3D) overdrawBuf3D = (uint8_t*)heap_caps_malloc(320 * 240, MALLOC_CAP_SPIRAM);
+  if (!overdrawBuf3D) overdrawBuf3D = (uint8_t*)heap_caps_malloc((size_t)SCREEN_WIDTH * SCREEN_HEIGHT, MALLOC_CAP_SPIRAM);
 #endif
   setupDefaultCamera3D();
   world3DReady = true;
@@ -5705,7 +5705,7 @@ void setWorld3DZBuffer3D(bool enabled) {
 void drawWorld3D() {
   if (!ensureWorld3D()) return;
 #if ENGINE3D_OVERDRAW_STATS
-  if (overdrawBuf3D) memset(overdrawBuf3D, 0, (size_t)320 * 240);
+  if (overdrawBuf3D) memset(overdrawBuf3D, 0, (size_t)SCREEN_WIDTH * SCREEN_HEIGHT);
 #endif
   drawWorld3DStrip3D();
   gfx2d::gfxBackendPresentFrame();
