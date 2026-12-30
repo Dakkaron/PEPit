@@ -196,7 +196,7 @@ typedef struct {
   const uint16_t* tex;    // null unless textured
   int16_t texW, texH, texMask;
   uint32_t flatColor;
-  int16_t shadeIdx;       // Shade3D slot for the shading 4/5/6 payload, -1 = none
+  int16_t shadeIdx;       // Shade3D slot for the mode-5 shading payload, -1 = none
 } TriDraw3D;
 
 /*
@@ -292,7 +292,7 @@ static int32_t drawCount3D = 0;
  * slots [0, W3D_DRAW_HALF3D) belong to the game core, the rest to the xf
  * helper. Each core appends through its own cursor (no atomics needed), and
  * the per-core D-caches never see the other's writes on a shared line: at the
- * 136 B stride 7 of 8 adjacent slot pairs straddle a cache line boundary, so
+ * 132 B target stride adjacent slot pairs straddle cache line boundaries, so
  * interleaved appends would corrupt (each core's flush wins per line, each
  * copy half-stale). W3D_DRAW_HALF3D is a multiple of 64, so the boundary is
  * line-exact for any slot stride. w3dDrawCap3D is the active per-core cap:
@@ -377,7 +377,6 @@ static uint32_t stripBG3D = 0x0000;  // logical RGB565; stored panel-ordered
  * [0]/[1] = rp task (hw core 0), [2]/[3] = game core (hw core 1). Host: one
  * buffer, synchronous present. */
 static uint16_t* stripBufs3D[4] = {nullptr, nullptr, nullptr, nullptr};
-static int32_t stripBufPoolCount3D = 0;
 static uint8_t nextStripBuf3D[2] = {0, 0};
 /* Phase 3.5 early-Z (spec 4.5): per-strip quantized view-Z, 0xFFFF = untouched.
  * zBufEnabled3D is the runtime toggle (default ON, re-armed by resetWorld3D);
@@ -1442,6 +1441,14 @@ bool freeTexture3D(int16_t handle) {
     if (planes3D[pi].inUse && planes3D[pi].normalTextureIndex == idx) {
       planes3D[pi].normalTextureIndex = -1;
     }
+    if (planes3D[pi].inUse && planes3D[pi].textureIndex == idx) {
+      planes3D[pi].textureIndex = -1;
+    }
+  }
+  for (int16_t bi = 0; bi < BILLBOARD3D_LIMIT; bi++) {
+    if (billboards3D[bi].inUse && billboards3D[bi].textureIndex == idx) {
+      billboards3D[bi].textureIndex = -1;
+    }
   }
   return true;
 }
@@ -2408,8 +2415,6 @@ void reportWorld3DFrame3D(int32_t pushUs) {
   d.hudUs -= perf3DReportBase3D.hudUs;
   d.sysUs -= perf3DReportBase3D.sysUs;
   d.taskUs -= perf3DReportBase3D.taskUs;
-  d.gapUs -= perf3DReportBase3D.gapUs;
-  d.gapPx -= perf3DReportBase3D.gapPx;
   perf3DReportBase3D = perf3D;
   double f = d.frames ? (double)d.frames : 1.0;
   double windowMs = (double)(now - perf3DReportMs3D + 1000) / 1000.0;
@@ -2421,11 +2426,11 @@ void reportWorld3DFrame3D(int32_t pushUs) {
   double engMs = (d.drawUs > d.pushUs ? (double)d.drawUs : (double)d.pushUs) / 1000.0 / f;
   double otherMs = frameMs - d.updateUs / 1000.0 / f - engMs;
   Serial.printf("engine3d perf: %.1f fps  update=%.2fms  draw=%.2fms  blit=%.2fms(sync)"
-                "  replay=%.2fms  raster=%.2fms  present=%.2fms  other=%.2fms  gap=%.2fms"
+                "  replay=%.2fms  raster=%.2fms  present=%.2fms  other=%.2fms"
                 "  update parts: xf=%.2f face=%.2f bucket=%.2f\n",
                 f / windowMs, d.updateUs / 1000.0 / f, d.drawUs / 1000.0 / f, d.pushUs / 1000.0 / f,
                 d.replayUs / 1000.0 / f, d.rasterUs / 1000.0 / f, d.presentUs / 1000.0 / f,
-                otherMs, d.gapUs / 1000.0 / f,
+                otherMs,
                 d.xfUs / 1000.0 / f, d.faceUs / 1000.0 / f, d.bucketUs / 1000.0 / f);
   Serial.printf("engine3d perf: bucket parts: billboard=%.2f plane=%.2f sort=%.2f chain=%.2f texrebuild=%.2f\n",
                 d.billboardUs / 1000.0 / f, d.planeUs / 1000.0 / f, d.sortUs / 1000.0 / f,
@@ -2445,9 +2450,9 @@ void reportWorld3DFrame3D(int32_t pushUs) {
                   luaMs3D, blowMs3D, hudMs3D, sysMs3D, taskMs3D,
                   otherMs - luaMs3D - blowMs3D - hudMs3D - sysMs3D - taskMs3D);
   }
-  Serial.printf("engine3d perf: verts=%.0f  tris=%.0f  clipped=%.0f  spans=%.0f  px=%.0f  pairs=%.0f  gappx=%.0f  sensor=%.2fms  texmiss=%.0f  texbytes=%.0f  texus=%.2fms (per frame)\n",
+  Serial.printf("engine3d perf: verts=%.0f  tris=%.0f  clipped=%.0f  spans=%.0f  px=%.0f  pairs=%.0f  sensor=%.2fms  texmiss=%.0f  texbytes=%.0f  texus=%.2fms (per frame)\n",
                 d.vertsTransformed / f, d.trisSubmitted / f, d.trisClipped / f, d.spans / f, d.pixels / f,
-                (double)d.pairs, d.gapPx / f, d.sensorUs / 1000.0 / f,
+                (double)d.pairs, d.sensorUs / 1000.0 / f,
                 d.texMissCount / f, d.texMissBytes / f, d.texMissUs / 1000.0 / f);
   Serial.printf("engine3d diag: blkMode=%d\n", (int)g_blkMode3D);
   perf3DReportMs3D = now + 1000;
@@ -4074,12 +4079,8 @@ struct BlkCtx5 {
   float stepDnU, stepDnV, stepDnW, stepDnPX, stepDnPY;
 };
 
-/* B4 — the 8-px PIE SIMD light phase — was removed 2026-12-29: the kernel
- * alone ran 3.91x the scalar light phase (proven in isolation), but the
- * dragon's small per-block light load (~1-2 lights per ground block after
- * the range prefilter) left the 8-px batching surround eating the gain —
- * B4 measured 10.6 fps vs B3's 10.9, strictly slower. The scalar Q5 core
- * remains the reference the device and host tests run. */
+/* B4 — the 8-px PIE SIMD light phase — retired 2026-12-29, measured strictly
+ * slower than B5; the kernel is preserved below. */
 
 /* ---- retired B4: ESP32-S3 PIE SIMD light phase (removed 2026-12-29) ----
  * B4 ran the 4x4 block-lighting math in 8-px SIMD batches: a 16-px block
@@ -4566,7 +4567,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2, in
   /* The scanline walk needs the vertices in y order; every per-vertex attribute
    * has to travel with its vertex. */
   if ((mode == 2 || mode == 3) && !texPix) mode = (mode == 2) ? 1 : 0;
-  if (mode == 5 && !texPix) mode = 2;
+  if (mode == 5 && !texPix) mode = 1;
 
   /* wpos gradients feed the mode 5 lighting only; modes 0-3 never consume
    * them, and shd is null there (the old in-struct read was harmless garbage). */
@@ -4781,7 +4782,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2, in
   const int32_t texBytes3D = (texW > 0 && texH > 0) ? texW * texH * 2 : 0;
   texPix = texCacheGet3D(texPix, texBytes3D, slot);
   /* Modes 0-3 never read the normal map, and their shade slot keeps whatever
-   * pointer the previous frame's shading-4/5/6 quad left there (shade3D is
+   * pointer the previous frame's mode-5 quad left there (shade3D is
    * malloc'd, not cleared). Fetching it hands a stale pointer to the cache copy
    * and memcpy faults, so only fetch what the mode below actually samples. */
   const uint16_t* normCache3D = (mode >= 4) ? texCacheGet3D(shd->normPix, texBytes3D, slot) : nullptr;
@@ -5218,11 +5219,10 @@ static bool ensureStripBufs3D(int32_t w) {
   const size_t bytes = (size_t)w * H_STRIP3D * sizeof(uint16_t);
 #if defined(ESP32) || defined(ESP_PLATFORM)
   for (int32_t i = 0; i < 4; i++) {
-    if (stripBufs3D[i]) { stripBufPoolCount3D = i + 1; continue; }
+    if (stripBufs3D[i]) continue;
     // 64-byte alignment: GDMA alignment constraints and cache-line exactness.
     stripBufs3D[i] = (uint16_t*)heap_caps_aligned_alloc(64, bytes, MALLOC_CAP_INTERNAL);
     if (!stripBufs3D[i]) break;
-    stripBufPoolCount3D = i + 1;
   }
   if (!stripBufs3D[2] || !stripBufs3D[3]) {
     Serial.println("engine3d: strip buffer allocation failed");
@@ -5238,7 +5238,6 @@ static bool ensureStripBufs3D(int32_t w) {
       Serial.println("engine3d: strip buffer allocation failed");
       return false;
     }
-    stripBufPoolCount3D = 1;
   }
 #endif
   // Only after the color buffer succeeded: a retry must not orphan a zbuf the
@@ -5395,9 +5394,9 @@ static bool w3dRpFlushRec3D(const gfx2d::Gfx2DRecorder& rec) {
          (rec.strUsed == 0 || xfCacheFlush3D(rec.pool + rec.cmdCap, rec.strUsed, "rp strs C2M")) &&
          (rec.layerCount[0] == 0 || xfCacheFlush3D(rec.layerList[0], rec.layerCount[0] * sizeof(uint16_t), "rp layer0 C2M")) &&
          (rec.layerCount[1] == 0 || xfCacheFlush3D(rec.layerList[1], rec.layerCount[1] * sizeof(uint16_t), "rp layer1 C2M")) &&
-         xfCacheFlush3D(rec.opHeader, rec.cmdCount * sizeof(uint32_t), "rp opHeader C2M") &&
-         xfCacheFlush3D(rec.opY0, rec.cmdCount * sizeof(int16_t), "rp opY0 C2M") &&
-         xfCacheFlush3D(rec.opY1, rec.cmdCount * sizeof(int16_t), "rp opY1 C2M");
+         (rec.cmdCount == 0 || xfCacheFlush3D(rec.opHeader, rec.cmdCount * sizeof(uint32_t), "rp opHeader C2M")) &&
+         (rec.cmdCount == 0 || xfCacheFlush3D(rec.opY0, rec.cmdCount * sizeof(int16_t), "rp opY0 C2M")) &&
+         (rec.cmdCount == 0 || xfCacheFlush3D(rec.opY1, rec.cmdCount * sizeof(int16_t), "rp opY1 C2M"));
 }
 
 static bool w3dRpInvalRec3D(const gfx2d::Gfx2DRecorder& rec) {
@@ -5405,9 +5404,9 @@ static bool w3dRpInvalRec3D(const gfx2d::Gfx2DRecorder& rec) {
          (rec.strUsed == 0 || xfCacheInvalidate3D(rpFloor64_3D(rec.pool + rec.cmdCap), rpPad64_3D(rec.pool + rec.cmdCap, rec.strUsed), "rp strs M2C")) &&
          (rec.layerCount[0] == 0 || xfCacheInvalidate3D(rpFloor64_3D(rec.layerList[0]), rpPad64_3D(rec.layerList[0], rec.layerCount[0] * sizeof(uint16_t)), "rp layer0 M2C")) &&
          (rec.layerCount[1] == 0 || xfCacheInvalidate3D(rpFloor64_3D(rec.layerList[1]), rpPad64_3D(rec.layerList[1], rec.layerCount[1] * sizeof(uint16_t)), "rp layer1 M2C")) &&
-         xfCacheInvalidate3D(rpFloor64_3D(rec.opHeader), rpPad64_3D(rec.opHeader, rec.cmdCount * sizeof(uint32_t)), "rp opHeader M2C") &&
-         xfCacheInvalidate3D(rpFloor64_3D(rec.opY0), rpPad64_3D(rec.opY0, rec.cmdCount * sizeof(int16_t)), "rp opY0 M2C") &&
-         xfCacheInvalidate3D(rpFloor64_3D(rec.opY1), rpPad64_3D(rec.opY1, rec.cmdCount * sizeof(int16_t)), "rp opY1 M2C");
+         (rec.cmdCount == 0 || xfCacheInvalidate3D(rpFloor64_3D(rec.opHeader), rpPad64_3D(rec.opHeader, rec.cmdCount * sizeof(uint32_t)), "rp opHeader M2C")) &&
+         (rec.cmdCount == 0 || xfCacheInvalidate3D(rpFloor64_3D(rec.opY0), rpPad64_3D(rec.opY0, rec.cmdCount * sizeof(int16_t)), "rp opY0 M2C")) &&
+         (rec.cmdCount == 0 || xfCacheInvalidate3D(rpFloor64_3D(rec.opY1), rpPad64_3D(rec.opY1, rec.cmdCount * sizeof(int16_t)), "rp opY1 M2C"));
 }
 
 /* 3D-frame legs on top of the recorder pool: the draw list, bucket heads and

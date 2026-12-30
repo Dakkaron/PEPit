@@ -206,7 +206,9 @@ typedef struct {
   int32_t hudUs;         // framework HUD around the game draw (bars, labels)
   int32_t sysUs;         // doSystemTasks()
   int32_t taskUs;        // handlePhysioTask pre-draw section (task logic + sensor)
-  int32_t xfUs;          // updateUs breakdown: vertex transform + lighting
+  int32_t xfUs;          // updateUs breakdown: vertex transform + lighting; on
+                         // split frames this also absorbs the helper done-wait
+                         // and the helper-half M2C legs
   int32_t faceUs;        // updateUs breakdown: face cull/clip/draw-list submit
   int32_t bucketUs;      // updateUs breakdown: depth bucket sort
   int32_t billboardUs;   // inside the bucketUs window: billboard pass
@@ -228,8 +230,6 @@ typedef struct {
   uint32_t trisClipped;
   uint32_t spans;
   uint32_t pixels;
-  int32_t gapUs;
-  uint32_t gapPx;
   uint32_t frames;
 } World3DPerf3D;
 
