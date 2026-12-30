@@ -67,8 +67,6 @@ void gfxSpriteFree(Sprite& s);
 #define GFX2D_DITHER_TRANSPARENCY 0x04
 
 bool gfxSpriteLoadBmp(Sprite& s, const char* path, uint8_t options, uint16_t maskColor);
-bool gfxSpriteLoadAnim(Sprite& s, const char* path, int16_t animFrames,
-                       uint8_t options, uint16_t maskColor);
 // N consecutive records from one BMP whose height = N*frameH (gfxHandler
 // loadBmpAnim semantics; gfxSpriteLoadBmp is the N=1 case).
 bool gfxSpriteLoadAnimBmp(Sprite* records, int16_t count, const char* path,

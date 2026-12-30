@@ -9,8 +9,6 @@
 #include <utility>
 #include <vector>
 
-#include <esp_heap_caps.h>
-
 // Primitive kernels are ported 1:1 from the fork (ShapoGFX-derived,
 // MIT) so host output is pixel-identical; the golden files under
 // PEPitCompat/tests/golden/ are the gate. Clip model mapping: fork viewport
@@ -541,13 +539,6 @@ bool gfxSpriteLoadBmp(Sprite& s, const char* path, uint8_t options, uint16_t mas
   return gfxSpriteLoadAnimBmp(&s, 1, path, options, maskColor);
 }
 
-bool gfxSpriteLoadAnim(Sprite& s, const char* path, int16_t animFrames,
-                       uint8_t options, uint16_t maskColor) {
-  // Lua LoadAnimSprite semantics: one BMP (frame grid) in one record; the
-  // caller declares frameW/frameH afterwards. Height must divide evenly.
-  return gfxSpriteLoadAnimBmp(&s, 1, path, options, maskColor);
-}
-
 // Raw-buffer BMP loader (engine3d textures): same header/parse path as
 // gfxSpriteLoadAnimBmp (count 1) but allocates through the caller's function
 // and returns a flat RGB565 buffer the caller owns/frees. parseBitmapLine is
@@ -774,11 +765,17 @@ void gfxBlitSpriteScaled(Target& t, const Sprite& s, const Gfx2DVector2D* positi
   uint32_t displayH = t.h;
   int32_t toX = (drawPosX + spriteWScaled) < (float)displayW ? (int32_t)(drawPosX + spriteWScaled) : (int32_t)displayW;
   int32_t toY = (drawPosY + spriteHScaled) < (float)displayH ? (int32_t)(drawPosY + spriteHScaled) : (int32_t)displayH;
+  int32_t x0 = (drawPosX > 0 ? (int32_t)drawPosX : 0);
+  int32_t y0 = (drawPosY > 0 ? (int32_t)drawPosY : 0);
+  if (x0 < vpX(t)) x0 = vpX(t);
+  if (y0 < vpY(t)) y0 = vpY(t);
+  if (toX > vpW(t)) toX = vpW(t);
+  if (toY > vpH(t)) toY = vpH(t);
   float inverseScaleX = fabs(1 / scale->x);
   float inverseScaleY = fabs(1 / scale->y);
   uint16_t mc = swapBytes16((uint32_t)(uint16_t)maskColor);
   int32_t frameOffset = frameNr * frameHeight * frameWidth;
-  for (int32_t y = (drawPosY > 0 ? (int32_t)drawPosY : 0); y < toY; y++) {
+  for (int32_t y = y0; y < toY; y++) {
     int32_t addYScreen = y * displayW;
     int32_t scaledSpriteY = (int32_t)((y - drawPosY) * inverseScaleY);
     if (scaledSpriteY < 0) scaledSpriteY = 0;
@@ -789,7 +786,7 @@ void gfxBlitSpriteScaled(Target& t, const Sprite& s, const Gfx2DVector2D* positi
     } else {
       addYSprite = (frameHeight - scaledSpriteY - 1) * frameWidth + frameOffset;
     }
-    for (int32_t x = (drawPosX > 0 ? (int32_t)drawPosX : 0); x < toX; x++) {
+    for (int32_t x = x0; x < toX; x++) {
       int32_t scaledSpriteX = (int32_t)((x - drawPosX) * inverseScaleX);
       if (scaledSpriteX < 0) scaledSpriteX = 0;
       if (scaledSpriteX > frameWidth - 1) scaledSpriteX = frameWidth - 1;
@@ -877,6 +874,10 @@ void gfxBlitSpriteTransformed(Target& t, const Sprite& s, const Gfx2DVector2D* p
   int32_t endX = fmin((float)(t.w - 1), (float)(int32_t)ceil(maxX));
   int32_t startY = fmax(0.0f, (float)(int32_t)floor(minY));
   int32_t endY = fmin((float)(t.h - 1), (float)(int32_t)ceil(maxY));
+  if (startX < vpX(t)) startX = vpX(t);
+  if (startY < vpY(t)) startY = vpY(t);
+  if (endX >= vpW(t)) endX = vpW(t) - 1;
+  if (endY >= vpH(t)) endY = vpH(t) - 1;
 
   for (int32_t y = startY; y <= endY; ++y) {
     for (int32_t x = startX; x <= endX; ++x) {
@@ -1026,7 +1027,7 @@ int32_t gfxDrawChar(Target& t, uint16_t c, int32_t x, int32_t y, const TextStyle
       yo16 = yo;
     }
 
-    uint16_t hpc = 0;  // Horizontal foreground pixel count
+    uint16_t hpc = 0;
     for (yy = 0; yy < h; yy++) {
       for (xx = 0; xx < w; xx++) {
         if (bit == 0) {
@@ -1064,7 +1065,7 @@ void gfxDrawString(Target& t, const char* string, int32_t poX, int32_t poY, cons
   // off-center (gfxTextWidth itself is the unscaled sum).
   int32_t cwidth = gfxTextWidth(string) * style.size;
   int32_t cheight = g_glyphAb * style.size;
-  poY += cheight;  // Adjust for baseline datum of free fonts
+  poY += cheight;
   int32_t baseline = cheight;
 
   // Fork: BL/BC/BR grow cheight by the below-baseline extent.
