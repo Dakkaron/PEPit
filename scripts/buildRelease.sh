@@ -69,7 +69,7 @@ zip -rq ../release/SDCardContent.zip * -x "games/monster/*"
 cp ../release/firmware.bin .
 tar -cf ../release/SDCardUpdate.tar --exclude=profiles.ini --exclude=systemconfig.ini --exclude=games/monster *
 tar -czf ../release/SDCardUpdate.tar.gz --exclude=profiles.ini --exclude=systemconfig.ini --exclude=games/monster *
-zip -rq ../release/SDCardUpdate.zip * -x profiles.ini -x systemconfig.ini
+zip -rq ../release/SDCardUpdate.zip * -x profiles.ini -x systemconfig.ini -x "games/monster/*"
 rm firmware.bin
 cd ..
 
