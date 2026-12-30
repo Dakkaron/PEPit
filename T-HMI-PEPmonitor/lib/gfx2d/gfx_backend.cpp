@@ -2,16 +2,10 @@
 
 #if defined(ESP32) || defined(ESP_PLATFORM)
 
-// Panel-present seam: the firmware display layer (gfxHandler.cpp) provides
-// this free function over the existing i80 panel DMA. gfx2d stays
-// free of the vendored display lib — the engine never sees the panel
-// driver, only this hook.
-extern "C" bool panelPresentRectI80(int32_t x, int32_t y, int32_t w, int32_t h,
-                                    const uint16_t* pixels);
-extern "C" bool panelPresentRectI80Async(int32_t x, int32_t y, int32_t w, int32_t h,
-                                         const uint16_t* pixels);
-extern "C" bool panelPresentRectI80Drain();
-extern "C" bool panelPresentRectI80WaitIdle();
+// Panel-present seam: lib/panel/panel.cpp provides these free functions over
+// the ESP32-S3 i80 panel DMA. gfx2d stays free of the vendored display lib —
+// the engine never sees the panel driver, only this hook.
+#include "panel.hpp"
 
 namespace gfx2d {
 
@@ -70,10 +64,14 @@ static bool presentRect(int32_t x, int32_t y, int32_t w, int32_t h,
                         const uint16_t* pixels) {
   if (!sdl_tft_buffer || !pixels || w <= 0 || h <= 0) return false;
   if (x < 0 || y < 0 || x + w > 320 || y + h > 240) return false;
+  // Same bus lock the screenshot path takes, so a read can't tear against
+  // these writes.
+  sdlBusLock();
   for (int32_t row = 0; row < h; row++) {
     memcpy(sdl_tft_buffer + (size_t)(y + row) * 320 + x, pixels + (size_t)row * w,
            (size_t)w * sizeof(uint16_t));
   }
+  sdlBusUnlock();
   return true;
 }
 

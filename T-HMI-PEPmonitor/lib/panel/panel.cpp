@@ -77,24 +77,19 @@
 #define MAD_MV  0x20
 #define MAD_BGR 0x08
 
-/* ST7789 8080 write cycle: TWC min 66 ns (ST7789V) / 16 ns (ST7789V3) — the
- * old "450 ns" note was TRCFM (read from frame memory), not the write cycle.
- * LCD_CAM runs off PLL_F160M with the mandatory group /2 -> 80 MHz resolution;
- * I80_PCLK_HZ steps are 80/k: 40 (k=2), 26.7 (k=3), 20 (k=4). DEVICE VERDICT
- * 2026-12-29: 40 MHz (25 ns cycle) corrupts the panel — image doubled and
- * squished, colors broken, black blocks at chunk boundaries — this module
- * does not tolerate it; 20 MHz (50 ns) is the known-good operating point and
- * ships. The pre-upgrade "40-53 MB/s effective" was never a verified panel
- * operating point (likely an unapplied/default prescaler regime), so it is
- * not evidence of tolerance. 26.7 MHz (37.5 ns) is the only untested rung
- * between the two — a gamble, one flash to test. */
+/* LCD_CAM I80 PCLK: 40 MHz corrupts the panel on device (verified: doubled/
+ * squished image, broken colors); 20 MHz is the known-good operating point.
+ * The old "40 MHz worked" runs were never a verified panel operating point
+ * (likely an unapplied prescaler regime), so they are no evidence of
+ * tolerance. */
 #define I80_PCLK_HZ    20000000
-/* GDMA max transfer = one full strip (320x16 RGB565 = 10,240 B). The bounce
- * buffers are gone: the engine's triple strip-buffer pool feeds tx_color
- * directly and its state machine keeps a render target free while the others
- * raster or DMA, so the only cost of the bigger max is DMA descriptors. The
- * old 8192 cap existed for the 2x bounce (24576 cost ~97.5 KB internal and
- * starved the BLE controller+NimBLE host on IDF 5.5.5; 1884874). */
+/* GDMA max transfer only needs to cover one engine strip (H_STRIP3D rows of
+ * 320 px RGB565; currently 12 rows = 7,680 B). The bounce buffers are gone:
+ * the engine's strip-buffer pool feeds tx_color directly and its state
+ * machine keeps a render target free while the others raster or DMA, so the
+ * only cost of the bigger max is DMA descriptors. The old 8192 cap existed
+ * for the 2x bounce (24576 cost ~97.5 KB internal and starved the BLE
+ * controller+NimBLE host on IDF 5.5.5; 1884874). */
 #define I80_MAX_CHUNK  10240
 
 static int32_t panelW = 240;  // set by panelSetRotation (init runs portrait first)
@@ -259,7 +254,6 @@ static esp_lcd_i80_bus_handle_t  i80Bus = nullptr;
 static esp_lcd_panel_io_handle_t i80Io = nullptr;
 static SemaphoreHandle_t i80DoneSem = nullptr;
 static uint32_t i80InitLastTryMs = 0;
-static bool i80Broken = false; // a half-finished transfer leaves the bus unusable, disable further attempts
 static bool i80TransferPending = false;
 static bool i80TransferOk = true;
 static bool i80TransactionPending = false;
@@ -355,6 +349,9 @@ static void panelPresentRectI80EndTransactionLocked() {
 
 static bool panelPresentRectI80FailLocked() {
   panelPresentRectI80EndTransactionLocked();
+  // A stalled DMA can still finish late and leave a credit behind; drain it
+  // or the NEXT WaitLocked would consume it and falsely report success.
+  while (xSemaphoreTake(i80DoneSem, 0) == pdTRUE) {}
   Serial.println("panel i80: transfer stalled, re-init panel and retry i80");
   panelInit();
   i80TransferPending = false;
@@ -377,14 +374,17 @@ extern "C" bool panelPresentRectI80Async(int32_t x, int32_t y, int32_t w, int32_
   if (!data || w <= 0 || h <= 0 || x < 0 || y < 0) return false;
   if (x + w > panelW || y + h > panelH) return false;
   std::lock_guard<std::mutex> busLock(panelBusMutex);
-  if (i80Broken || !i80InitBus()) return false;
+  if (!i80InitBus()) return false;
 
   size_t rowBytes = (size_t)w * 2;
   int rows = 0;
   for (int g = (int)(I80_MAX_CHUNK / rowBytes); g >= 1; g--) {
     if (((size_t)g * rowBytes % 64) == 0 && h % g == 0) { rows = g; break; }
   }
-  if (!rows) return false;
+  // The 64-byte alignment above is a cache-line optimization, not a
+  // correctness requirement (esp_lcd i80 tx_color is a byte-stream DMA);
+  // widths that fit no aligned g present row-by-row instead of being dropped.
+  if (!rows) rows = 1;
   size_t chunk = (size_t)rows * rowBytes;
   size_t nchunks = (size_t)h / rows;
   const uint8_t* src = (const uint8_t*)data;
