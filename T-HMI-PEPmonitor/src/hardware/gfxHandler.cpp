@@ -155,10 +155,12 @@ static void refreshAndDrawMenuSprite(ForkTextState* display, uint32_t slotId, St
     if (menuGfxSlot[slotId] < 0) {
       menuGfxSlot[slotId] = gfx2d::gfxSpriteFindFree();
     }
+    bool loaded = false;
     if (menuGfxSlot[slotId] >= 0) {
-      gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(menuGfxSlot[slotId]), path.c_str(), 0, 0xf81f);
+      loaded = gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(menuGfxSlot[slotId]), path.c_str(), 0, 0xf81f);
     }
-    menuGfxPaths[slotId] = path;
+    // Cache the path only on success — a failed load must retry next frame.
+    if (loaded) menuGfxPaths[slotId] = path;
   }
   if (menuGfxSlot[slotId] < 0) return;
   const gfx2d::Sprite& sp = gfx2d::gfxSpriteAt(menuGfxSlot[slotId]);

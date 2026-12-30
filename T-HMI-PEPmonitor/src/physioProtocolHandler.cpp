@@ -540,10 +540,23 @@ static void drawFinished() {
     // sprites (0x0000 key, == the fork's pushImage(...,0x0000)).
     static int winImageSlot = -1;
     static int updateIconSlot = -1;
-    if (winImageSlot < 0) winImageSlot = gfx2d::gfxSpriteFindFree();
-    if (updateIconSlot < 0) updateIconSlot = gfx2d::gfxSpriteFindFree();
-    if (winImageSlot >= 0) gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(winImageSlot), winScreenPath.c_str(), 0, 0x0000);
-    if (updateIconSlot >= 0) gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(updateIconSlot), "/gfx/systemupdate.bmp", 0, 0x0000);
+    // Latch only on success: a transient SD error must not kill the win
+    // image / update icon for the session (failed loads leave the slot
+    // unowned, so the next frame retries).
+    if (winImageSlot < 0) {
+      int slot = gfx2d::gfxSpriteFindFree();
+      if (slot >= 0 &&
+          gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(slot), winScreenPath.c_str(), 0, 0x0000)) {
+        winImageSlot = slot;
+      }
+    }
+    if (updateIconSlot < 0) {
+      int slot = gfx2d::gfxSpriteFindFree();
+      if (slot >= 0 &&
+          gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(slot), "/gfx/systemupdate.bmp", 0, 0x0000)) {
+        updateIconSlot = slot;
+      }
+    }
 
     gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
 

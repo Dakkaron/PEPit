@@ -462,13 +462,13 @@ static int lua_wrapper_loadAnimSprite(lua_State* luaState) {
   spriteMetadata[slot].frameW = luaL_checknumber(luaState, 2);
   spriteMetadata[slot].frameH = luaL_checknumber(luaState, 3);
   if (spriteMetadata[slot].frameW > sp.w) {
-    Serial.printf("ERROR: Frame width (%d) is larger than sprite width (%d)!", spriteMetadata[slot].frameW, sp.w);
+    Serial.printf("ERROR: Frame width (%d) is larger than sprite width (%d)!", (int)spriteMetadata[slot].frameW, sp.w);
     gfx2d::gfxSpriteFree(sp);
     lua_pushinteger(luaState, -1);
     return 1;
   }
   if (spriteMetadata[slot].frameH > sp.h) {
-    Serial.printf("ERROR: Frame height (%d) is larger than sprite height (%d)!", spriteMetadata[slot].frameH, sp.h);
+    Serial.printf("ERROR: Frame height (%d) is larger than sprite height (%d)!", (int)spriteMetadata[slot].frameH, sp.h);
     gfx2d::gfxSpriteFree(sp);
     lua_pushinteger(luaState, -1);
     return 1;
@@ -547,6 +547,7 @@ static int lua_wrapper_drawSprite(lua_State* luaState) {
       int32_t sh = spriteMetadata[handle].frameH;
       if (sw <= 0 || sh <= 0) return 0;
       int32_t cols = gfx2d::gfxSpriteAt(handle).w / sw;
+      if (cols <= 0) return 0;
       int32_t col = frame % cols;
       int32_t row = frame / cols;
       if (scale.x == 1.0f && scale.y == 1.0f && angle == 0.0f && frame == 0) {
@@ -589,6 +590,7 @@ static int lua_wrapper_drawSprite(lua_State* luaState) {
     int32_t sh = spriteMetadata[handle].frameH;
     if (sw <= 0 || sh <= 0) return 0;
     int32_t cols = spr.w / sw;
+    if (cols <= 0) return 0;
     int32_t col = frame % cols;
     int32_t row = frame / cols;
     if (scale.x==1.0f && scale.y==1.0f && angle==0.0f && frame==0) {
@@ -711,6 +713,8 @@ static int lua_wrapper_drawString(lua_State* luaState) {
     if (gLuaOffscreen) {
       gfx2d::TextStyle style;
       style.color = luaDisplay->textcolor;
+      // bgColor = textcolor: the fork's setTextColor(c) sets fg==bg, and
+      // gfx2d skips the bg fill when color==bgColor — opaque text, no box.
       style.bgColor = luaDisplay->textcolor;
       style.size = luaDisplay->textsize;
       style.datum = luaDisplay->textdatum;

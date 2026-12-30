@@ -5,7 +5,6 @@
 #include "hardware/powerHandler.h"
 #include "engine3d.hpp"
 #include "gfx2d.hpp"
-#include "systemconfig.h"
 
 #define EXECUTION_LOG_MAX_LINES 24
 

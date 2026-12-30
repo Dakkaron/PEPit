@@ -155,9 +155,15 @@ struct MigrationParser {
     if (keyLen >= sizeof(keyBuf)) keyLen = sizeof(keyBuf) - 1;
     memcpy(keyBuf, start, keyLen);
     keyBuf[keyLen] = 0;
+    // The firmware's own INI reader trims spaces/tabs around keys and values;
+    // match it so "key = value" style configs migrate too.
+    while (keyLen > 0 && (keyBuf[keyLen - 1] == ' ' || keyBuf[keyLen - 1] == '\t')) keyLen--;
+    keyBuf[keyLen] = 0;
     String key(keyBuf);
     const char* valueStart = eq + 1;
-    uint32_t valueLen = (start + len) - valueStart;
+    const char* valueEnd = start + len;
+    while (valueStart < valueEnd && (*valueStart == ' ' || *valueStart == '\t')) valueStart++;
+    uint32_t valueLen = (uint32_t)(valueEnd - valueStart);
     while (valueLen > 0 && (valueStart[valueLen - 1] == ' ' || valueStart[valueLen - 1] == '\t')) valueLen--;
     char valueBuf[256];
     if (valueLen >= sizeof(valueBuf)) valueLen = sizeof(valueBuf) - 1;
@@ -594,16 +600,15 @@ bool writeMonsterChunks(const String& dataDir, std::vector<MigratedMonster>& mon
 }
 
 bool writeGameConfig(const String& path, const MigrationParser& parser, String* errorMessage) {
-  // FILE_WRITE truncates on open, so back the old config up in PSRAM first:
-  // a failed write below restores it and the game stays retryable on the
-  // next scan. A nullptr backup (alloc failure) means no rollback is possible.
-  char* backup = readFileToNewPSBuffer(path.c_str());
-  File file = SD_MMC.open(path.c_str(), FILE_WRITE, true);
+  // Written to a .new sidecar and committed with rename: the original config
+  // is never truncated, so a failed write — or power loss mid-write — leaves
+  // the template=monster config intact and retryable on the next scan.
+  const String tmpPath = path + ".new";
+  File file = SD_MMC.open(tmpPath.c_str(), FILE_WRITE, true);
   if (!file) {
     errorMessage->concat("Failed to open ");
-    errorMessage->concat(path);
+    errorMessage->concat(tmpPath);
     errorMessage->concat(" for writing\n");
-    if (backup != nullptr) free(backup);
     return false;
   }
   String line = "[game]\n";
@@ -657,7 +662,20 @@ bool writeGameConfig(const String& path, const MigrationParser& parser, String* 
     ok = writeString(file, line, errorMessage);
   }
   file.close();
-  if (!ok && backup != nullptr) {
+  if (!ok) {
+    SD_MMC.remove(tmpPath.c_str());
+    return false;
+  }
+  if (SD_MMC.rename(tmpPath.c_str(), path.c_str())) return true;
+  // rename refused (a core without overwrite semantics): delete+rename with a
+  // PSRAM backup so the original can be restored if that also fails.
+  char* backup = readFileToNewPSBuffer(path.c_str());
+  SD_MMC.remove(path.c_str());
+  if (SD_MMC.rename(tmpPath.c_str(), path.c_str())) {
+    if (backup != nullptr) free(backup);
+    return true;
+  }
+  if (backup != nullptr) {
     File restore = SD_MMC.open(path.c_str(), FILE_WRITE, true);
     if (!restore) {
       errorMessage->concat("Failed to reopen ");
@@ -672,9 +690,13 @@ bool writeGameConfig(const String& path, const MigrationParser& parser, String* 
       }
       restore.close();
     }
+    free(backup);
   }
-  if (backup != nullptr) free(backup);
-  return ok;
+  SD_MMC.remove(tmpPath.c_str());
+  errorMessage->concat("Failed to commit ");
+  errorMessage->concat(path);
+  errorMessage->concat("\n");
+  return false;
 }
 
 }  // namespace
