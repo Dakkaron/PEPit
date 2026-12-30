@@ -916,8 +916,10 @@ static int lua_wrapper_print(lua_State* luaState) {
                        // unicode table, so ¶ is used as a stand-in for € to save space.
   // The fork's write() draws at the raw cursor ignoring datum (L_BASELINE
   // nets gfxDrawString's baseline shift to zero); recordTextLines mirrors
-  // the '\n' line structure. No shipped game calls Print/Println (only
-  // SerialPrint*), so the cursor-advance approximation ships.
+  // the '\n' line structure. The monster skeleton calls Print for its
+  // counters/enemy name — consecutive calls rely on the cursor advance,
+  // which approximates the per-glyph sum with the last line's textWidth;
+  // the few-px drift per call is the accepted cosmetic trade.
   if (gLuaOffscreen) {
     luaPrintDrawLines(s, luaDisplay->getCursorX(), luaDisplay->getCursorY());
   } else {
