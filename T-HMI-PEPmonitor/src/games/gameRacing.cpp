@@ -43,8 +43,6 @@ static void allocRaceGfxSlots() {
   for (int16_t i = 0; i < 5; i++) nitroEffectGfxSlot[i] = run >= 0 ? run + i : -1;
 }
 
-// Sprite dimensions: the fork read width()/height() off its sprites; the
-// slot carries the same w/h (the two loaders are golden-proven identical).
 // gfxSpriteAt resolves out-of-range handles to an empty record, so a failed
 // claim reads 0 — the fork's uncreated-sprite value.
 static int32_t raceSpriteW(int32_t slot) { return gfx2d::gfxSpriteAt(slot).w; }
@@ -53,8 +51,7 @@ static int32_t raceSpriteH(int32_t slot) { return gfx2d::gfxSpriteAt(slot).h; }
 // key < 0 => the fork's opaque pushToSprite; else its keyed (transparent)
 // variant. A negative slot drops the sprite (pool exhausted or load failed);
 // gfxBlitSprite no-ops on null pixels anyway.
-static void raceBlit(ForkTextState* display, int32_t slot,
-                     int32_t x, int32_t y, int32_t key) {
+static void raceBlit(int32_t slot, int32_t x, int32_t y, int32_t key) {
   if (slot < 0) return;
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   if (key < 0) {
@@ -67,8 +64,8 @@ static void raceBlit(ForkTextState* display, int32_t slot,
 }
 
 // Road-geometry draws: float coords truncate exactly like the fork call they
-// replace (the fork takes int32 args, so the conversion happens at the call).
-static void raceHLine(ForkTextState* display, int32_t x, int32_t y, float w, uint32_t color) {
+// replace.
+static void raceHLine(int32_t x, int32_t y, float w, uint32_t color) {
   int32_t wi = (int32_t)w;
   // Fork drawFastHLine clips off-screen rows to no-ops; skip them so the
   // 4096-op frame budget survives the race's negative-mY tunnel rows.
@@ -77,21 +74,21 @@ static void raceHLine(ForkTextState* display, int32_t x, int32_t y, float w, uin
                      wi, color);
 }
 
-static void raceVLine(ForkTextState* display, int32_t x, int32_t y, float h, uint32_t color) {
+static void raceVLine(int32_t x, int32_t y, float h, uint32_t color) {
   int32_t hi = (int32_t)h;
   if (hi <= 0 || x < 0 || x >= 320 || y >= 240 || y + hi <= 0) return;
   gfx2d::gfxRecVLine(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, x, y,
                      hi, color);
 }
 
-static void racePixel(ForkTextState* display, int32_t x, int32_t y, uint32_t color) {
+static void racePixel(int32_t x, int32_t y, uint32_t color) {
   if (x < 0 || x >= 320 || y < 0 || y >= 240) return;
   // No PIXEL op in the recorder; a 1x1 fill is pixel-identical.
   gfx2d::gfxRecFillRect(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
                         x, y, 1, 1, color);
 }
 
-static void raceFillRect(ForkTextState* display, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color) {
+static void raceFillRect(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color) {
   if (w <= 0 || h <= 0 || x >= 320 || y >= 240 || x + w <= 0 || y + h <= 0) return;
   gfx2d::gfxRecFillRect(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
                         x, y, w, h, color);
@@ -176,9 +173,9 @@ static void drawEnemyCar(ForkTextState* display, int32_t x, int32_t y, int32_t w
     }
     int32_t slot = enemyCarGfxSlot[enemySpriteId][enemySpriteLevel];
     if (currentTurnType == TURN_RIGHT || currentTurnType == TURN_HARD_RIGHT) {
-      raceBlit(display, slot, x + w - w/7 - raceSpriteW(slot)/2, y - raceSpriteH(slot), 0);
+      raceBlit(slot, x + w - w/7 - raceSpriteW(slot)/2, y - raceSpriteH(slot), 0);
     } else {
-      raceBlit(display, slot, x + w/7 - raceSpriteW(slot)/2, y - raceSpriteH(slot), 0);
+      raceBlit(slot, x + w/7 - raceSpriteW(slot)/2, y - raceSpriteH(slot), 0);
     }
   }
 }
@@ -188,30 +185,30 @@ static void legacy_drawRace_desert(ForkTextState* display, float x, int32_t y, f
   float railThickness = 0.08*w;
   float lampHeight = 0.8*w;
   int32_t dxTotal = constrain((lastX-lastW/5) - (x-w/5), 0, 5);
-  raceHLine(display, 0, y, x-w*0.1, (roadYOffset/6) % 2 ? 0x94a0 : 0xce80);
-  raceHLine(display, _max(0,x+w*1.1), y, 320, (roadYOffset/6) % 2 ? 0x94a0 : 0xce80);
+  raceHLine(0, y, x-w*0.1, (roadYOffset/6) % 2 ? 0x94a0 : 0xce80);
+  raceHLine(_max(0,x+w*1.1), y, 320, (roadYOffset/6) % 2 ? 0x94a0 : 0xce80);
   for (int8_t dx = 0; dx <= dxTotal; dx++) {
-    raceVLine(display, x-w*0.2 + dx, y-railTopHeight, (roadYOffset % 12) == 6 ? railTopHeight : railThickness, (roadYOffset/6) % 2 ? 0xbdf7 : 0xce59);
+    raceVLine(x-w*0.2 + dx, y-railTopHeight, (roadYOffset % 12) == 6 ? railTopHeight : railThickness, (roadYOffset/6) % 2 ? 0xbdf7 : 0xce59);
   }
   int32_t dxTotalR = constrain((lastX+lastW+lastW/5) - (x+w+w/5), -5, 0);
   for (int8_t dx = dxTotalR; dx <= 0; dx++) {
-    raceVLine(display, x+w*1.2 + dx, y-railTopHeight, (roadYOffset % 12) == 6 ? railTopHeight : railThickness, (roadYOffset/6) % 2 ? 0xbdf7 : 0xce59);
+    raceVLine(x+w*1.2 + dx, y-railTopHeight, (roadYOffset % 12) == 6 ? railTopHeight : railThickness, (roadYOffset/6) % 2 ? 0xbdf7 : 0xce59);
   }
 
   // Draw lamp mast
   if (((roadYOffset) % 12) == 1) {
     for (int32_t dx = _min(dxTotal, 0); dx < _max(dxTotal + 1, 1); dx++) {
-      raceVLine(display, x-w*0.2 + dx, y-lampHeight, lampHeight, (roadYOffset/6) & 0x1 ? 0xbdf7 : 0xce59);
+      raceVLine(x-w*0.2 + dx, y-lampHeight, lampHeight, (roadYOffset/6) & 0x1 ? 0xbdf7 : 0xce59);
     }
     for (int32_t i=0;i<(w*0.02);i++) {
-      raceHLine(display, x-w*0.2, y-lampHeight+i, w*(0.2+0.5+0.125), (roadYOffset/6) & 0x1 ? 0xbdf7 : 0xce59);
+      raceHLine(x-w*0.2, y-lampHeight+i, w*(0.2+0.5+0.125), (roadYOffset/6) & 0x1 ? 0xbdf7 : 0xce59);
     }
   }
 
   // Draw lamp
   if (((roadYOffset) % 12) == 1) {
     for (uint32_t i=1;i<(w*0.05)+1;i++) {
-      raceHLine(display, x + w*(0.5 - 0.125), y-lampHeight+i, w/4, 0xffff);
+      raceHLine(x + w*(0.5 - 0.125), y-lampHeight+i, w/4, 0xffff);
     }
   }
 }
@@ -220,7 +217,7 @@ void legacy_drawRace_tunnel(ForkTextState* display, float x, int32_t y, float w,
   float wallHeight = w;
 
   // Draw roof
-  raceHLine(display, x-w*0.2, y-wallHeight, w*1.4, (roadYOffset/6) % 2 ? 0x5AEB : 0x8410);
+  raceHLine(x-w*0.2, y-wallHeight, w*1.4, (roadYOffset/6) % 2 ? 0x5AEB : 0x8410);
 
   if (drawMountain) {
     // Constant-color bands: FillRects are pixel-identical to the per-row
@@ -232,12 +229,12 @@ void legacy_drawRace_tunnel(ForkTextState* display, float x, int32_t y, float w,
     int32_t bandTop = top < 0 ? 0 : top;
     int32_t bandBot = y > 240 ? 240 : y;
     if (bandBot > bandTop) {
-      raceFillRect(display, 0, bandTop, leftW, bandBot - bandTop, 0x7bef);
-      raceFillRect(display, rightX, bandTop, 320 - rightX, bandBot - bandTop, 0x7bef);
+      raceFillRect(0, bandTop, leftW, bandBot - bandTop, 0x7bef);
+      raceFillRect(rightX, bandTop, 320 - rightX, bandBot - bandTop, 0x7bef);
     }
     int32_t skyH = top > 240 ? 240 : top;
     if (skyH > 0) {
-      raceFillRect(display, 0, 0, 320, skyH, 0x7bef);
+      raceFillRect(0, 0, 320, skyH, 0x7bef);
     }
   }
 
@@ -245,28 +242,28 @@ void legacy_drawRace_tunnel(ForkTextState* display, float x, int32_t y, float w,
   int32_t dxTotal = constrain((lastX-lastW/5) - (x-w/5), -5, 5);
   if (dxTotal>=0) { // Only draw left wall if visible
     for (int32_t dx = 0; dx <= dxTotal; dx++) {
-      raceVLine(display, x-w*0.2 + dx, y-wallHeight, wallHeight, (roadYOffset/6) % 2 ? 0xbdf7 : 0xce59);
+      raceVLine(x-w*0.2 + dx, y-wallHeight, wallHeight, (roadYOffset/6) % 2 ? 0xbdf7 : 0xce59);
     }
   }
   dxTotal = constrain((lastX+lastW+lastW/5) - (x+w+w/5), -5, 5);
   if (dxTotal<=0) { // Only draw right wall if visible
     for (int32_t dx = dxTotal; dx <= 0; dx++) {
-      raceVLine(display, x+w*1.2 + dx, y-wallHeight, wallHeight, (roadYOffset/6) % 2 ? 0xbdf7 : 0xce59);
+      raceVLine(x+w*1.2 + dx, y-wallHeight, wallHeight, (roadYOffset/6) % 2 ? 0xbdf7 : 0xce59);
     }
 
     // Draw emergency escape sign
     if ((roadYOffset % 40) == 0) {
       for (int32_t dx = _min(dxTotal, 0); dx < _max(dxTotal + 1, 1); dx++) {
-        raceVLine(display, x+w*1.2 + dx, y-w*0.5, w/10, 0x0540);
-        racePixel(display, x+w*1.2 + dx, y-w*0.5, 0x0000);
-        racePixel(display, x+w*1.2 + dx, y-w*0.4, 0x0000);
+        raceVLine(x+w*1.2 + dx, y-w*0.5, w/10, 0x0540);
+        racePixel(x+w*1.2 + dx, y-w*0.5, 0x0000);
+        racePixel(x+w*1.2 + dx, y-w*0.4, 0x0000);
       }
     }
 
     // Draw escape door
     if ((roadYOffset % 40) > 1 && (roadYOffset % 40) < 4) {
       for (int32_t dx = _min(dxTotal, 0); dx < _max(dxTotal + 1, 1); dx++) {
-        raceVLine(display, x+w*1.2 + dx, y-w*0.5, w*0.5, 0x3166);
+        raceVLine(x+w*1.2 + dx, y-w*0.5, w*0.5, 0x3166);
       }
     }
   }
@@ -279,7 +276,7 @@ void legacy_drawRace_tunnel(ForkTextState* display, float x, int32_t y, float w,
   //Draw lamp
   if (((roadYOffset/2) % 6) == 1) {
     for (uint32_t i=1;i<(w*0.05)+1;i++) {
-      raceHLine(display, x + w*(0.5 - 0.25), y-wallHeight+i, w*0.5, 0xffff);
+      raceHLine(x + w*(0.5 - 0.25), y-wallHeight+i, w*0.5, 0xffff);
     }
   }
 }
@@ -316,7 +313,7 @@ static void drawRace(ForkTextState* display, BlowData* blowData, int32_t animTim
       break;
   }
   for (int32_t y=0;y<HORIZON_Y;y++) {
-    raceHLine(display, 0, y, 320, 0x31b4);
+    raceHLine(0, y, 320, 0x31b4);
   }
   for (int32_t y=HORIZON_Y;y<190;y++) {
     lastX = x;
@@ -327,13 +324,13 @@ static void drawRace(ForkTextState* display, BlowData* blowData, int32_t animTim
       lastW = w;
     }
     // Draw road surface
-    raceHLine(display, x, y, w, ((roadYOffset/6) % 2 ? 0x5AEB : 0x8410));
+    raceHLine(x, y, w, ((roadYOffset/6) % 2 ? 0x5AEB : 0x8410));
     // Draw embankment
-    raceHLine(display, x-w*0.1, y, w*0.1, (roadYOffset/3) % 2 ? 0xf800: 0xffff);
-    raceHLine(display, x+w, y, w*0.1, (roadYOffset/3) % 2 ? 0xf800: 0xffff);
+    raceHLine(x-w*0.1, y, w*0.1, (roadYOffset/3) % 2 ? 0xf800: 0xffff);
+    raceHLine(x+w, y, w*0.1, (roadYOffset/3) % 2 ? 0xf800: 0xffff);
     // Draw center line
     if ((roadYOffset/4) % 2) {
-      raceHLine(display, x+w*0.5-w*0.05, y, w*0.1, 0xffff);
+      raceHLine(x+w*0.5-w*0.05, y, w*0.1, 0xffff);
     }
 
     if (roadYOffset % 1000 < 500) {
@@ -362,59 +359,59 @@ static void drawRace(ForkTextState* display, BlowData* blowData, int32_t animTim
     nitroEffectXOffset = -10;
   }
   uint32_t playerCarSpriteId = playerTurnType*2 + ((blowData->ms/200) % 2);
-  raceBlit(display, playerCarGfxSlot[playerCarSpriteId], 160-raceSpriteW(playerCarGfxSlot[playerCarSpriteId])/2, 187-raceSpriteH(playerCarGfxSlot[playerCarSpriteId]), 0x0000);
+  raceBlit(playerCarGfxSlot[playerCarSpriteId], 160-raceSpriteW(playerCarGfxSlot[playerCarSpriteId])/2, 187-raceSpriteH(playerCarGfxSlot[playerCarSpriteId]), 0x0000);
   if (nitro>0 && animTime <= 2000 && !(blowData->lastBlowStatus & LAST_BLOW_FAILED)) {
     uint8_t animFrame = _max(0,_min(5,(2000-animTime)/400));
     // animFrame 5 reads one past the 5-frame run (the fork indexed one past
     // its sprite array too); drop instead of following garbage.
     int32_t effectSlot = animFrame < 5 ? nitroEffectGfxSlot[animFrame] : -1;
-    raceBlit(display, effectSlot, 125 + nitroEffectXOffset, 170 + (animFrame <= 2 ? 6 : 0), 0x0000);
+    raceBlit(effectSlot, 125 + nitroEffectXOffset, 170 + (animFrame <= 2 ? 6 : 0), 0x0000);
   }
 }
 
 void drawShortBlowGame_racing(ForkTextState* display, BlowData* blowData, String* errorMessage) {
   int32_t animTime = ((int32_t)blowData->ms) - ((int32_t)blowData->blowEndMs);
   for (uint8_t i = 0; i<=3; i++) {
-    raceFillRect(display, i*80, 30, 80, 145, i%2 ? 0x5AEB : 0x8410);
+    raceFillRect(i*80, 30, 80, 145, i%2 ? 0x5AEB : 0x8410);
   }
   for (uint8_t i = 0; i<7; i++) {
-    raceFillRect(display, i*55, 95, 35, 10, 0xFFFF);
+    raceFillRect(i*55, 95, 35, 10, 0xFFFF);
   }
   for (uint8_t i = 0; i<8; i++) {
-    raceFillRect(display, i*40, 20, 40, 10, i%2 ? 0xF800 : 0xFFFF);
-    raceFillRect(display, i*40, 165, 40, 10, i%2 ? 0xF800 : 0xFFFF);
+    raceFillRect(i*40, 20, 40, 10, i%2 ? 0xF800 : 0xFFFF);
+    raceFillRect(i*40, 165, 40, 10, i%2 ? 0xF800 : 0xFFFF);
   }
   if (animTime <= 2000 && !(blowData->lastBlowStatus & LAST_BLOW_FAILED)) {
     if (blowData->blowCount==1) {
-      raceBlit(display, pitstopWheelGfxSlot, 15, 40 + animTime/40, 0x0000);
+      raceBlit(pitstopWheelGfxSlot, 15, 40 + animTime/40, 0x0000);
     }
     if (blowData->blowCount==2) {
-      raceBlit(display, pitstopWheelGfxSlot, 85, 40 + animTime/40, 0x0000);
+      raceBlit(pitstopWheelGfxSlot, 85, 40 + animTime/40, 0x0000);
     }
     if (blowData->blowCount==3) {
-      raceBlit(display, pitstopWheelGfxSlot, 15, 140 - animTime/40, 0x0000);
+      raceBlit(pitstopWheelGfxSlot, 15, 140 - animTime/40, 0x0000);
     }
     if (blowData->blowCount==4) {
-      raceBlit(display, pitstopWheelGfxSlot, 85, 140 - animTime/40, 0x0000);
+      raceBlit(pitstopWheelGfxSlot, 85, 140 - animTime/40, 0x0000);
     }
     if (blowData->blowCount==5) {
-      raceBlit(display, pitstopCarGfxSlot[0], animTime*animTime/5000, 70, 0x0000);
+      raceBlit(pitstopCarGfxSlot[0], animTime*animTime/5000, 70, 0x0000);
     }
   }
   if (blowData->blowCount<1) {
-    raceBlit(display, pitstopWheelGfxSlot, 15, 40, 0x0000);
+    raceBlit(pitstopWheelGfxSlot, 15, 40, 0x0000);
   }
   if (blowData->blowCount<2) {
-    raceBlit(display, pitstopWheelGfxSlot, 85, 40, 0x0000);
+    raceBlit(pitstopWheelGfxSlot, 85, 40, 0x0000);
   }
   if (blowData->blowCount<3) {
-    raceBlit(display, pitstopWheelGfxSlot, 15, 140, 0x0000);
+    raceBlit(pitstopWheelGfxSlot, 15, 140, 0x0000);
   }
   if (blowData->blowCount<4) {
-    raceBlit(display, pitstopWheelGfxSlot, 85, 140, 0x0000);
+    raceBlit(pitstopWheelGfxSlot, 85, 140, 0x0000);
   }
   if (blowData->blowCount<5) {
-    raceBlit(display, pitstopCarGfxSlot[0], 0, 70, 0x0000);
+    raceBlit(pitstopCarGfxSlot[0], 0, 70, 0x0000);
   }
 }
 
@@ -465,7 +462,7 @@ void drawLongBlowGame_racing(ForkTextState* display, BlowData* blowData, String*
     display->setCursor(247, 12);
     display->setTextSize(3);
     printShaded(display, (nitro<10 ? " " : "") + String(nitro) + "x");
-    raceBlit(display, nitroSGfxSlot, 300, 5, 0x0000);
+    raceBlit(nitroSGfxSlot, 300, 5, 0x0000);
   }
 
   if (blowData->cycleNumber==blowData->totalCycleNumber-1 && blowData->blowCount==blowData->totalLongBlowRepetitions+blowData->totalEqualBlowRepetitions-1 && !savedBlows) {
@@ -486,10 +483,10 @@ void drawTrampolineGame_racing(ForkTextState* display, JumpData* jumpData, Strin
   uint8_t earnedNitro = (jumpData->jumpCount / 100);
   int32_t bottleSpacingX = (raceSpriteW(nitroLGfxSlot)+5);
   for (uint8_t currentBottle=0; currentBottle<earnedNitro; currentBottle++) {
-    raceBlit(display, nitroLGfxSlot, 50 + bottleSpacingX*currentBottle, 70, 0x0000);
+    raceBlit(nitroLGfxSlot, 50 + bottleSpacingX*currentBottle, 70, 0x0000);
   }
-  raceBlit(display, nitroLGfxSlot, 50 + bottleSpacingX*(earnedNitro), 70, 0x0000);
-  raceFillRect(display, 50+bottleSpacingX*(earnedNitro), 70, raceSpriteW(nitroLGfxSlot), raceSpriteH(nitroLGfxSlot)*(100-(jumpData->jumpCount%100))/100, 0x0000);
+  raceBlit(nitroLGfxSlot, 50 + bottleSpacingX*(earnedNitro), 70, 0x0000);
+  raceFillRect(50+bottleSpacingX*(earnedNitro), 70, raceSpriteW(nitroLGfxSlot), raceSpriteH(nitroLGfxSlot)*(100-(jumpData->jumpCount%100))/100, 0x0000);
   if (!saved && jumpData->msLeft<0) {
     saved = true;
     nitro += earnedNitro;

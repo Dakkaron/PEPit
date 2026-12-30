@@ -21,6 +21,9 @@ void drawInhalationBlowGame_lua(ForkTextState* display, BlowData* blowData, Stri
 bool displayProgressionMenu_lua(ForkTextState* display, String *errorMessage);
 void endGame_lua(String* errorMessage);
 bool displayWinScreen_lua(ForkTextState* display, String *errorMessage);
+// Test-only: zeroes the updateBlowData/updateJumpData frame-delta statics so
+// host tests aren't order-fragile. Production never calls this.
+void luaResetBlowJumpTiming();
 String lua_dofile(const String path);
 String lua_dostring(const char* script, String marker);
 String lua_dostring(const char* script, String marker, bool strictMode);

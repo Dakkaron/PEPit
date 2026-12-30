@@ -1,4 +1,5 @@
 #include "monsterMigration.hpp"
+#include "hardware/sdHandler.h"
 #include <SD_MMC.h>
 #include <FS.h>
 #include <vector>
@@ -36,6 +37,9 @@ struct LineSplitter {
   char line[MIGRATE_LINE_BUF_LEN];
   uint32_t len = 0;
   bool skipLf = false;
+  // An overlong line would truncate silently and corrupt data (imagePath,
+  // evolvesTo); the callers must fail the migration instead.
+  bool overflowed = false;
 
   bool feedChar(char c) {
     if (skipLf) {
@@ -48,7 +52,11 @@ struct LineSplitter {
       len = 0;
       return true;
     }
-    if (len < MIGRATE_LINE_BUF_LEN - 2) line[len++] = c;
+    if (len < MIGRATE_LINE_BUF_LEN - 2) {
+      line[len++] = c;
+    } else {
+      overflowed = true;
+    }
     return false;
   }
 
@@ -296,6 +304,13 @@ bool copyInitLuaPatched(const String& srcPath, const String& dstPath, SkeletonCo
   src.close();
   dst.close();
   if (!ok) return false;
+  if (splitter.overflowed) {
+    errorMessage->concat(srcPath);
+    errorMessage->concat(" has a line longer than ");
+    errorMessage->concat(String(MIGRATE_LINE_BUF_LEN - 2));
+    errorMessage->concat(" chars\n");
+    return false;
+  }
   if (!ctx->foundMonsterCount || !ctx->foundMaxMonsterCount || !ctx->foundChunks) {
     errorMessage->concat("init.lua is missing the monsterCount/maxMonsterCount/MonsterDataChunks anchors\n");
     return false;
@@ -396,6 +411,13 @@ bool parseGameIni(const String& iniPath, MigrationParser* parser, String* errorM
     parser->feedLine(splitter.line);
   }
   file.close();
+  if (splitter.overflowed) {
+    errorMessage->concat(iniPath);
+    errorMessage->concat(" has a line longer than ");
+    errorMessage->concat(String(MIGRATE_LINE_BUF_LEN - 2));
+    errorMessage->concat(" chars\n");
+    return false;
+  }
   return true;
 }
 
@@ -429,6 +451,22 @@ bool validateMigration(const MigrationParser& parser, const String& gamePath, St
   }
   for (uint32_t i = 0; i < parser.monsters.size(); i++) {
     const MigratedMonster& monster = parser.monsters[i];
+    // The skeleton derives every monster sprite from monster.path, so an
+    // empty or missing image breaks the game at runtime — fail here instead.
+    if (monster.imagePath.isEmpty()) {
+      errorMessage->concat("Monster ");
+      errorMessage->concat(String(monster.id));
+      errorMessage->concat(" has no imagePath\n");
+      return false;
+    }
+    if (!SD_MMC.exists((gamePath + "/" + monster.imagePath).c_str())) {
+      errorMessage->concat("Monster ");
+      errorMessage->concat(String(monster.id));
+      errorMessage->concat(" image not found: ");
+      errorMessage->concat(monster.imagePath);
+      errorMessage->concat("\n");
+      return false;
+    }
     if (monster.attackIdentifier.isEmpty()) {
       errorMessage->concat("Monster ");
       errorMessage->concat(String(monster.id));
@@ -556,11 +594,16 @@ bool writeMonsterChunks(const String& dataDir, std::vector<MigratedMonster>& mon
 }
 
 bool writeGameConfig(const String& path, const MigrationParser& parser, String* errorMessage) {
+  // FILE_WRITE truncates on open, so back the old config up in PSRAM first:
+  // a failed write below restores it and the game stays retryable on the
+  // next scan. A nullptr backup (alloc failure) means no rollback is possible.
+  char* backup = readFileToNewPSBuffer(path.c_str());
   File file = SD_MMC.open(path.c_str(), FILE_WRITE, true);
   if (!file) {
     errorMessage->concat("Failed to open ");
     errorMessage->concat(path);
     errorMessage->concat(" for writing\n");
+    if (backup != nullptr) free(backup);
     return false;
   }
   String line = "[game]\n";
@@ -569,10 +612,6 @@ bool writeGameConfig(const String& path, const MigrationParser& parser, String* 
     line = "name = ";
     line.concat(parser.gameName);
     line += '\n';
-    ok = writeString(file, line, errorMessage);
-  }
-  if (ok) {
-    line = "template = lua\n";
     ok = writeString(file, line, errorMessage);
   }
   if (ok) {
@@ -611,7 +650,30 @@ bool writeGameConfig(const String& path, const MigrationParser& parser, String* 
     line = scriptLines[i];
     ok = writeString(file, line, errorMessage);
   }
+  if (ok) {
+    // template = lua is written last: it is what makes the game selectable,
+    // so every data line above must be on disk before it.
+    line = "template = lua\n";
+    ok = writeString(file, line, errorMessage);
+  }
   file.close();
+  if (!ok && backup != nullptr) {
+    File restore = SD_MMC.open(path.c_str(), FILE_WRITE, true);
+    if (!restore) {
+      errorMessage->concat("Failed to reopen ");
+      errorMessage->concat(path);
+      errorMessage->concat(" for restore\n");
+    } else {
+      size_t backupLen = strlen(backup);
+      if (restore.write((const uint8_t*)backup, backupLen) != backupLen) {
+        errorMessage->concat("Failed to restore ");
+        errorMessage->concat(path);
+        errorMessage->concat("\n");
+      }
+      restore.close();
+    }
+  }
+  if (backup != nullptr) free(backup);
   return ok;
 }
 

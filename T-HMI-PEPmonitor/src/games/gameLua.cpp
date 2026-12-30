@@ -332,19 +332,26 @@ static int lua_wrapper_serialPrintln(lua_State* luaState) {
 // CDC rx buffer and returns the next complete line (without the newline), or
 // nil when none is pending. Partial lines are kept across calls. The firmware
 // console yields to this while a Lua game is running (see handleSerial).
+// File-scope so initGames_lua can drop a partial line between games.
+static char luaSerialLine[192];
+static uint32_t luaSerialLineLen = 0;
+
 static int lua_wrapper_readSerial(lua_State* luaState) {
-  static char line[192];
-  static uint32_t len = 0;
   while (Serial.available() > 0) {
     char c = (char)Serial.read();
-    if (c == '\n' || c == '\r' || len >= sizeof(line) - 1) {
-      if (len == 0) continue; // skip stray/empty lines
-      line[len] = 0;
-      len = 0;
-      lua_pushstring(luaState, line);
+    if (c == '\n' || c == '\r' || luaSerialLineLen >= sizeof(luaSerialLine) - 1) {
+      if (luaSerialLineLen == 0) continue; // skip stray/empty lines
+      luaSerialLine[luaSerialLineLen] = 0;
+      lua_pushstring(luaState, luaSerialLine);
+      luaSerialLineLen = 0;
+      // Buffer-full flush: the trigger char starts the fresh line instead of
+      // being dropped along with the overlong one.
+      if (c != '\n' && c != '\r') {
+        luaSerialLine[luaSerialLineLen++] = c;
+      }
       return 1;
     }
-    line[len++] = c;
+    luaSerialLine[luaSerialLineLen++] = c;
   }
   return 0;
 }
@@ -872,6 +879,33 @@ static void walkPrintCursor(const String& s, int32_t* cx, int32_t* cy) {
   *cx += tw;
 }
 
+// Immediate counterpart of recordTextLines for the offscreen sprite target:
+// one L_BASELINE gfxDrawString per '\n'-separated line — line 0 at (x, y),
+// later lines at x=0 with y advanced by size * font yAdvance — so the sprite
+// gets the same layout the recorder would replay.
+static void luaPrintDrawLines(const String& s, int32_t x, int32_t y) {
+  gfx2d::TextStyle style;
+  style.color = luaDisplay->textcolor;
+  style.bgColor = luaDisplay->textcolor;
+  style.size = luaDisplay->textsize;
+  style.datum = L_BASELINE;
+  const int32_t advance = (int32_t)luaDisplay->textsize * (forkText.font ? forkText.font->yAdvance : 8);
+  const int32_t len = s.length();
+  int32_t lineStart = 0;
+  int32_t line = 0;
+  while (lineStart <= len) {
+    const int32_t nl = s.indexOf('\n', lineStart);
+    const int32_t lineEnd = (nl < 0) ? len : nl;
+    if (lineEnd > lineStart) {
+      gfx2d::gfxDrawString(gLuaOffscreenTarget, s.substring(lineStart, lineEnd).c_str(),
+                           line == 0 ? x : 0, y + line * advance, style);
+    }
+    if (nl < 0) break;
+    lineStart = nl + 1;
+    line++;
+  }
+}
+
 static int lua_wrapper_print(lua_State* luaState) {
   String s = luaL_checkstring(luaState, 1);
   s.replace("€", "¶"); // Substitute € for ¶, because the € sign is very far down the
@@ -880,8 +914,12 @@ static int lua_wrapper_print(lua_State* luaState) {
   // nets gfxDrawString's baseline shift to zero); recordTextLines mirrors
   // the '\n' line structure. No shipped game calls Print/Println (only
   // SerialPrint*), so the cursor-advance approximation ships.
-  recordTextLines(s, luaDisplay->getCursorX(), luaDisplay->getCursorY(),
-                  luaDisplay->textcolor, luaDisplay->textsize, luaGfxLayer());
+  if (gLuaOffscreen) {
+    luaPrintDrawLines(s, luaDisplay->getCursorX(), luaDisplay->getCursorY());
+  } else {
+    recordTextLines(s, luaDisplay->getCursorX(), luaDisplay->getCursorY(),
+                    luaDisplay->textcolor, luaDisplay->textsize, luaGfxLayer());
+  }
   int32_t cx, cy;
   walkPrintCursor(s, &cx, &cy);
   luaDisplay->setCursor((int16_t)cx, (int16_t)cy);
@@ -893,8 +931,12 @@ static int lua_wrapper_println(lua_State* luaState) {
   s.replace("€", "¶"); // Substitute € for ¶, because the € sign is very far down the
                        // unicode table, so ¶ is used as a stand-in for € to save space.
   // Same as Print; the fork's println() adds a trailing '\n' (x=0, y+=advance).
-  recordTextLines(s, luaDisplay->getCursorX(), luaDisplay->getCursorY(),
-                  luaDisplay->textcolor, luaDisplay->textsize, luaGfxLayer());
+  if (gLuaOffscreen) {
+    luaPrintDrawLines(s, luaDisplay->getCursorX(), luaDisplay->getCursorY());
+  } else {
+    recordTextLines(s, luaDisplay->getCursorX(), luaDisplay->getCursorY(),
+                    luaDisplay->textcolor, luaDisplay->textsize, luaGfxLayer());
+  }
   int32_t cx, cy;
   walkPrintCursor(s, &cx, &cy);
   luaDisplay->setCursor(0, (int16_t)(cy + luaDisplay->fontHeight()));
@@ -1755,6 +1797,8 @@ void initLua() {
 void initGames_lua(String gamePath, GameConfig* pGameConfig, String* errorMessage) {
   String ignoreErrorMessage;
   readGameConfig(gamePath, &gameConfig, errorMessage);
+  // A partial serial line from a previous game must not splice into this one.
+  luaSerialLineLen = 0;
   setWorld3DDebug3D(systemConfig.debugLogRender3D);
   setWorld3DSplitXf3D(systemConfig.renderSplitXf3D);
   resetWorld3D();
@@ -1793,23 +1837,31 @@ static void blowGlobalInt(const char* name, long long v) {
   lua_setglobal(luaState, name);
 }
 
+// File-scope so luaResetBlowJumpTiming (test-only) can zero them between
+// runs; the production path never resets — deltas must carry across frames.
+static uint32_t sBlowLastMs = 0;
+static int32_t sBlowLastKnownTaskNumber = -1;
+static uint32_t sBlowLastRepetition = 0;
+static uint32_t sJumpLastMs = 0;
+static int32_t sJumpLastKnownTaskNumber = -1;
+static uint32_t sJumpLastRepetition = 0;
+static uint32_t sJumpLastBonusRepetition = 0;
+static uint32_t sJumpLastJumpMs = 0;
+
 void updateBlowData(BlowData* blowData) {
   int64_t blowT0 = esp_timer_get_time();
-  static uint32_t lastMs = 0;
-  static int32_t lastKnownTaskNumber = -1;
-  static uint32_t lastRepetition = 0;
   int32_t taskNumber = blowData->taskNumber + blowData->cycleNumber * blowData->totalTaskNumber;
-  bool isNewTask = taskNumber != lastKnownTaskNumber;
+  bool isNewTask = taskNumber != sBlowLastKnownTaskNumber;
   blowGlobalBool("CurrentlyBlowing", blowData->currentlyBlowing);
   blowGlobalInt("Ms", blowData->ms);
-  blowGlobalInt("MsDelta", isNewTask ? 1 : (long long)(blowData->ms - lastMs));
+  blowGlobalInt("MsDelta", isNewTask ? 1 : (long long)(blowData->ms - sBlowLastMs));
   blowGlobalInt("BlowStartMs", blowData->blowStartMs);
   blowGlobalInt("BlowEndMs", blowData->blowEndMs);
   blowGlobalInt("TargetDurationMs", blowData->targetDurationMs);
   blowGlobalInt("CycleNumber", blowData->cycleNumber);
   blowGlobalInt("TotalCycleNumber", blowData->totalCycleNumber);
   blowGlobalInt("CurrentRepetition", blowData->blowCount);
-  blowGlobalBool("NewRepetition", blowData->blowCount > lastRepetition);
+  blowGlobalBool("NewRepetition", blowData->blowCount > sBlowLastRepetition);
   blowGlobalInt("Repetitions", blowData->totalBlowCount);
   lua_pushnumber(luaState, blowData->pressure);
   lua_setglobal(luaState, "Pressure");
@@ -1828,26 +1880,21 @@ void updateBlowData(BlowData* blowData) {
   blowGlobalBool("IsNewTask", isNewTask);
   blowGlobalInt("BreathingScore", blowData->breathingScore);
   blowGlobalBool("LeftHandedMode", systemConfig.leftHandMode);
-  lastKnownTaskNumber = taskNumber;
-  lastMs = blowData->ms;
-  lastRepetition = blowData->blowCount;
+  sBlowLastKnownTaskNumber = taskNumber;
+  sBlowLastMs = blowData->ms;
+  sBlowLastRepetition = blowData->blowCount;
   addWorld3DPartUs3D(W3D_PART_BLOW, (int32_t)(esp_timer_get_time() - blowT0));
 }
 
 void updateJumpData(JumpData* jumpData) {
-  int64_t blowT0 = esp_timer_get_time();
-  static uint32_t lastMs = 0;
-  static int32_t lastKnownTaskNumber = -1;
-  static uint32_t lastRepetition = 0;
-  static uint32_t lastBonusRepetition = 0;
-  static uint32_t lastJumpMs = 0;
+  int64_t jumpT0 = esp_timer_get_time();
   int32_t taskNumber = jumpData->taskNumber + jumpData->cycleNumber * jumpData->totalTaskNumber;
-  bool isNewTask = taskNumber != lastKnownTaskNumber;
-  if (jumpData->jumpCount > lastRepetition) {
-    lastJumpMs = jumpData->ms;
+  bool isNewTask = taskNumber != sJumpLastKnownTaskNumber;
+  if (jumpData->jumpCount > sJumpLastRepetition) {
+    sJumpLastJumpMs = jumpData->ms;
   }
   blowGlobalInt("Ms", jumpData->ms);
-  blowGlobalInt("MsDelta", isNewTask ? 1 : (long long)(jumpData->ms - lastMs));
+  blowGlobalInt("MsDelta", isNewTask ? 1 : (long long)(jumpData->ms - sJumpLastMs));
   blowGlobalInt("CycleNumber", jumpData->cycleNumber);
   blowGlobalInt("TotalCycleNumber", jumpData->totalCycleNumber);
   blowGlobalInt("CumulatedTaskNumber",
@@ -1858,15 +1905,29 @@ void updateJumpData(JumpData* jumpData) {
   blowGlobalInt("CurrentRepetition", jumpData->jumpCount);
   blowGlobalInt("CurrentBonusRepetition", jumpData->bonusJumpCount);
   blowGlobalBool("CurrentlyJumping", jumpData->currentlyJumping);
-  blowGlobalBool("NewRepetition", jumpData->jumpCount > lastRepetition);
-  blowGlobalBool("NewBonusRepetition", jumpData->bonusJumpCount > lastBonusRepetition);
+  blowGlobalBool("NewRepetition", jumpData->jumpCount > sJumpLastRepetition);
+  blowGlobalBool("NewBonusRepetition", jumpData->bonusJumpCount > sJumpLastBonusRepetition);
   blowGlobalInt("MsLeft", jumpData->msLeft);
-  blowGlobalInt("LastJumpMs", lastJumpMs);
+  blowGlobalInt("LastJumpMs", sJumpLastJumpMs);
   blowGlobalBool("LeftHandedMode", systemConfig.leftHandMode);
-  lastKnownTaskNumber = taskNumber;
-  lastMs = jumpData->ms;
-  lastRepetition = jumpData->jumpCount;
-  addWorld3DPartUs3D(W3D_PART_BLOW, (int32_t)(esp_timer_get_time() - blowT0));
+  sJumpLastKnownTaskNumber = taskNumber;
+  sJumpLastMs = jumpData->ms;
+  sJumpLastRepetition = jumpData->jumpCount;
+  addWorld3DPartUs3D(W3D_PART_BLOW, (int32_t)(esp_timer_get_time() - jumpT0));
+}
+
+// Test seam: host tests drive these feeds in isolation, and the delta /
+// repetition state above would otherwise leak across test cases. The
+// production path never calls this.
+void luaResetBlowJumpTiming() {
+  sBlowLastMs = 0;
+  sBlowLastKnownTaskNumber = -1;
+  sBlowLastRepetition = 0;
+  sJumpLastMs = 0;
+  sJumpLastKnownTaskNumber = -1;
+  sJumpLastRepetition = 0;
+  sJumpLastBonusRepetition = 0;
+  sJumpLastJumpMs = 0;
 }
 
 void drawShortBlowGame_lua(ForkTextState* display, BlowData* blowData, String* errorMessage) {
