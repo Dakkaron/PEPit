@@ -187,6 +187,7 @@ struct StateGuard {
     blowData = blow;
     jumpData = jump;
   }
+private:
   bool dev;
   BlowData blow;
   JumpData jump;
@@ -363,9 +364,10 @@ TEST_CASE("converted monster game: init + one frame per lua path run without lua
   // The migration itself is a pure file transformation and the happy-path
   // case pins its outputs; one frame per distinct Lua path (shortblow,
   // longblow, trampoline, menu) proves the converted game inits and draws
-  // on every script the skeleton ships — no other suite case executes the
-  // monster skeleton's safari/progression scripts. The full blow-count
-  // matrix is deliberately not re-run here.
+  // on the skeleton's main task scripts — no other suite case executes the
+  // monster skeleton's safari/progression scripts (end.lua's exit path is
+  // not exercised here). The full blow-count matrix is deliberately not
+  // re-run.
   blowData = BlowData{};
   blowData.taskType = PROFILE_TASK_TYPE_SHORTBLOWS;
   blowData.ms = 10200;

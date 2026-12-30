@@ -31,7 +31,6 @@
 #include "hardware/gfxHandler.hpp"
 #include "hardware/MyFont.h"  // Font5x7Fixed (const => internal linkage per TU)
 #include "test_helpers.h"
-#include <unistd.h>
 
 extern ForkTextState* luaFramebuffer;
 

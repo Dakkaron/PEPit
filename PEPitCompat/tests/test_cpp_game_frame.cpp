@@ -90,7 +90,6 @@ std::string makeBmp(int w, int h, uint8_t r, uint8_t g, uint8_t b) {
 // Black background + colored center block: exercises the keyed (transparent)
 // blit paths — only the block survives the 0x0000 key.
 std::string makeBlockBmp(int w, int h, uint8_t r, uint8_t g, uint8_t b) {
-  const int bw = w - w / 4, bh = h - h / 4;
   std::string s = makeBmp(w, h, 0, 0, 0);
   // Patch the center block into the already-built pixel run: rows are stored
   // bottom-up, so recompute the block rows directly.
@@ -106,7 +105,6 @@ std::string makeBlockBmp(int w, int h, uint8_t r, uint8_t g, uint8_t b) {
       s[off + 2] = (char)r;
     }
   }
-  (void)bw; (void)bh;
   return s;
 }
 
@@ -242,7 +240,7 @@ bool blinkWindowOk(uint32_t m0, uint32_t m1) {
 // Pass B body: 0xCD-primer the panel, run the production display fn, verify
 // the recorder strip present covered every pixel. Returns false when the
 // blink window flipped between the passes (caller retries).
-bool recordedPass(void (*drawFn)(), uint32_t m0, uint32_t m1,
+bool recordedPass(uint32_t m0, uint32_t m1,
                   const std::vector<uint16_t>& ref, const char* what) {
   if (!blinkWindowOk(m0, m1)) return false;
   int sentinelPixels = 0;
@@ -339,7 +337,7 @@ TEST_CASE("drawPEPDisplay recorded frame (race game, long blows) == full-frame r
     beginRecordedPass();
     drawPEPDisplay();
     const uint32_t m1 = millis();
-    compared = recordedPass(drawPEPDisplay, m0, m1, ref,
+    compared = recordedPass(m0, m1, ref,
                             "full-frame replay vs recorded strip-present (race long)");
   }
   REQUIRE(compared);
@@ -390,7 +388,7 @@ TEST_CASE("drawPEPDisplay recorded frame (race game, short blows) == full-frame 
     beginRecordedPass();
     drawPEPDisplay();
     const uint32_t m1 = millis();
-    compared = recordedPass(drawPEPDisplay, m0, m1, ref,
+    compared = recordedPass(m0, m1, ref,
                             "full-frame replay vs recorded strip-present (race pitstop)");
   }
   REQUIRE(compared);
@@ -476,7 +474,7 @@ TEST_CASE("drawTrampolineDisplay recorded frame (race game) == full-frame replay
     beginRecordedPass();
     drawTrampolineDisplay();
     const uint32_t m1 = millis();
-    compared = recordedPass(drawTrampolineDisplay, m0, m1, ref,
+    compared = recordedPass(m0, m1, ref,
                             "full-frame replay vs recorded strip-present (race nitro)");
   }
   REQUIRE(compared);

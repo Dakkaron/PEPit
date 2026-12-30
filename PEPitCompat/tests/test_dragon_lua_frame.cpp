@@ -195,10 +195,24 @@ void seedDragonTree(const std::filesystem::path& root) {
 
 }  // namespace
 
+// REQUIRE aborts skip manual restores; the guard restores on every exit path.
+struct DragonStateGuard {
+  DragonStateGuard() : dev(systemConfig.devServer), blow(blowData) {
+    systemConfig.devServer = false;
+  }
+  ~DragonStateGuard() {
+    systemConfig.devServer = dev;
+    blowData = blow;
+  }
+  bool dev;
+  BlowData blow;
+};
+
 TEST_CASE("dragon lua frame harness: real game runs N frames (profiling)",
           "[dragonlua][.disabled]") {
   int frames = 200;
   if (const char* e = getenv("DRAGON_FRAMES")) frames = atoi(e);
+  if (frames <= 0) SKIP("DRAGON_FRAMES must be a positive integer");
   const char* profOut = getenv("DRAGON_PROF_OUT");
   if (!profOut) profOut = "dragon_pc_samples.txt";
 
@@ -211,8 +225,7 @@ TEST_CASE("dragon lua frame harness: real game runs N frames (profiling)",
   luaFramebuffer = &forkText;
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
-  const bool savedDevServer = systemConfig.devServer;
-  systemConfig.devServer = false;
+  DragonStateGuard sg;
 
   String err;
   initGames("/games/dragon/", &err);
@@ -220,7 +233,6 @@ TEST_CASE("dragon lua frame harness: real game runs N frames (profiling)",
   REQUIRE(err.isEmpty());
   REQUIRE(isLuaGame());
 
-  BlowData savedBlowData = blowData;
   blowData = BlowData{};
   blowData.taskType = PROFILE_TASK_TYPE_SHORTBLOWS;
   blowData.targetDurationMs = 1000000;
@@ -327,7 +339,5 @@ TEST_CASE("dragon lua frame harness: real game runs N frames (profiling)",
   fprintf(stderr, "[dragonlua] GC share estimate: %.1f%% of frame time\n",
           100.0 * (msA - msB) / msA);
 
-  blowData = savedBlowData;
-  systemConfig.devServer = savedDevServer;
   REQUIRE(samples > 0);
 }

@@ -111,7 +111,8 @@ void solidColor(int, int, uint8_t* r, uint8_t* g, uint8_t* b) {
     *r = 248; *g = 255; *b = 248;
 }
 
-// Flat normal (0, 0, +1): mid codes R=15, G=31, B=31.
+// Flat normal (0, 0, +1): mid codes R=15, G=31; B=31 is the +z endpoint
+// (B mid would be 15 → nz=0).
 void flatNormal(int, int, uint8_t* r, uint8_t* g, uint8_t* b) {
     *r = c5(15); *g = c6(31); *b = c5(31);
 }
@@ -325,15 +326,16 @@ TEST_CASE("engine3d: per-pixel shading handles directional lights and spotlight 
     CHECK(std::abs(green6(d.pixel(160, 120)) - 63) <= 1);
 
     // Spotlight 15 in front of the face, 10/15 deg cone onto it: the center is
-    // lit (dist 15, att 0.85), a corner ~31 units off-axis (~64 deg from the
-    // beam) falls outside the cone and stays at ambient.
+    // lit (dist 15, range 150 → att 0.90; both clamp to full red anyway),
+    // a corner ~31 units off-axis (~64 deg from the beam) falls outside the
+    // cone and stays at ambient.
     int16_t spot = createLight3D(255, 255, 255, 0, 0, -40, 150, LIGHT3D_TYPE_SPOT);
     REQUIRE(spot >= 0);
     setLightDirection3D(spot, 0, 0, 1);
     setLightCone3D(spot, 10, 15);
     freeLight3D(dir);
     d.render();
-    CHECK(std::abs(red5(d.pixel(160, 120)) - wantR5(128 + (int)(255 * 0.85 + 0.5))) <= 2);
+    CHECK(std::abs(red5(d.pixel(160, 120)) - wantR5(128 + (int)(255 * 0.90 + 0.5))) <= 2);
     CHECK(std::abs(red5(d.pixel(220, 180)) - wantR5(128)) <= 1);
 
     setShadingMode3D(SHADING3D_VERTEX);

@@ -2,7 +2,7 @@
 #define RACE_ROAD_REF_HPP
 
 // Race road reference transcription of main@2fcfa6a
-// (src/hardware/higherLevelGfxHandler.cpp: calculateRoadProperties /
+// (T-HMI-PEPmonitor/src/hardware/higherLevelGfxHandler.cpp: calculateRoadProperties /
 // drawRaceOutdoor / drawRaceTunnel), retargeted from the fork's TFT_eSprite
 // display to a plain pixel buffer. The draw helpers reproduce the fork-era
 // TFT_eSPI semantics the renderers relied on: int32_t parameters (float

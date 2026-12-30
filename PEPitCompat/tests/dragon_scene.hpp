@@ -4,7 +4,12 @@
  * Faithful init.lua state: dragon (7 textured meshes on pivots) + ground
  * plane + camera/lights + the game's 320x145 viewport. Used by the overdraw
  * measurement (Phase 0 gate) and the strip-stream parity test (Phase 3 gate).
- * Models/textures come from SDCardContent/games/dragon (not committed).
+ * Models/textures come from SDCardContent/games/dragon.
+ *
+ * Deliberately NOT replicated: init.lua's boot shading state (ground-entity
+ * PERPIXEL override, normal maps on all meshes, nearest filter) — the parity
+ * and overdraw gates need a plain, reproducible scene; the fillbench's
+ * "per-pixel" numbers therefore understate real boot shading work.
  */
 
 #ifndef DRAGON_SCENE_HPP
@@ -36,7 +41,7 @@ inline std::filesystem::path gameRoot() {
     std::filesystem::path root = std::filesystem::path(__FILE__).parent_path()
                                  .parent_path().parent_path() / "SDCardContent" / "games" / "dragon";
     if (!std::filesystem::exists(root / "models" / "dragon_body.obj")) {
-        FAIL("dragon game fixtures live in SDCardContent, which is not committed");
+        FAIL("dragon models missing from SDCardContent/games/dragon — partial checkout or wrong repo root?");
     }
     return root;
 }

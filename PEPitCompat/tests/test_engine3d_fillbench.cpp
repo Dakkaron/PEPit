@@ -72,6 +72,7 @@ TEST_CASE("engine3d fillbench: dragon per-pixel B5 draw timing", "[fillbench][.d
     CHECK(perf.pixels > 0);
     CHECK(benchDrawMs > 0.0);
     resetWorld3D();
+    setShadingMode3D(SHADING3D_VERTEX);  // do not leak PERPIXEL into later cases
 }
 TEST_CASE("engine3d fillbench: B5 (2-iter NR) vs per-pixel reference full-frame diff on dragon", "[fillbench][.disabled]") {
     dragon_scene::seedSd("engine3d_fillbench_diff");
@@ -112,6 +113,7 @@ TEST_CASE("engine3d fillbench: B5 (2-iter NR) vs per-pixel reference full-frame 
     }
     setWorld3DNormalFilter3D(false);
     resetWorld3D();
+    setShadingMode3D(SHADING3D_VERTEX);  // do not leak PERPIXEL into later cases
 }
 
 TEST_CASE("engine3d fillbench: B5 dragon snapshot dump (regression baseline)", "[fillbench][.disabled]") {
@@ -123,8 +125,8 @@ TEST_CASE("engine3d fillbench: B5 dragon snapshot dump (regression baseline)", "
     REQUIRE(sdl_tft_buffer != nullptr);
     updateWorld3D();
     drawWorld3D();
-    std::ofstream out("/tmp/opencode/b5_dump.bin", std::ios::binary);
-    if (!out.is_open()) SKIP("dump path /tmp/opencode unavailable");
+    std::ofstream out("/tmp/b5_dump.bin", std::ios::binary);
+    if (!out.is_open()) SKIP("dump path /tmp unavailable");
     out.write((const char*)sdl_tft_buffer, 320 * 240 * 2);
     out.close();
     printf("dumped B5 dragon frame to /tmp/opencode/b5_dump.bin\n");
@@ -132,4 +134,5 @@ TEST_CASE("engine3d fillbench: B5 dragon snapshot dump (regression baseline)", "
     for (int i = 0; i < 320 * 240; i++) if (sdl_tft_buffer[i]) litDump++;
     CHECK(litDump > 1000);
     resetWorld3D();
+    setShadingMode3D(SHADING3D_VERTEX);  // do not leak PERPIXEL into later cases
 }

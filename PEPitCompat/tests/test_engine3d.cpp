@@ -4,8 +4,9 @@
  * Conventions: view space +x right, +y up, +z forward; camera looks along its
  * local +z; rotations in degrees (pitch about x, positive looks up; yaw about
  * y, positive turns right). Faces use standard counter-clockwise OBJ winding.
- * No z-buffer: painter's algorithm, so pixel assertions only rely on the
- * frontmost face at a sample point.
+ * Early-Z re-arms ON in resetWorld3D, but output is parity-gated against the
+ * painter reference; pixel assertions only rely on the frontmost face at a
+ * sample point.
  *
  * Static engine state persists across test cases — every case starts with
  * resetWorld3D() which also re-creates the default camera at (0,0,-100) with
@@ -15,7 +16,6 @@
 #include "catch_amalgamated.hpp"
 
 #include <cstdint>
-#include <cstdlib>  // setenv
 #include <filesystem>
 #include <string>
 #include <vector>

@@ -342,6 +342,8 @@ inline constexpr char kTextStrings[] =
   "PEPit T-HMI\0"           // 13
   "5x7 fixed font\0"        // 25
   "The quick brown fox 0123456789\0"  // 40
+  // Offsets below land MID-string on purpose: each datum op draws a different
+  // suffix of this one concatenation — not missing separators.
   "datum0datum1datum2datum4datum6datum7datum8datum10\0";  // 71
 
 inline constexpr GfxOp kTextBasic[] = {

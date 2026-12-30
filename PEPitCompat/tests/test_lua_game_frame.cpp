@@ -300,6 +300,7 @@ TEST_CASE("drawPEPDisplay recorded frame (Lua game) == full-frame replay",
   luaFramebuffer = &forkText;
   String err;
   initGames("/games/testgame/", &err);
+  resetWorld3D();
   REQUIRE(err.isEmpty());
   REQUIRE(isLuaGame());
   initSDLBuffer();
@@ -400,6 +401,7 @@ TEST_CASE("drawTrampolineDisplay recorded frame (Lua game) == full-frame replay"
   luaFramebuffer = &forkText;
   String err;
   initGames("/games/testgame/", &err);
+  resetWorld3D();
   REQUIRE(err.isEmpty());
   REQUIRE(isLuaGame());
   initSDLBuffer();
@@ -503,6 +505,7 @@ TEST_CASE("drawInhalationDisplay recorded frame (Lua game) == full-frame replay"
   luaFramebuffer = &forkText;
   String err;
   initGames("/games/testgame/", &err);
+  resetWorld3D();
   REQUIRE(err.isEmpty());
   REQUIRE(isLuaGame());
   initSDLBuffer();
@@ -578,6 +581,7 @@ TEST_CASE("displayProgressionMenu recorded frame (Lua game) == full-frame replay
   luaFramebuffer = &forkText;
   String err;
   initGames("/games/testgame/", &err);
+  resetWorld3D();
   REQUIRE(err.isEmpty());
   REQUIRE(isLuaGame());
   initSDLBuffer();
@@ -642,6 +646,7 @@ TEST_CASE("displayWinScreen recorded frame (Lua game) == full-frame replay",
   luaFramebuffer = &forkText;
   String err;
   initGames("/games/testgame/", &err);
+  resetWorld3D();
   REQUIRE(err.isEmpty());
   REQUIRE(isLuaGame());
   initSDLBuffer();
