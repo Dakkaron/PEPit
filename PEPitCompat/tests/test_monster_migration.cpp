@@ -88,7 +88,8 @@ void seedSkeleton(const std::filesystem::path& root) {
   for (int i = 1; i <= 4; i++) {
     pepit_test::writeSdFile(root, "lua/monster/gfx/safari/Bush1_" + std::to_string(i) + ".bmp", makeBmp(24, 16));
   }
-  pepit_test::writeSdFile(root, "lua/monster/gfx/trainer/brendan.bmp", makeBmp(64, 128));
+  // 4 frames: mainGame.lua animates the trainer up to frame index 3.
+  pepit_test::writeSdFile(root, "lua/monster/gfx/trainer/brendan.bmp", makeBmp(64, 256));
 }
 
 // 3 monsters (index 0 + a gap at 2), evolvesTo with "0" and multi-token CSV,
@@ -384,6 +385,10 @@ TEST_CASE("converted monster game: init + one frame per lua path run without lua
   drawShortBlowGame(&forkText, &blowData, &frameErr);
   INFO("shortblow frame");
   REQUIRE(frameErr.isEmpty());
+  // Ops gate: the draw wrappers discard lua_dofile's error string, so a
+  // missing/failed script would otherwise pass silently — but it also records
+  // no ops. (Production surfaces script errors via checkFailWithMessage.)
+  REQUIRE(gfx2d::gfx2dAppRecorder().cmdCount > 0);
 
   blowData = BlowData{};
   blowData.taskType = PROFILE_TASK_TYPE_LONGBLOWS;
@@ -401,6 +406,7 @@ TEST_CASE("converted monster game: init + one frame per lua path run without lua
   drawLongBlowGame(&forkText, &blowData, &longErr);
   INFO("longblow frame");
   REQUIRE(longErr.isEmpty());
+  REQUIRE(gfx2d::gfx2dAppRecorder().cmdCount > 0);
 
   jumpData = JumpData{};
   jumpData.ms = 5000;
@@ -414,6 +420,7 @@ TEST_CASE("converted monster game: init + one frame per lua path run without lua
   drawTrampolineGame(&forkText, &jumpData, &trampErr);
   INFO("trampoline frame");
   REQUIRE(trampErr.isEmpty());
+  REQUIRE(gfx2d::gfx2dAppRecorder().cmdCount > 0);
 
   String menuErr;
   REQUIRE(displayProgressionMenu(&forkText, &menuErr));

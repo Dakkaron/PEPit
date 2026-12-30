@@ -1,5 +1,6 @@
 /*
- * PEPitCompat — Unit tests: 3D engine (src/hardware/engine3d.cpp)
+ * PEPitCompat — Unit tests: 3D engine (lib/engine3d/engine3d.cpp, host build
+ * links it via third_party/engine3d)
  *
  * Conventions: view space +x right, +y up, +z forward; camera looks along its
  * local +z; rotations in degrees (pitch about x, positive looks up; yaw about

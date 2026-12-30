@@ -122,6 +122,7 @@ void compare(const std::vector<uint16_t>& a, const std::vector<uint16_t>& b,
 TEST_CASE("lua recorder: direct draw vs band-clipped record/replay parity",
           "[lua][recorder][parity]") {
   initLua();  // registers the wrappers (idempotent)
+  luaResetLuaGamePath();
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   // World/viewport are per-game globals; earlier engine3d cases leave them
   // built, which this case's RenderWorld() would composite into its 3D pass.
@@ -198,6 +199,7 @@ TEST_CASE("lua recorder: direct draw vs band-clipped record/replay parity",
 TEST_CASE("lua recorder: Print/Println record a TEXT op at the cursor",
           "[lua][recorder]") {
   initLua();
+  luaResetLuaGamePath();
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
 
   ForkTextGuard g;
@@ -219,9 +221,11 @@ TEST_CASE("lua recorder: Print/Println record a TEXT op at the cursor",
 TEST_CASE("lua recorder: sprite blit parity (plain/scaled/xform + offscreen target)",
           "[lua][recorder][sprite]") {
   initLua();
+  luaResetLuaGamePath();
 
   // Fixture BMPs: copy from the dragon gfx dir into the SD root; the script
-  // addresses them root-relative (luaGamePath is empty on host).
+  // addresses them root-relative (luaResetLuaGamePath keeps luaGamePath empty
+  // regardless of case order).
   auto root = pepit_test::makeSdRoot("lua_recorder_sprites");
   for (const char* name : {"flame.bmp", "ground.bmp"}) {
     std::ifstream in(std::string(GFX2D_FIXTURE_DIR) + "/" + name, std::ios::binary);
@@ -284,6 +288,7 @@ TEST_CASE("lua recorder: sprite blit parity (plain/scaled/xform + offscreen targ
 TEST_CASE("lua recorder: native Mode7/Race op parity (full-frame + band-clipped)",
           "[lua][recorder][native]") {
   initLua();
+  luaResetLuaGamePath();
 
   auto root = pepit_test::makeSdRoot("lua_recorder_native");
   {
@@ -357,6 +362,7 @@ TEST_CASE("lua recorder: native Mode7/Race op parity (full-frame + band-clipped)
 TEST_CASE("lua framework: blow/jump globals are set directly with stable types",
           "[lua][blowdata]") {
   initLua();
+  luaResetLuaGamePath();
   // Earlier cases may have fed the blow/jump globals; the first-frame delta
   // assertions below need the process-wide statics pristine.
   luaResetBlowJumpTiming();

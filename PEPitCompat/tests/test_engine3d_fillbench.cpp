@@ -129,7 +129,7 @@ TEST_CASE("engine3d fillbench: B5 dragon snapshot dump (regression baseline)", "
     if (!out.is_open()) SKIP("dump path /tmp unavailable");
     out.write((const char*)sdl_tft_buffer, 320 * 240 * 2);
     out.close();
-    printf("dumped B5 dragon frame to /tmp/opencode/b5_dump.bin\n");
+    printf("dumped B5 dragon frame to /tmp/b5_dump.bin\n");
     int litDump = 0;
     for (int i = 0; i < 320 * 240; i++) if (sdl_tft_buffer[i]) litDump++;
     CHECK(litDump > 1000);
