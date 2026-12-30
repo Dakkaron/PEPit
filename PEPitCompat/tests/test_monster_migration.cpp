@@ -26,6 +26,7 @@
 #include "test_helpers.h"
 
 extern ForkTextState* luaFramebuffer;  // not in gameLua.h; test_lua_game_frame does the same
+extern bool luaStrictMode;             // not in gameLua.h; initGames_lua sets it from the config
 
 namespace {
 
@@ -175,6 +176,15 @@ struct ForkTextGuard {
   ~ForkTextGuard() { forkText = saved; }
 private:
   ForkTextState saved;
+};
+
+// initGames sets the process-global luaStrictMode from the migrated config;
+// restore it so later TUs don't inherit modal-on-error behavior (a script
+// error there would hang the binary instead of failing a REQUIRE).
+struct StrictModeGuard {
+  StrictModeGuard() : saved(luaStrictMode) {}
+  ~StrictModeGuard() { luaStrictMode = saved; }
+  bool saved;
 };
 
 // REQUIRE aborts skip manual restore lines; the guard restores on every
@@ -356,6 +366,7 @@ TEST_CASE("converted monster game: init + one frame per lua path run without lua
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   luaDisplay = &forkText;
   luaFramebuffer = &forkText;
+  StrictModeGuard smg;
   String initErr;
   initGames("/games/smokeGame/", &initErr);
   REQUIRE(initErr.isEmpty());
