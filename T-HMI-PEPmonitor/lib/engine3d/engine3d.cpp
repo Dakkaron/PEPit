@@ -1,9 +1,8 @@
 #include "engine3d.hpp"
 #include "gfx2d.hpp"
 #include "gfx_backend.h"
-/* Asset loading (OBJ/MTL/BMP from SD): the engine's loader uses sdHandler's
- * File helpers — the one app-layer include the engine needs. */
-#include "hardware/sdHandler.h"
+#include <SD_MMC.h>
+#include <FS.h>
 #include <esp_cache.h>
 #include <esp_heap_caps.h>
 #include <esp_timer.h>
@@ -1264,9 +1263,45 @@ static void tryMtlTexture3D(const String& objPath, const char* mtlName, Mesh3D* 
   }
 }
 
+/* Mirrors sdHandler's readFileToNewPSBuffer (same SPIRAM class + failure
+ * semantics) so the engine lib stays free of app-layer headers. */
+static char* readFilePsram3D(const char* path) {
+  File file = SD_MMC.open(path);
+  if (!file) {
+    Serial.print("Failed to open file ");
+    Serial.print(path);
+    Serial.println(" for reading");
+    return nullptr;
+  }
+  uint32_t fileSize = file.size();
+  char* buffer = (char*)heap_caps_malloc(fileSize + 1, MALLOC_CAP_SPIRAM);
+  if (buffer == nullptr) {
+    Serial.print("Failed to allocate ");
+    Serial.print(fileSize);
+    Serial.print(" bytes to read ");
+    Serial.println(path);
+    file.close();
+    return nullptr;
+  }
+  size_t readLen = file.readBytes(buffer, fileSize);
+  file.close();
+  if (readLen != (size_t)fileSize) {
+    Serial.print("Short read on ");
+    Serial.print(path);
+    Serial.print(": got ");
+    Serial.print(readLen);
+    Serial.print(" of ");
+    Serial.println(fileSize);
+    free(buffer);
+    return nullptr;
+  }
+  buffer[fileSize] = 0;
+  return buffer;
+}
+
 int16_t loadMesh3D(String path) {
   if (!ensureWorld3D()) return -1;
-  char* buf = readFileToNewPSBuffer(path.c_str());
+  char* buf = readFilePsram3D(path.c_str());
   if (!buf) {
     Serial.println("engine3d: failed to read model file " + path);
     return -1;
