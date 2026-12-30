@@ -249,7 +249,6 @@ void fillTriangle(Target& t, int32_t x0, int32_t y0, int32_t x1, int32_t y1,
                   int32_t x2, int32_t y2, uint32_t color) {
   int32_t a, b, y, last;
 
-  // Sort by Y (y0 <= y1 <= y2).
   if (y0 > y1) { std::swap(y0, y1); std::swap(x0, x1); }
   if (y1 > y2) { std::swap(y1, y2); std::swap(x1, x2); }
   if (y0 > y1) { std::swap(y0, y1); std::swap(x0, x1); }

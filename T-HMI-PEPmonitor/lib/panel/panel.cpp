@@ -424,7 +424,7 @@ extern "C" bool panelPresentRectI80Drain() {
 extern "C" bool panelPresentRectI80WaitIdle() {
   std::lock_guard<std::mutex> busLock(panelBusMutex);
   while (i80TransferPending) {
-    if (!panelPresentRectI80WaitLocked()) return false;
+    if (!panelPresentRectI80WaitLocked()) return panelPresentRectI80FailLocked();
   }
   return true;
 }
@@ -446,6 +446,7 @@ extern "C" bool panelPresentRectI80Async(int32_t x, int32_t y, int32_t w, int32_
   return panelPresentRectI80(x, y, w, h, pixels);
 }
 extern "C" bool panelPresentRectI80Drain() { return true; }
+extern "C" bool panelPresentRectI80WaitIdle() { return true; }
 #endif
 
 void panelInit() {
@@ -632,6 +633,7 @@ extern "C" bool panelPresentRectI80Async(int32_t x, int32_t y, int32_t w, int32_
 }
 
 extern "C" bool panelPresentRectI80Drain() { return true; }
+extern "C" bool panelPresentRectI80WaitIdle() { return true; }
 
 void panelInit() {}
 

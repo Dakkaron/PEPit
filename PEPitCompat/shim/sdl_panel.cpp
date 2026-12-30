@@ -9,9 +9,7 @@
 #include "sdl_panel.hpp"
 
 #include <SDL2/SDL.h>
-#include <SDL2/SDL_ttf.h>
 
-#include <algorithm>
 #include <mutex>
 #include <thread>
 
