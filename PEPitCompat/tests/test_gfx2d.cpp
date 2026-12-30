@@ -23,6 +23,7 @@
 #include "sdHandler.h"
 #include "sdl_panel.hpp"
 #include "engine3d.hpp"
+#include "gfxHandler.hpp"  // L_BASELINE / TL_DATUM (was transitive via engine3d.hpp)
 #include "hardware/MyFont.h"  // Font5x7Fixed (const => internal linkage per TU)
 #include "golden_scenes.hpp"
 #include "test_helpers.h"

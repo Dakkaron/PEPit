@@ -2,7 +2,7 @@
 #define __HIGHERLEVELGFXHANDLER_H__
 
 #include <Arduino.h>
-#include "hardware/matrix.h"
+#include "matrix.h"
 
 struct RoadColors {
   uint16_t pavementA;

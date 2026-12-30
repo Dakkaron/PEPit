@@ -3,7 +3,7 @@
 #include "gameLua.h"
 #include "systemStateHandler.h"
 #include "hardware/powerHandler.h"
-#include "hardware/engine3d.hpp"
+#include "engine3d.hpp"
 #include "gfx2d.hpp"
 #include "systemconfig.h"
 

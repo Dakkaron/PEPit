@@ -11,15 +11,10 @@
   #define VERSION "0.0"
 #endif
 
-/* Engine build toggles live HERE, not in platformio.ini: any build_flags
+/* App build toggles live HERE, not in platformio.ini: any build_flags
  * change invalidates every library object (full ~40 min device rebuild);
- * editing this header only recompiles application code. */
-#ifndef ENGINE3D_TEXCACHE
-#define ENGINE3D_TEXCACHE 1
-#endif
-#ifndef W3D_PERF_DEBUG
-#define W3D_PERF_DEBUG 0  // 0 = production (silent); 1 = per-second engine3d perf breakdown on serial
-#endif
+ * editing this header only recompiles application code. The engine toggles
+ * (ENGINE3D_TEXCACHE / W3D_PERF_DEBUG) live in lib/engine3d/engine3d.hpp. */
 
 #define LAST_BLOW_SUCCEEDED 0B00000001
 #define LAST_BLOW_FAILED    0B00000010

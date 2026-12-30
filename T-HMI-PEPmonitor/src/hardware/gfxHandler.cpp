@@ -11,8 +11,8 @@
 #include "systemconfig.h"
 #include "autoSelection.h"
 #include "joystickHandler.h"
-#include "hardware/engine3d.hpp"
-#include "hardware/panel.hpp"
+#include "engine3d.hpp"
+#include "panel.hpp"
 #include "gfx2d.hpp"
 
 #define MYFONT5x7 &Font5x7Fixed

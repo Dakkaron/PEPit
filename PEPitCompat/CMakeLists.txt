@@ -49,8 +49,8 @@ set(ORIGINAL_SOURCES
     src/updateHandler.h
     src/hardware/gfxHandler.cpp
     src/hardware/gfxHandler.hpp
-    src/hardware/panel.cpp
-    src/hardware/panel.hpp
+    third_party/panel/panel.cpp
+    third_party/panel/panel.hpp
     src/hardware/higherLevelGfxHandler.cpp
     src/hardware/higherLevelGfxHandler.hpp
     src/hardware/MyFont.h
@@ -72,10 +72,10 @@ set(ORIGINAL_SOURCES
     src/hardware/powerHandler.h
     src/hardware/joystickHandler.cpp
     src/hardware/joystickHandler.h
-    src/hardware/matrix.cpp
-    src/hardware/matrix.h
-    src/hardware/engine3d.cpp
-    src/hardware/engine3d.hpp
+    third_party/matrix/matrix.cpp
+    third_party/matrix/matrix.h
+    third_party/engine3d/engine3d.cpp
+    third_party/engine3d/engine3d.hpp
     # NOTE: xpt2046.cpp is EXCLUDED — replaced by shim/touch.cpp
     src/hardware/xpt2046.h
     src/games/games.cpp
@@ -133,6 +133,9 @@ target_include_directories(pepit_core PUBLIC
     ${CMAKE_SOURCE_DIR}/compat                                    # 1. Shims (highest priority — intercept ESP32 headers)
     ${CMAKE_SOURCE_DIR}/shim                                      # 2. Shim implementation headers (internal)
     ${CMAKE_SOURCE_DIR}/third_party/gfx2d                        # 3. gfx2d unified 2D engine
+    ${CMAKE_SOURCE_DIR}/third_party/engine3d                      # 3a. engine3d (device lib/engine3d, shared source)
+    ${CMAKE_SOURCE_DIR}/third_party/panel                          # 3b. panel driver (device lib/panel)
+    ${CMAKE_SOURCE_DIR}/third_party/matrix                          # 3c. vector/matrix math (device lib/matrix)
     ${CMAKE_SOURCE_DIR}/third_party/ArduinoJson                   # 4. ArduinoJson root (provides <ArduinoJson.h>)
     ${CMAKE_SOURCE_DIR}/third_party/ArduinoJson/src               # 5. ArduinoJson internals (<ArduinoJson/Array/...>)
     ${CMAKE_SOURCE_DIR}/third_party/EspLuaEngine/src             # 6. EspLuaEngine + Lua (provides lua-5.4.7/src/lua.hpp)

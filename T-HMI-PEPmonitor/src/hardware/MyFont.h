@@ -2,6 +2,7 @@
  * Created with gfx-fe (github.com/arnoson/gfx-fe): a web based editor for gfx fonts.
  * Editor Settings: {"canvas":{"width":8,"height":8},"metrics":{},"baseline":2,"basedOn":{"name":"","size":12,"guides":true,"threshold":125}}
  */
+#include "gfxFontTypes.h"
 
 const uint8_t Font5x7FixedBitmaps[] PROGMEM = {
   0xfa, 0xb4, 0x52, 0xbe, 0xaf, 0xa9, 0x40, 0x23, 0xe8, 0xe2, 0xf8, 0x80,

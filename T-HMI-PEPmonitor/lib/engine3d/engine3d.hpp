@@ -1,8 +1,26 @@
 #ifndef __ENGINE3D_H__
 #define __ENGINE3D_H__
 #include <Arduino.h>
-#include "hardware/gfxHandler.hpp"
-#include "hardware/matrix.h"
+#include "matrix.h"
+
+/* Build-time engine toggles + screen geometry default HERE: the engine lib
+ * is self-contained (no app headers), so -D overrides win and the values
+ * mirror src/constants.h. */
+#ifndef ENGINE3D_TEXCACHE
+#define ENGINE3D_TEXCACHE 1  // 0 = bypass the IRAM texture cache
+#endif
+#ifndef W3D_PERF_DEBUG
+#define W3D_PERF_DEBUG 0  // 0 = production (silent); 1 = per-second perf breakdown
+#endif
+#ifndef SCREEN_WIDTH
+#define SCREEN_WIDTH 320
+#endif
+#ifndef SCREEN_HEIGHT
+#define SCREEN_HEIGHT 240
+#endif
+#ifndef SCREEN_ROTATION
+#define SCREEN_ROTATION 3
+#endif
 
 /*
  * Handles are globally unique per kind: pivots, cameras and lights are

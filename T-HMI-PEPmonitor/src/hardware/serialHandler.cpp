@@ -4,7 +4,7 @@
 #include "powerHandler.h"
 #include "sdHandler.h"
 #include "autoSelection.h"
-#include "hardware/panel.hpp"
+#include "panel.hpp"
 #include "games/games.h"
 #include "systemStateHandler.h"
 

@@ -2,26 +2,9 @@
 #define __GFXHANDLER_H__
 #include <Arduino.h>
 
-// Font structs mirrored from the fork's Fonts/GFXFF/gfxfont.h under the
-// fork's own include guard: the firmware no longer includes the fork's
-// display header, and host TUs that pull in both must not double-define
-// the types.
-#ifndef _GFXFONT_H_
-#define _GFXFONT_H_
-typedef struct { // Data stored PER GLYPH
-  uint32_t bitmapOffset;     // Pointer into GFXfont->bitmap
-  uint8_t  width, height;    // Bitmap dimensions in pixels
-  uint8_t  xAdvance;         // Distance to advance cursor (x axis)
-  int8_t   xOffset, yOffset; // Dist from cursor pos to UL corner
-} GFXglyph;
-
-typedef struct { // Data stored for FONT AS A WHOLE:
-  uint8_t  *bitmap;      // Glyph bitmaps, concatenated
-  GFXglyph *glyph;       // Glyph array
-  uint16_t  first, last; // ASCII extents
-  uint8_t   yAdvance;    // Newline distance (y axis)
-} GFXfont;
-#endif
+/* Font structs (GFXglyph/GFXfont) live in gfxFontTypes.h so MyFont.h and
+ * host TUs can include the types without the whole gfxHandler header. */
+#include "gfxFontTypes.h"
 
 // RGB565 colors, values frozen from the fork's color table (host TUs that
 // also include the fork header re-define them identically — benign).

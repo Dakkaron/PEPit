@@ -4,7 +4,7 @@
 #include "hardware/sdHandler.h"
 #include "hardware/gfxHandler.hpp"
 #include "hardware/higherLevelGfxHandler.hpp"
-#include "hardware/engine3d.hpp"
+#include "engine3d.hpp"
 #include "gfx2d.hpp"
 #include "hardware/prefsHandler.h"
 #include "hardware/joystickHandler.h"

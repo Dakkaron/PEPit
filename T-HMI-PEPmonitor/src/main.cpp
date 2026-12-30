@@ -15,8 +15,8 @@
 #include "esp_pm.h"
 
 #include "hardware/gfxHandler.hpp"
-#include "hardware/engine3d.hpp"
-#include "hardware/panel.hpp"
+#include "engine3d.hpp"
+#include "panel.hpp"
 #include "gfx2d.hpp"
 #include "hardware/pressuresensor.h"
 #include "hardware/touchHandler.h"

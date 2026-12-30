@@ -3,7 +3,7 @@
 #include "hardware/wifiHandler.h"
 #include "hardware/sdHandler.h"
 #include "hardware/gfxHandler.hpp"
-#include "hardware/panel.hpp"
+#include "panel.hpp"
 #include "SD_MMC.h"
 #include "systemStateHandler.h"
 #include "hardware/powerHandler.h"

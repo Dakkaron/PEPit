@@ -1,7 +1,8 @@
 #include "engine3d.hpp"
-#include "constants.h"
 #include "gfx2d.hpp"
 #include "gfx_backend.h"
+/* Asset loading (OBJ/MTL/BMP from SD): the engine's loader uses sdHandler's
+ * File helpers — the one app-layer include the engine needs. */
 #include "hardware/sdHandler.h"
 #include <esp_cache.h>
 #include <esp_heap_caps.h>
@@ -474,11 +475,8 @@ static void setupDefaultCamera3D() {
   implicitCamera3D = true;
 }
 
-/* Build-time feature toggle: ENGINE3D_TEXCACHE lives in constants.h (set to
- * 0 there to A/B the texcache speedup). */
-#ifndef ENGINE3D_TEXCACHE
-#define ENGINE3D_TEXCACHE 1
-#endif
+/* Build-time feature toggle ENGINE3D_TEXCACHE: defaulted in engine3d.hpp. */
+
 #ifndef ENGINE3D_OVERDRAW_STATS
 #define ENGINE3D_OVERDRAW_STATS 0
 #endif

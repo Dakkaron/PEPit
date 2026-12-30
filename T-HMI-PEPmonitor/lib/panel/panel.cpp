@@ -9,7 +9,6 @@
 #if defined(ESP32) || defined(ESP_PLATFORM)
 
 #include <Arduino.h>
-#include "constants.h"
 
 #include <esp_heap_caps.h>
 #include <esp_lcd_io_i80.h>

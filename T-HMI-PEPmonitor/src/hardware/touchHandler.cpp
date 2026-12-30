@@ -9,7 +9,7 @@
 #include "constants.h"
 #include "hardware/gfxHandler.hpp"
 #include "hardware/powerHandler.h"
-#include "hardware/engine3d.hpp"
+#include "engine3d.hpp"
 #include "gfx2d.hpp"
 #include "systemStateHandler.h"
 
