@@ -915,16 +915,22 @@ SystemStatsState g_statsState;
 // at blit time.
 void drawSystemStats() {
   static int16_t iconSlots[SYSTEM_STATS_SPRITE_COUNT];
-  static bool iconsLoaded = false;
-  if (!iconsLoaded) {
-    iconsLoaded = true;
-    static const char* iconPaths[SYSTEM_STATS_SPRITE_COUNT] = {
-        "/gfx/battery_low.bmp", "/gfx/battery_half.bmp", "/gfx/battery_full.bmp",
-        "/gfx/battery_charging.bmp", "/gfx/wifi.bmp", "/gfx/nowifi.bmp"};
-    for (uint32_t i = 0; i < SYSTEM_STATS_SPRITE_COUNT; i++) {
-      iconSlots[i] = gfx2d::gfxSpriteFindFree();
-      if (iconSlots[i] >= 0) {
-        gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(iconSlots[i]), iconPaths[i], 0, 0x0000);
+  static bool iconSlotsInit = false;
+  if (!iconSlotsInit) {
+    for (uint32_t i = 0; i < SYSTEM_STATS_SPRITE_COUNT; i++) iconSlots[i] = -1;
+    iconSlotsInit = true;
+  }
+  static const char* iconPaths[SYSTEM_STATS_SPRITE_COUNT] = {
+      "/gfx/battery_low.bmp", "/gfx/battery_half.bmp", "/gfx/battery_full.bmp",
+      "/gfx/battery_charging.bmp", "/gfx/wifi.bmp", "/gfx/nowifi.bmp"};
+  for (uint32_t i = 0; i < SYSTEM_STATS_SPRITE_COUNT; i++) {
+    // Latch only on success: a transient SD error must not kill an icon for
+    // the session (unlatched slots retry next frame).
+    if (iconSlots[i] < 0) {
+      int32_t slot = gfx2d::gfxSpriteFindFree();
+      if (slot >= 0 &&
+          gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(slot), iconPaths[i], 0, 0x0000)) {
+        iconSlots[i] = (int16_t)slot;
       }
     }
   }

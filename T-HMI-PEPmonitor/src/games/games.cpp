@@ -147,9 +147,13 @@ static void loadExecArrowsGfx() {
   static const char* paths[2] = {"/gfx/arrow_up.bmp", "/gfx/arrow_down.bmp"};
   for (int i = 0; i < 2; i++) {
     if (execArrowGfxSlot[i] < 0) {
-      execArrowGfxSlot[i] = gfx2d::gfxSpriteFindFree();
-      if (execArrowGfxSlot[i] >= 0) {
-        gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(execArrowGfxSlot[i]), paths[i], 0, 0xf81f);
+      int32_t slot = gfx2d::gfxSpriteFindFree();
+      // Latch only on success: a transient SD error must not kill the arrows
+      // for the session (failed loads leave the slot unowned, so the next
+      // frame retries).
+      if (slot >= 0 &&
+          gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(slot), paths[i], 0, 0xf81f)) {
+        execArrowGfxSlot[i] = slot;
       }
     }
   }
