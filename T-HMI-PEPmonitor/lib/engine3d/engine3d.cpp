@@ -2212,10 +2212,8 @@ void resetWorld3D() {
   stripChainsReady3D = false;
   w3dHelperDraws3D = 0;
   memset(stripChainCnt3D, 0, sizeof(stripChainCnt3D));
-  if (bucketHeads3D) {
-    memset(bucketHeads3D, 0xFF, sizeof(int16_t) * BUCKET3D_COUNT);
-    memset(bucketRevHeads3D, 0xFF, sizeof(int16_t) * BUCKET3D_COUNT);
-  }
+  if (bucketHeads3D) memset(bucketHeads3D, 0xFF, sizeof(int16_t) * BUCKET3D_COUNT);
+  if (bucketRevHeads3D) memset(bucketRevHeads3D, 0xFF, sizeof(int16_t) * BUCKET3D_COUNT);
 #if ENGINE3D_TEXCACHE
   texCacheFlush3D();
 #endif
@@ -3611,10 +3609,8 @@ void updateWorld3D() {
     stripChainsReady3D = false;
     w3dHelperDraws3D = 0;
     memset(stripChainCnt3D, 0, sizeof(stripChainCnt3D));
-    if (bucketHeads3D) {
-      memset(bucketHeads3D, 0xFF, sizeof(int16_t) * BUCKET3D_COUNT);
-      memset(bucketRevHeads3D, 0xFF, sizeof(int16_t) * BUCKET3D_COUNT);
-    }
+    if (bucketHeads3D) memset(bucketHeads3D, 0xFF, sizeof(int16_t) * BUCKET3D_COUNT);
+    if (bucketRevHeads3D) memset(bucketRevHeads3D, 0xFF, sizeof(int16_t) * BUCKET3D_COUNT);
     return;
   }
   Camera3D* cam = &cameras3D[entities3D[camEnt].compIndex];
@@ -4438,7 +4434,8 @@ static __attribute__((noinline)) void fillBlock4x4PosNr2(const BlkCtx5& c) {
     for (int32_t r = 0; r < 4; r++) {
       cur[r][0] = seed[r][0]; cur[r][1] = seed[r][1]; cur[r][2] = seed[r][2];
       cur[r][3] = seed[r][3]; cur[r][4] = seed[r][4];
-      if (px0[r] < xb0) fillFull5(rowP[r], zrowP[r], px0[r], xb0 - 1, cur[r], delta[r]);
+      int32_t headEnd = xb0 - 1 < px1[r] ? xb0 - 1 : px1[r];
+      if (px0[r] <= headEnd) fillFull5(rowP[r], zrowP[r], px0[r], headEnd, cur[r], delta[r]);
     }
     int32_t xb = xb0;
     while (xb <= xbN) {
@@ -5443,6 +5440,9 @@ static bool w3dRpInvalFrame3D(const gfx2d::Gfx2DRecorder& rec) {
   const size_t chainBytes = (size_t)stripChainCnt3D[STRIP3D_COUNT - 1] * sizeof(uint16_t);
   return w3dRpInvalRec3D(rec) &&
          (drawCount3D == 0 || xfCacheInvalidate3D(rpFloor64_3D(drawList3D), rpPad64_3D(drawList3D, (size_t)drawCount3D * sizeof(TriDraw3D)), "rp3 drawList M2C")) &&
+         (w3dHelperDraws3D == 0 || xfCacheInvalidate3D(rpFloor64_3D(drawList3D + W3D_DRAW_HALF3D),
+             rpPad64_3D(drawList3D + W3D_DRAW_HALF3D, (size_t)w3dHelperDraws3D * sizeof(TriDraw3D)),
+             "rp3 helper-half M2C")) &&
          (shadeCount3D == 0 || xfCacheInvalidate3D(rpFloor64_3D(shade3D), rpPad64_3D(shade3D, (size_t)shadeCount3D * sizeof(Shade3D)), "rp3 shade M2C")) &&
          xfCacheInvalidate3D(rpFloor64_3D(bucketHeads3D), rpPad64_3D(bucketHeads3D, sizeof(int16_t) * BUCKET3D_COUNT), "rp3 heads M2C") &&
          xfCacheInvalidate3D(rpFloor64_3D(bucketRevHeads3D), rpPad64_3D(bucketRevHeads3D, sizeof(int16_t) * BUCKET3D_COUNT), "rp3 revHeads M2C") &&
