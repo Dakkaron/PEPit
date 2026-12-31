@@ -9,17 +9,16 @@
 #include <utility>
 #include <vector>
 
-// Primitive kernels are ported 1:1 from the fork (ShapoGFX-derived,
-// MIT) so host output is pixel-identical; the golden files under
-// PEPitCompat/tests/golden/ are the gate. Clip model mapping: fork viewport
-// (_vpX,_vpY,_vpW,_vpH exclusive) == gfx2d clip (cx0,cy0,cx1,cy1 inclusive).
+// Primitive output must stay pixel-identical to the golden files under
+// PEPitCompat/tests/golden/ (committed artifacts) — those are the gate.
+// Clip model: the Target clip rect (cx0,cy0,cx1,cy1) is inclusive; the
+// vpX/vpY/vpW/vpH helpers derive exclusive bounds from it.
 
 namespace gfx2d {
 
 // Target pixels are stored in PANEL byte order (RGB565 big-endian as seen on
-// the wire): the fork's sprite pushColor() byte-swaps at 16 bpp and
-// engine3d's fb3D raster writes __builtin_bswap16(). Callers pass native
-// RGB565 colors; present paths consume this order directly.
+// the wire): engine3d's fb3D raster writes __builtin_bswap16(). Callers pass
+// native RGB565 colors; present paths consume this order directly.
 inline uint16_t panelOrder(uint32_t color) {
   return __builtin_bswap16((uint16_t)color);
 }
@@ -45,7 +44,7 @@ void setClip(Target& t, int16_t x0, int16_t y0, int16_t x1, int16_t y1) {
 
 namespace {
 
-// Fork viewport bounds derived from the inclusive clip rect.
+// Exclusive bounds derived from the inclusive clip rect.
 inline int32_t vpX(const Target& t) { return t.cx0; }
 inline int32_t vpY(const Target& t) { return t.cy0; }
 inline int32_t vpW(const Target& t) { return (int32_t)t.cx1 + 1; }
@@ -239,12 +238,9 @@ void fillCircle(Target& t, int32_t x0, int32_t y0, int32_t r, uint32_t color) {
   }
 }
 
-// Port of the fork's fillTriangle — the Adafruit scanline the fork's
-// spr.fillTriangle actually runs (gfxHandler::fillQuad is a DIFFERENT
-// algorithm whose sort can leave y2<y1 and divide by zero; the digit
-// selector calls spr.fillTriangle, so this must match THAT). Ascending
-// sort + the y0==y2 flat case + the y1==y2 / y0==y1 handling keep every
-// division denominator non-zero.
+// Adafruit-style scanline fill: the ascending sort, the y0==y2 flat case,
+// and the y1==y2 / y0==y1 handling keep every division denominator
+// non-zero.
 void fillTriangle(Target& t, int32_t x0, int32_t y0, int32_t x1, int32_t y1,
                   int32_t x2, int32_t y2, uint32_t color) {
   int32_t a, b, y, last;
@@ -455,7 +451,7 @@ bool gfxSpriteLoadAnimBmp(Sprite* records, int16_t count, const char* path,
 
   fs::File bmpFS = SD_MMC.open(path);
   if (!bmpFS) {
-    bmpFS = SD_MMC.open(path);  // fork retries once
+    bmpFS = SD_MMC.open(path);
     if (!bmpFS) return false;
   }
 
@@ -541,14 +537,14 @@ bool gfxSpriteLoadBmp(Sprite& s, const char* path, uint8_t options, uint16_t mas
 // Raw-buffer BMP loader (engine3d textures): same header/parse path as
 // gfxSpriteLoadAnimBmp (count 1) but allocates through the caller's function
 // and returns a flat RGB565 buffer the caller owns/frees. parseBitmapLine is
-// shared, so mask-bake + key-pixel green-bit-flip parity with the fork holds.
+// shared, so both paths apply the same mask-bake and key-pixel green-bit-flip.
 bool gfxLoadBmpPixels(const char* path, uint8_t options, uint16_t maskColor,
                       void* (*alloc)(size_t), uint16_t** outPixels,
                       int16_t* outW, int16_t* outH) {
   if (!path || !alloc || !outPixels || !outW || !outH) return false;
   fs::File bmpFS = SD_MMC.open(path);
   if (!bmpFS) {
-    bmpFS = SD_MMC.open(path);  // fork retries once
+    bmpFS = SD_MMC.open(path);
     if (!bmpFS) return false;
   }
   uint16_t headerBytes = read16(bmpFS);
@@ -612,19 +608,19 @@ bool gfxLoadBmpPixels(const char* path, uint8_t options, uint16_t maskColor,
   return true;
 }
 
-// ---- blit (port of gfxHandler::drawSprite + fork pushToSprite) ----
+// ---- blit ----
 
 namespace {
 
-// Fork ALPHA_BLEND_PIXEL (gfxHandler.cpp), float per channel.
+// Per-channel float alpha blend.
 inline uint32_t alphaBlendPixel(uint32_t origP, uint32_t newP, float alpha, float invAlpha) {
   return ((uint32_t)(invAlpha * (origP & 0xF800) + alpha * (newP & 0xF800)) & 0xF800) |
          ((uint32_t)(invAlpha * (origP & 0x07E0) + alpha * (newP & 0x07E0)) & 0x07E0) |
          ((uint32_t)(invAlpha * (origP & 0x001F) + alpha * (newP & 0x001F)) & 0x001F);
 }
 
-// One row-run of panel-order pixels, clipped with the fork's PI_CLIP
-// semantics (pushImage dest clip; datum is 0 for all sprite draws).
+// One row-run of panel-order pixels, clipped to the target clip rect
+// (no datum adjustment: sprite dst coordinates arrive final).
 void blitRunClip(Target& t, int32_t x, int32_t y, int32_t count, const uint16_t* src) {
   if ((x >= vpW(t)) || (y >= vpH(t))) return;
   int32_t skip = 0;
@@ -658,8 +654,8 @@ void gfxBlitSprite(Target& t, const Sprite& s, int32_t dstX, int32_t dstY,
   if (dstY >= vpH(t) || dstY + frameH <= vpY(t)) return;
 
   if (alpha >= 1) {
-    // Fork pushToSprite: setWindow() crops the source rect to the sprite
-    // bounds, then rows/runs are pushed to the destination (clipped there).
+    // setWindow() crops the source rect to the sprite bounds, then rows/runs
+    // are pushed to the destination (clipped there).
     int32_t xs = srcX, ys = srcY;
     int32_t xe = srcX + frameW - 1, ye = srcY + frameH - 1;
     if (xs < 0) xs = 0;
@@ -670,8 +666,8 @@ void gfxBlitSprite(Target& t, const Sprite& s, int32_t dstX, int32_t dstY,
     int32_t csw = xe - xs + 1, csh = ye - ys + 1;
 
     if (maskColor != -1) {
-      // Keyed path: run-accumulate non-key pixels, push runs (fork
-      // pushToSprite transp variant; key compared in panel order).
+      // Keyed path: run-accumulate non-key pixels, push runs (key compared
+      // in panel order).
       uint16_t transp = swapBytes16(maskColor);
       uint16_t runBuf[320];
       uint16_t* run = runBuf;
@@ -710,10 +706,9 @@ void gfxBlitSprite(Target& t, const Sprite& s, int32_t dstX, int32_t dstY,
     return;
   }
 
-  // Alpha path: fork drawSprite blend loop. Divergence: the fork clips
-  // right/bottom only (negative dst wraps); gfx2d intersects with the clip
-  // rect so band-clipped replay (strip presenter) is safe. No caller
-  // combines alpha < 1 with off-screen dst.
+  // Alpha path: per-pixel blend, intersected with the clip rect so
+  // band-clipped replay (strip presenter) is safe. No caller combines
+  // alpha < 1 with off-screen dst.
   int32_t dstW = t.w;
   int32_t xs = dstX < t.cx0 ? t.cx0 : dstX;
   int32_t xe = dstX + frameW > t.cx1 + 1 ? t.cx1 + 1 : dstX + frameW;
@@ -840,7 +835,7 @@ void gfxBlitSpriteTransformed(Target& t, const Sprite& s, const Gfx2DVector2D* p
   int32_t yOffset = flags & GFX2D_ALIGN_V_CENTER ? -spriteHeight / 2 : (flags & GFX2D_ALIGN_V_BOTTOM ? -spriteHeight : 0);
 
   Gfx2DMatrix2D inv;
-  // Fork leaves inv uninitialized when non-invertible (UB); gfx2d bails out.
+  // A non-invertible matrix leaves inv uninitialized; gfx2d bails out instead of computing garbage.
   if (!invertM2D(transform, &inv)) return;
 
   Gfx2DVector2D corners[4] = {
@@ -898,7 +893,7 @@ void gfxBlitSpriteTransformed(Target& t, const Sprite& s, const Gfx2DVector2D* p
   }
 }
 
-// ---- text (port of the fork's FreeFont/GFXFF drawString path) ----
+// ---- text (FreeFont/GFXFF drawString semantics) ----
 
 namespace {
 
@@ -963,11 +958,8 @@ bool gfxTextShadedBandBbox(int32_t y, int8_t shadeStrength, uint8_t size,
 
 namespace {
 
-// Fork decodeUTF8(buf, index, remaining) with _utf8 enabled — the fork always
-// builds with _utf8 on, so recorded text must decode multi-byte sequences
-// exactly like drawString.
-// 21-bit sequences fall back to extended ASCII (the fork's commented-out
-// branch). Truncated sequences fall back to the lead byte.
+// UTF-8 decode over a (buf, index, remaining) cursor. 21-bit sequences fall
+// back to extended ASCII; truncated sequences fall back to the lead byte.
 uint16_t gfxDecodeUTF8(const char* buf, uint16_t* index, uint16_t remaining) {
   uint16_t c = (uint8_t)buf[(*index)++];
   if ((c & 0x80) == 0x00) return c;
@@ -986,9 +978,8 @@ int32_t gfxTextWidth(const char* string) {
   if (!g_gfxFont) return 0;
   const Gfx2DFont* font = g_gfxFont;
   int32_t str_width = 0;
-  // Fork textWidth decodes UTF-8 (stateful single-byte variant — equivalent
-  // to the buffer decoder for valid sequences: each code point contributes
-  // its advance once, the last char uses xOffset+width).
+  // Width sums UTF-8-decoded code points: each contributes its advance once;
+  // the last char uses xOffset+width.
   uint16_t n = 0;
   const uint16_t len = (uint16_t)strlen(string);
   while (n < len) {
@@ -1004,7 +995,7 @@ int32_t gfxTextWidth(const char* string) {
 
 namespace {
 
-// Fork drawChar 6-arg GFXFF branch: run-length glyph bitmap -> HLines/fills.
+// Run-length glyph bitmap -> HLines/fills.
 int32_t gfxDrawChar(Target& t, uint16_t c, int32_t x, int32_t y, const TextStyle& style) {
   if (!g_gfxFont) return 0;
   const Gfx2DFont* font = g_gfxFont;
@@ -1015,7 +1006,7 @@ int32_t gfxDrawChar(Target& t, uint16_t c, int32_t x, int32_t y, const TextStyle
     const Gfx2DGlyph* glyph = &(font->glyph[c]);
     const uint8_t* bitmap = font->bitmap;
 
-    uint32_t bo = (uint16_t)glyph->bitmapOffset;  // fork reads 16 bits (pgm_read_word)
+    uint32_t bo = (uint16_t)glyph->bitmapOffset;  // only the low 16 bits are used
     uint8_t w = glyph->width, h = glyph->height;
     int8_t xo = glyph->xOffset, yo = glyph->yOffset;
     uint8_t xx, yy, bits = 0, bit = 0;
@@ -1059,20 +1050,19 @@ int32_t gfxDrawChar(Target& t, uint16_t c, int32_t x, int32_t y, const TextStyle
 void gfxDrawString(Target& t, const char* string, int32_t poX, int32_t poY, const TextStyle& style) {
   if (!g_gfxFont) return;
 
-  // Fork textWidth() returns the glyph-advance sum scaled by textsize; the
-  // datum centering below must use the same scaled width or size>1 text lands
-  // off-center (gfxTextWidth itself is the unscaled sum).
+  // Datum centering must use the glyph-advance sum scaled by size, or
+  // size>1 text lands off-center (gfxTextWidth itself is the unscaled sum).
   int32_t cwidth = gfxTextWidth(string) * style.size;
   int32_t cheight = g_glyphAb * style.size;
   poY += cheight;
   int32_t baseline = cheight;
 
-  // Fork: BL/BC/BR grow cheight by the below-baseline extent.
+  // BL/BC/BR grow cheight by the below-baseline extent.
   if ((style.datum == 6) || (style.datum == 7) || (style.datum == 8)) {
     cheight += g_glyphBb * style.size;
   }
 
-  // Datum adjustments (fork drawString switch; TL_DATUM=0 => none).
+  // Datum adjustments (TL_DATUM=0 => none).
   switch (style.datum) {
     case 1:  poX -= cwidth / 2; break;                       // TC_DATUM
     case 2:  poX -= cwidth; break;                           // TR_DATUM
@@ -1094,8 +1084,8 @@ void gfxDrawString(Target& t, const char* string, int32_t poX, int32_t poY, cons
     return;
   }
 
-  // Background fill path (fork 5916): only when fg != bg. The fork's
-  // setTextColor(c) sets fg==bg, so callers never hit this; ported for fidelity.
+  // Background fill path: only when fg != bg. Callers keep fg==bg (see
+  // TextStyle), so this never fires in practice.
   if (style.color != style.bgColor) {
     int8_t xo = 0;
     cheight = (g_glyphAb + g_glyphBb) * style.size;

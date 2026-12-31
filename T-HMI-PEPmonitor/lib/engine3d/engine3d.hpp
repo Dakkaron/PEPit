@@ -281,8 +281,8 @@ void presentRecordedFrame3D();
 void deferWorld3DFrame3D();
 void setWorld3DBG3D(uint32_t color);
 // Phase 3.5 early-Z (spec 4.5): per-strip depth buffer, runtime toggle,
-// default ON (re-armed by resetWorld3D). Strip mode only; the legacy
-// full-frame path always paints back-to-front.
+// default ON (re-armed by resetWorld3D). The strip compositor is the only
+// 3D render path.
 void setWorld3DZBuffer3D(bool enabled);
 void setWorld3DSplitXf3D(bool enabled);
 // Projection scale stays tied to the full display height, so the viewport only

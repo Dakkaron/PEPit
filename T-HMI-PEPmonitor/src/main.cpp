@@ -137,7 +137,7 @@ void drawSplashGreeting() {
 }
 
 // Pixels go to PSRAM: internal RAM is too tight this early in boot. nullptr
-// on load failure (legacy tolerates a missing splash.bmp).
+// on load failure; the caller draws the splash without the BMP.
 uint16_t* loadSplashBmp(int16_t* outW, int16_t* outH) {
   uint16_t* pixels = nullptr;
   if (!gfx2d::gfxLoadBmpPixels("/gfx/splash.bmp", 0, 0x0000, splashBmpAlloc,
@@ -155,8 +155,7 @@ void drawSplashBmpFrame(uint16_t* pixels, int16_t w, int16_t h) {
   splashFrameEnd(buf);
 }
 
-// Re-blit the BMP so it stays on screen through the version delay (legacy
-// parity).
+// Re-blit the BMP so it stays on screen through the version delay.
 void drawSplashVersionFrame(const String& text, uint16_t textColor,
                             uint16_t* bmpPixels, int16_t bmpW, int16_t bmpH) {
   uint16_t* buf = splashFrameBegin();
@@ -248,8 +247,8 @@ void setup() {
   configTime(systemConfig.timezoneOffset, 0, "pool.ntp.org", "time.nist.gov");
 
   if (!isSkipSplashScreen()) {
-    // Black-on-black == the legacy invisible version text (pre-existing
-    // bug); migrated as-is for parity.
+    // Black-on-black: the version text is invisible — a pre-existing bug,
+    // kept as-is.
     drawSplashVersionFrame("Version " + String(VERSION), TFT_BLACK, bmpPixels, bmpW, bmpH);
     if (bmpPixels) {
       free(bmpPixels);

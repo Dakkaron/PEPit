@@ -1386,8 +1386,8 @@ int16_t loadTexture3D(String path) {
   if (!ensureWorld3D()) return -1;
   for (int16_t i = 0; i < TEXTURE3D_LIMIT; i++) {
     if (textures3D[i].inUse) continue;
-    // gfx2d parses the BMP into an internal-RAM-preferred buffer (no
-    // fork sprite); mask 0x0000 matches the fork loadBmpAnim TFT_BLACK default.
+    // gfx2d parses the BMP into an internal-RAM-preferred buffer; mask 0x0000
+    // (TFT_BLACK) is the default key, matching gfxHandler's raw sprite loads.
     uint16_t* pixels = nullptr;
     int16_t w = 0, h = 0;
     if (!gfx2d::gfxLoadBmpPixels(path.c_str(), 0, 0x0000, allocTexturePixels,
@@ -4001,8 +4001,8 @@ static inline uint16_t sampleTexel3D(const uint16_t* tex, int32_t tw, int32_t th
     ty %= th;
     if (ty < 0) ty += th;
   }
-  // The fork's 16bpp sprite buffers hold RGB565 byteswapped (as stored by loadBmp
-  // and the sprite draw calls in gfxHandler) — unswap before channel math
+  // 16bpp sprite/texture buffers hold RGB565 byteswapped (as stored by gfx2d's
+  // BMP loader) — unswap before channel math
   return __builtin_bswap16(tex[ty * tw + tx]);
 }
 
@@ -5616,7 +5616,7 @@ static void drawWorld3DStrip3D() {
 // 2D-only frame present (recorder-only path): replay the app recorder
 // band-clipped into the strip buffer and present per band — no full framebuffer,
 // no 3D. RenderWorld marks the UNDER/OVER boundary; a frame without it carries a
-// single layer, so one record-order pass is the painter's order (fork-parity).
+// single layer, so one record-order pass is the painter's order.
 void presentRecordedFrame3D() {
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   if (!rec.pool || rec.cmdCount == 0) return;

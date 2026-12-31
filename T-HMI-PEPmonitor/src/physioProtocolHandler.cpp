@@ -234,9 +234,8 @@ void drawManometerModeDisplay() {
   const uint16_t textColor = gfxContext.textcolor;
   if (isTrampolineTask()) {
     if (jumpData.msLeft > 0) {
-      // One string at the cursor (L_BASELINE = raw-cursor placement, matching
-      // the fork's sequential print()) is pixel-identical to printing the
-      // pieces in turn.
+      // One string at the cursor (L_BASELINE = raw-cursor placement) is
+      // pixel-identical to printing the pieces in turn.
       int32_t secondsLeft = _max(0, jumpData.msLeft/1000);
       String label = "Übrige Zeit: ";
       label += String(secondsLeft / 60);
@@ -326,10 +325,9 @@ void drawInhalationDisplay() {
   gfx2d::gfxRecorderReset(rec);
 }
 
-// gfx2d sprite mirror of the inhale/exhale icon overlay: raw-loaded (the
-// fork's 2-arg loadBmp == options 0 / mask TFT_BLACK), the 0xf81f
-// transparency key applied at blit time (== the fork's pushToSprite transp
-// variant). The claim is skipped — the coverage mask is inert in strip mode.
+// gfx2d sprite mirror of the inhale/exhale icon overlay: loaded with options
+// 0 and mask 0x0000, the 0xf81f transparency key applied at blit time.
+// The claim is skipped — the coverage mask is inert in strip mode.
 static void drawInhaleExhaleIconsRecorded(BlowData* blowData) {
   static int32_t inhaleSlot = -1;
   static int32_t exhaleSlot = -1;
@@ -359,7 +357,7 @@ static void drawInhaleExhaleIconsRecorded(BlowData* blowData) {
 // HUD text ops snapshot the live text state (size/color/datum): the
 // display code's own setTextSize/setCursor/setTextColor calls run in both
 // paths, and printShaded's recorded variant mutates no state, so the
-// snapshots equal what the legacy drawString/print would have used.
+// snapshots equal the live text state at op-record time.
 void drawPEPDisplay() {
   gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
@@ -531,14 +529,13 @@ static void drawFinished() {
     }
     // Recorder-driven win screen: the win image is redrawn as part of every
     // whole recorded frame (gfx2d blit UNDER + chrome/modal/button OVER ->
-    // presentRecordedFrame3D). This replaces the legacy drawBmpSlice one-shot
-    // and the spr/tft mix. Win image + update icon are gfx2d sprites (0x0000
-    // key, == the fork's pushImage(...,0x0000)).
+    // presentRecordedFrame3D). Win image + update icon are gfx2d sprites
+    // with a 0x0000 transparency key.
     static int winImageSlot = -1;
     static int updateIconSlot = -1;
     // One-shot at this site: drawFinished runs once per boot and the loads
     // sit outside the display loop, so a failed load degrades for the whole
-    // win screen (parity with main). The per-frame icon sites retry instead.
+    // win screen. The per-frame icon sites retry instead.
     if (winImageSlot < 0) {
       int slot = gfx2d::gfxSpriteFindFree();
       if (slot >= 0 &&
@@ -657,8 +654,7 @@ void displayPhysioRotateScreen() {
   const String& imagePath = profileData.taskChangeImagePath[currentTask];
   const String& changeMessage = profileData.taskChangeMessage[currentTask];
   // Recorder-driven task-change screen (mirrors drawFinished's tail): the
-  // legacy drawBmp one-shot was never visible, so the image is a gfx2d
-  // sprite (0x0000 key == the fork's pushImage(..., 0x0000)), part of every
+  // image is a gfx2d sprite with a 0x0000 transparency key, part of every
   // recorded frame; freed at the end because the screen shows once per task
   // change and the next task usually loads a different image.
   static int rotateImageSlot = -1;
@@ -676,9 +672,8 @@ void displayPhysioRotateScreen() {
   boolean joystickLocked = getJoystickButton();
   bool okButtonVisible = false;
   const uint16_t textColor = gfxContext.textcolor;
-  // Present the first frame before the wait: legacy showed image+message
-  // before the loop, so a touch already in the OK zone at entry still sees
-  // the task-change frame (the loop body may never run).
+  // Present the first frame before the wait: a touch already in the OK zone
+  // at entry still sees the task-change frame (the loop body may never run).
   recordRotateScreenFrame(displayOkButtonMs, okButtonVisible, millis(), rotateImageSlot, imageReady, changeMessage, textColor);
   presentRecordedFrame3D();
   while (!isTouchInZone(230, 170, 80, 60) && (joystickLocked || !getJoystickButton())) {

@@ -97,7 +97,7 @@ void calculateRoadProperties(float y, float distance, float horizonY, float base
   *x = SCREEN_CENTER_F + centerOffset;
 
   if (scrollMode == ROAD_SCROLL_CLASSIC) {
-    // Screen-space scrolling (legacy Turbo Racer): texture/band offset advances
+    // Screen-space scrolling: texture/band offset advances
     // uniformly with distance so stripes, lamps and tunnel bands never jump.
     *roadYOffset = (int32_t)floorf(distance + tInv * tInv * tInv * 25.0f);
     return;

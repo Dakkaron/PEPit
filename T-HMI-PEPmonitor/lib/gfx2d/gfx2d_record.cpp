@@ -426,13 +426,13 @@ float fword(const uint8_t* p) {
 
 }  // namespace
 
-// ---- native op replay kernels (ports of the fork's Mode7/Race renderers;
-// spec 4.6 Q4). Arithmetic mirrors the fork line-for-line so replay is
-// pixel-identical; coords arrive band-shifted via yBase. ----
+// ---- native op replay kernels (spec 4.6 Q4). Replay reproduces the
+// recorded frames pixel-identically (golden files gate it); coords arrive
+// band-shifted via yBase. ----
 
-// Mixed-type min/max/clamp: deduce the ternary's common type exactly like the
-// fork's _min/_max/constrain macros (int32_t is `long` on the device
-// toolchain but `int` on host, so a single-T template would not deduce).
+// Mixed-type min/max/clamp: deduce the ternary's common type (int32_t is
+// `long` on the device toolchain but `int` on host, so a single-T template
+// would not deduce).
 // common_type_t is that same type for arithmetic A/B; it must stay: a
 // `decltype(a > b ? a : b)` trailing return type is miscompiled by GCC
 // (host 13.3 -O2 folds tmax(6,1) to 0; xtensa 14.2 -O2 does the same),
@@ -443,10 +443,10 @@ template <typename A, typename B>
 static auto tmax(A a, B b) -> std::common_type_t<A, B> { return a > b ? a : b; }
 template <typename T> static T tclamp(T v, T lo, T hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
-// doDrawMode7 port: raw per-row texture copy over the target's rows. The
-// fork splits rows between a core-0 task and the caller via a handshake;
-// each row's math is independent, so sequential replay covers the identical
-// row set. The legacy sky-fill branch is commented out upstream (no-op).
+// Raw per-row texture copy over the target's rows. Each row's math is
+// independent, so sequential replay covers the identical row set the source
+// renderer does. The sky-fill branch is commented out (no-op) there, so
+// replay omits it.
 static void replayMode7(const Target& t, int32_t yBase, int32_t slot, float camX,
                         float camY, float cameraHeight, float yawAngle, float zoom,
                         float horizonHeight, int32_t startY, int32_t endY) {
@@ -464,9 +464,10 @@ static void replayMode7(const Target& t, int32_t yBase, int32_t slot, float camX
   uint32_t textureHeightMask = s.h - 1;
   int32_t centerXi = screenWidth >> 1;
   int32_t rowStart = startY - yBase;
-  // Legacy inline (y=iY) + task (y=-iY) together cover screenY in
-  // [startY, startY + 2*centerYi] inclusive (2*centerYi+1 rows); the task's
-  // first row (y=+centerYi) is the one the inline loop never reaches.
+  // The source renderer's inline (y=iY) + core-0 task (y=-iY) loops together
+  // cover screenY in [startY, startY + 2*centerYi] inclusive (2*centerYi+1
+  // rows); the task's first row (y=+centerYi) is the one the inline loop
+  // never reaches.
   int32_t rowEnd = rowStart + 2 * centerYi + 1;
   for (int32_t ly = rowStart; ly < rowEnd; ly++) {
     if (ly < 0 || ly >= t.h) continue;
@@ -662,7 +663,7 @@ static void replayRaceTunnel(Target& t, int32_t yBase, float x, int32_t y,
 
 // Public immediate Race renderers (recorder-off path): same kernels as
 // replay, yBase 0. Mirror gfxDrawMode7 — lets race-mode callers draw
-// through gfx2d instead of the fork's higher-level renderers.
+// through gfx2d directly.
 void gfxDrawRaceOutdoor(Target& t, float x, int32_t y, float w,
                         int32_t roadYOffset, float lastX, float lastW,
                         const Gfx2DRoadColors& colors, const Gfx2DRoadDrawFlags& flags,
@@ -800,7 +801,7 @@ void gfxReplay(const Gfx2DRecorder& r, Target& t, uint32_t layerMask,
       case GFX2D_OP_TEXT: {
         TextStyle style;
         style.color = (uint16_t)word(w + 16);
-        style.bgColor = style.color;  // fork setTextColor(c) sets fg==bg
+        style.bgColor = style.color;  // text commands carry one color; keep fg==bg
         style.size = (uint8_t)word(w + 8);
         style.datum = (uint8_t)word(w + 12);
         gfxDrawString(t, (const char*)(r.pool + r.cmdCap + word(w + 20)),
@@ -810,7 +811,7 @@ void gfxReplay(const Gfx2DRecorder& r, Target& t, uint32_t layerMask,
       case GFX2D_OP_SHADED_TEXT: {
         TextStyle style;
         style.color = (uint16_t)word(w + 20);
-        style.bgColor = style.color;  // fork setTextColor(c) sets fg==bg
+        style.bgColor = style.color;  // text commands carry one color; keep fg==bg
         style.size = (uint8_t)word(w + 12);
         style.datum = (uint8_t)word(w + 16);
         gfxDrawStringShaded(t, (const char*)(r.pool + r.cmdCap + word(w + 28)),

@@ -18,9 +18,9 @@ static uint8_t nitro;
 static String racerGamePath;
 static String racerGameIniPath;
 
-// gfx2d sprite slots for the race assets — the only sprite storage (the fork
-// sprite mirrors are gone). Slots are allocated once per game load and
-// kept for the process lifetime; the load sites reload them in place
+// gfx2d sprite slots for the race assets — the only sprite storage. Slots are
+// allocated once per game load and kept for the process lifetime; the load
+// sites reload them in place
 // (gfxSpriteLoad* frees the old pixels first). The gfx2d pool has no
 // per-game ownership, so a finished game's slots stay claimed until it loads
 // again — a transitional footprint.
@@ -44,13 +44,13 @@ static void allocRaceGfxSlots() {
 }
 
 // gfxSpriteAt resolves out-of-range handles to an empty record, so a failed
-// claim reads 0 — the fork's uncreated-sprite value.
+// claim reads 0.
 static int32_t raceSpriteW(int32_t slot) { return gfx2d::gfxSpriteAt(slot).w; }
 static int32_t raceSpriteH(int32_t slot) { return gfx2d::gfxSpriteAt(slot).h; }
 
-// key < 0 => the fork's opaque pushToSprite; else its keyed (transparent)
-// variant. A negative slot drops the sprite (pool exhausted or load failed);
-// gfxBlitSprite no-ops on null pixels anyway.
+// key < 0 => opaque blit; else keyed (transparent) blit. A negative slot
+// drops the sprite (pool exhausted or load failed); gfxBlitSprite no-ops on
+// null pixels anyway.
 static void raceBlit(int32_t slot, int32_t x, int32_t y, int32_t key) {
   if (slot < 0) return;
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
@@ -63,12 +63,10 @@ static void raceBlit(int32_t slot, int32_t x, int32_t y, int32_t key) {
   }
 }
 
-// Road-geometry draws: float coords truncate exactly like the fork call they
-// replace.
 static void raceHLine(int32_t x, int32_t y, float w, uint32_t color) {
   int32_t wi = (int32_t)w;
-  // Fork drawFastHLine clips off-screen rows to no-ops; skip them so the
-  // 4096-op frame budget survives the race's negative-mY tunnel rows.
+  // Off-screen rows clip to no-ops; skipping them keeps the 4096-op frame
+  // budget alive for the race's negative-mY tunnel rows.
   if (wi <= 0 || y < 0 || y >= 240 || x >= 320 || x + wi <= 0) return;
   gfx2d::gfxRecHLine(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, x, y,
                      wi, color);
@@ -225,8 +223,8 @@ void legacy_drawRace_tunnel(GfxContext* display, float x, int32_t y, float w, in
 
   if (drawMountain) {
     // Constant-color bands: FillRects are pixel-identical to the per-row
-    // HLines the fork draws (nothing intervenes) at a fraction of the
-    // recorded-op cost — the loop form would blow the 4096-op frame budget.
+    // HLines at a fraction of the recorded-op cost — the loop form would
+    // blow the 4096-op frame budget.
     int32_t top = (int32_t)(y - wallHeight);
     int32_t leftW = (int32_t)(x - w*0.2);
     int32_t rightX = (int32_t)(x + w*1.2);
@@ -366,8 +364,8 @@ static void drawRace(GfxContext* display, BlowData* blowData, int32_t animTime) 
   raceBlit(playerCarGfxSlot[playerCarSpriteId], 160-raceSpriteW(playerCarGfxSlot[playerCarSpriteId])/2, 187-raceSpriteH(playerCarGfxSlot[playerCarSpriteId]), 0x0000);
   if (nitro>0 && animTime <= 2000 && !(blowData->lastBlowStatus & LAST_BLOW_FAILED)) {
     uint8_t animFrame = _max(0,_min(5,(2000-animTime)/400));
-    // animFrame 5 reads one past the 5-frame run (the fork indexed one past
-    // its sprite array too); drop instead of following garbage.
+    // animFrame 5 reads one past the 5-frame run; drop that frame instead
+    // of following garbage.
     int32_t effectSlot = animFrame < 5 ? nitroEffectGfxSlot[animFrame] : -1;
     raceBlit(effectSlot, 125 + nitroEffectXOffset, 170 + (animFrame <= 2 ? 6 : 0), 0x0000);
   }
@@ -452,8 +450,8 @@ void drawLongBlowGame_racing(GfxContext* display, BlowData* blowData, String* er
   display->setCursor(260, 200);
   // The conditional pad + print() collapse to one string at the raw cursor —
   // print() ignores datum, so L_BASELINE nets the gfxDrawString baseline
-  // shift to zero (the printShaded pattern); the size mirrors the
-  // setTextSize(4) the fork path runs above.
+  // shift to zero (the printShaded pattern); the size matches the
+  // setTextSize(4) set above.
   String position;
   if (currentPosition<10) {
     position += " ";

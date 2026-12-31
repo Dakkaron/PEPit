@@ -386,9 +386,9 @@ static int lua_wrapper_loadSprite(lua_State* luaState) {
     lua_pushinteger(luaState, -1);
     return 1;
   }
-  // gfx2d owns the pixels now. The fork's no-mask path bakes TFT_BLACK
-  // (loadBmpAnim default), so pass 0x0000 — not 0xFFFF — to keep loader
-  // pixel-parity for alpha/dither BMPs.
+  // gfx2d owns the pixels now. With no caller-supplied mask, pass 0x0000 —
+  // not 0xFFFF — as the key, which keeps alpha/dither BMPs loading with the
+  // expected pixels.
   uint16_t gfxMask = (maskingColor != -1) ? (uint16_t)maskingColor : 0x0000;
   gfx2d::Sprite& sp = gfx2d::gfxSpriteAt(slot);
   if (!gfx2d::gfxSpriteLoadBmp(sp, path.c_str(), (uint8_t)options, gfxMask)) {
@@ -701,8 +701,7 @@ static int lua_wrapper_drawString(lua_State* luaState) {
     if (gLuaOffscreen) {
       gfx2d::TextStyle style;
       style.color = luaDisplay->textcolor;
-      // bgColor = textcolor: opaque text, no box — matching the fork's
-      // setTextColor(c), which sets fg==bg.
+      // bgColor = textcolor: opaque text, no box.
       style.bgColor = luaDisplay->textcolor;
       style.size = luaDisplay->textsize;
       style.datum = luaDisplay->textdatum;
@@ -849,9 +848,9 @@ static int lua_wrapper_setCursor(lua_State* luaState) {
   return 0;
 }
 
-// Mirrors the fork write()'s cursor walk: '\n' resets x to 0 and advances y
-// by fontHeight; the final x approximates the per-glyph xAdvance sum with
-// textWidth of the last line (last-char measure).
+// Cursor walk: '\n' resets x to 0 and advances y by fontHeight; the final x
+// approximates the per-glyph xAdvance sum with textWidth of the last line
+// (last-char measure).
 static void walkPrintCursor(const String& s, int32_t* cx, int32_t* cy) {
   *cx = luaDisplay->getCursorX();
   *cy = luaDisplay->getCursorY();
@@ -900,7 +899,7 @@ static int lua_wrapper_print(lua_State* luaState) {
   String s = luaL_checkstring(luaState, 1);
   s.replace("€", "¶"); // Substitute € for ¶, because the € sign is very far down the
                        // unicode table, so ¶ is used as a stand-in for € to save space.
-  // The fork's write() draws at the raw cursor ignoring datum (L_BASELINE
+  // Text draws at the raw cursor ignoring datum (L_BASELINE
   // nets gfxDrawString's baseline shift to zero); recordTextLines mirrors
   // the '\n' line structure. Consecutive Print calls rely on the cursor
   // advance, which approximates the per-glyph sum with the last line's
@@ -921,7 +920,8 @@ static int lua_wrapper_println(lua_State* luaState) {
   String s = luaL_checkstring(luaState, 1);
   s.replace("€", "¶"); // Substitute € for ¶, because the € sign is very far down the
                        // unicode table, so ¶ is used as a stand-in for € to save space.
-  // Same as Print; the fork's println() adds a trailing '\n' (x=0, y+=advance).
+  // Same as Print; the cursor then resets to x=0 and y advances by one
+  // fontHeight (the equivalent of a trailing '\n').
   if (gLuaOffscreen) {
     luaPrintDrawLines(s, luaDisplay->getCursorX(), luaDisplay->getCursorY());
   } else {

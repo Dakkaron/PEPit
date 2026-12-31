@@ -1,9 +1,7 @@
 // Native ST7789-i80 panel driver for the T-HMI (ESP32-S3, 320x240 ST7789
-// over 8-bit parallel i80 DMA). Register-level port of the vendored fork:
-// pins/sequence from User_Setups/Setup207_LilyGo_T_HMI.h +
-// TFT_Drivers/ST7789_Init.h (first, non-INIT_SEQUENCE_3 variant), bus macros
-// from the fork's ESP32-S3 processor header, pushRectI80 from the fork's
-// main source.
+// over 8-bit parallel i80 DMA). Pins/sequence per the TFT_eSPI Setup207
+// user setup for the LilyGo T-HMI (User_Setups/Setup207_LilyGo_T_HMI.h +
+// TFT_Drivers/ST7789_Init.h, first, non-INIT_SEQUENCE_3 variant).
 #include "panel.hpp"
 
 #if defined(ESP32) || defined(ESP_PLATFORM)
@@ -27,7 +25,7 @@
 #include <mutex>
 
 // This driver is the 8-bit parallel i80 panel (Setup207: TFT_PARALLEL_8_BIT);
-// the define lets panelPresentRectI80 keep the fork's exact build conditional.
+// the define is what panelPresentRectI80's i80 build conditional tests.
 #define TFT_PARALLEL_8_BIT 1
 
 // Pins: User_Setups/Setup207_LilyGo_T_HMI.h (ST7789, 8-bit parallel, no CS line)
@@ -41,7 +39,7 @@
 #define PANEL_D7 46
 #define PANEL_CS 6
 #define PANEL_DC 7
-#define PANEL_RST -1   // toggles on startup in the fork -> software reset
+#define PANEL_RST -1   // RST is tied to -1, so the driver software-resets the panel
 #define PANEL_WR 8
 #define PANEL_RD -1
 #define PANEL_BL 38
@@ -94,13 +92,13 @@
 
 static int32_t panelW = 240;  // set by panelSetRotation (init runs portrait first)
 static int32_t panelH = 320;
-static bool panelLocked = true;          // CS idle-high bookkeeping (fork: locked)
+static bool panelLocked = true;          // CS idle-high bookkeeping
 static bool panelInTransaction = false;
 static bool panelLockTransaction = false;
 static std::mutex panelBusMutex;
 
-// Data-bus set-mask lookup table (fork: PARALLEL_INIT_TFT_DATA_BUS; D0 >= 32
-// so all data bits live in the out1 register)
+// Data-bus set-mask lookup table: D0 >= 32, so all data bits live in the
+// GPIO out1 register
 static uint32_t xset_mask[256];
 
 #define MASK_OFFSET 32
@@ -119,8 +117,8 @@ static uint32_t xset_mask[256];
                        (1 << (PANEL_D4-MASK_OFFSET)) | (1 << (PANEL_D5-MASK_OFFSET)) | \
                        (1 << (PANEL_D6-MASK_OFFSET)) | (1 << (PANEL_D7-MASK_OFFSET)))
 
-// WR < 32 while D0 >= 32: fork clears the data bits and then the write line
-// sequentially (GPIO_OUT_CLR_MASK expands to "(GPIO_DIR_MASK); WR_L")
+// WR < 32 while D0 >= 32: the data bits are cleared and then the write line
+// dropped sequentially (GPIO_OUT_CLR_MASK expands to "(GPIO_DIR_MASK); WR_L")
 #define GPIO_OUT_CLR_MASK (GPIO_DIR_MASK); WR_L
 
 #define set_mask(C) xset_mask[C]
@@ -163,11 +161,11 @@ static void panelWriteData(uint8_t d) {
   begin_tft_write();
   DC_D;
   tft_Write_8(d);
-  CS_L;  // fork: allow more hold time for low VDI rail
+  CS_L;  // extra hold time for the low VDI rail
   end_tft_write();
 }
 
-// Chip select stays low, call begin_tft_write first (fork: setWindow)
+// Chip select stays low; call begin_tft_write first
 static void panelSetWindow(int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
   DC_C; tft_Write_8(ST_CASET);
   DC_D; tft_Write_32C(x0, x1);
@@ -177,7 +175,8 @@ static void panelSetWindow(int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
   DC_D;
 }
 
-// fork: pushBlock (8-bit parallel variant)
+// Fill len RGB565 pixels; when both color bytes match, each extra pixel is
+// clocked with two bare WR pulses instead of a full 16-bit write
 static void panelPushBlock(uint16_t color, uint32_t len) {
   if ((color >> 8) == (color & 0x00FF)) {
     if (!len) return;
@@ -188,7 +187,7 @@ static void panelPushBlock(uint16_t color, uint32_t len) {
   }
 }
 
-// fork: fillRect clipped to the (full) viewport
+// Fill a rect clipped to the panel bounds (panelW x panelH)
 static void panelFillRect(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color) {
   if (x >= panelW || y >= panelH) return;
   if (x < 0) { w += x; x = 0; }
@@ -216,12 +215,12 @@ void panelSleepOut() {
 }
 
 void panelInvert(bool invert) {
-  // fork: invertDisplay sends the command twice
+  // ST7789: the inversion command is sent twice — keep both writes
   panelWriteCommand(invert ? ST_INVON : ST_INVOFF);
   panelWriteCommand(invert ? ST_INVON : ST_INVOFF);
 }
 
-// fork: setRotation, ST7789 variant (Setup207: no CGRAM_OFFSET)
+// Rotation via MADCTL, ST7789 variant (Setup207: no CGRAM_OFFSET)
 static void panelSetRotation(uint8_t m) {
   begin_tft_write();
   panelWriteCommand(ST_MADCTL);
@@ -246,9 +245,8 @@ static void panelSetRotation(uint8_t m) {
   end_tft_write();
 }
 
-// fork: i80 LCD_CAM + GDMA bus (fork pushRectI80 block). The fork
-// gates the whole i80 path + pushRectI80 on this exact conditional; the #else
-// stub (fork ~6627) is the non-i80 fallback.
+// i80 LCD_CAM + GDMA bus state. This conditional gates the whole i80 present
+// path; the #else branch below provides the non-i80 fallback stubs.
 #if defined(CONFIG_IDF_TARGET_ESP32S3) && defined(TFT_PARALLEL_8_BIT)
 static esp_lcd_i80_bus_handle_t  i80Bus = nullptr;
 static esp_lcd_panel_io_handle_t i80Io = nullptr;
@@ -435,7 +433,7 @@ extern "C" bool panelPresentRectI80(int32_t x, int32_t y, int32_t w, int32_t h,
   return panelPresentRectI80Drain();
 }
 #else
-// fork pushRectI80 #else variant (~6627): non-i80 target, present unavailable.
+// #else fallback for non-i80 targets: i80 present is unavailable (always fails).
 extern "C" bool panelPresentRectI80(int32_t x, int32_t y, int32_t w, int32_t h,
                                     const uint16_t* pixels) {
   (void)x; (void)y; (void)w; (void)h; (void)pixels;
@@ -450,7 +448,6 @@ extern "C" bool panelPresentRectI80WaitIdle() { return true; }
 #endif
 
 void panelInit() {
-  // fork: initBus()
   pinMode(PANEL_CS, OUTPUT);
   digitalWrite(PANEL_CS, HIGH); // Chip select high (inactive)
   pinMode(PANEL_WR, OUTPUT);
@@ -467,7 +464,7 @@ void panelInit() {
   pinMode(PANEL_D6, OUTPUT); digitalWrite(PANEL_D6, HIGH);
   pinMode(PANEL_D7, OUTPUT); digitalWrite(PANEL_D7, HIGH);
 
-  // fork: PARALLEL_INIT_TFT_DATA_BUS
+  // Precompute the data-bus set-mask table (xset_mask) used by the write macros
   for (int32_t c = 0; c < 256; c++) {
     xset_mask[c] = 0;
     if (c & 0x01) xset_mask[c] |= (1 << (PANEL_D0 - MASK_OFFSET));
@@ -484,14 +481,14 @@ void panelInit() {
   panelInTransaction = false;
   panelLocked = true;
 
-  // fork: init() — TFT_RST is -1, so software reset
+  // TFT_RST is -1, so software reset (ST_SWRESET)
   panelWriteCommand(ST_SWRESET);
   delay(150); // Wait for reset to complete
   begin_tft_write();
 
   // Ported verbatim from TFT_Drivers/ST7789_Init.h (first variant; the
   // INIT_SEQUENCE_3 variant belongs to Setup206/T-Display-S3, not this board)
-  panelFillScreen(0xF800); // fillScreen(TFT_RED), portrait frame as in the fork
+  panelFillScreen(0xF800); // fillScreen(TFT_RED): red portrait frame
   panelWriteCommand(ST_SLPOUT);   // Sleep out
   delay(120);
 
@@ -599,17 +596,14 @@ void panelInit() {
   panelWriteCommand(ST_DISPON);   // Display on
   delay(120);
 
-  // Turn on the back-light LED (fork: ST7789_Init.h TFT_BL block)
   digitalWrite(PANEL_BL, HIGH);
   pinMode(PANEL_BL, OUTPUT);
 
-  // fork: init() — Setup207 defines TFT_INVERSION_OFF
+  // Setup207 defines TFT_INVERSION_OFF: inversion stays off
   panelWriteCommand(ST_INVOFF);
 
   end_tft_write();
 
-  // fork: init() ends with setRotation(rotation) (default 0), then the sketch
-  // applies SCREEN_ROTATION (3) — both preserved.
   panelSetRotation(0);
   panelSetRotation(SCREEN_ROTATION);
 }

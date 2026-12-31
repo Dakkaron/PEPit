@@ -9,8 +9,8 @@
 // RGB565 only. Every primitive is band-clipped against the target clip rect;
 // the strip recorder sets the clip to its strip band during replay.
 //
-// Pixel semantics are frozen against the fork output the gfx2d kernels were
-// ported from (PEPitCompat/tests/golden/ — committed artifacts).
+// Pixel semantics are frozen against the golden files under
+// PEPitCompat/tests/golden/ (committed artifacts).
 
 namespace gfx2d {
 
@@ -25,7 +25,7 @@ struct Target {
 Target makeTarget(uint16_t* pixels, int16_t w, int16_t h);
 void setClip(Target& t, int16_t x0, int16_t y0, int16_t x1, int16_t y1);
 
-// ---- primitives (fork pixel semantics, band-clipped) ----
+// ---- primitives (band-clipped) ----
 void drawPixel(Target& t, int32_t x, int32_t y, uint32_t color);
 void fillScreen(Target& t, uint32_t color);
 void fillRect(Target& t, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color);
@@ -87,14 +87,14 @@ bool gfxLoadBmpPixels(const char* path, uint8_t options, uint16_t maskColor,
 #define GFX2D_TRANSP_MASK    0x10
 
 // maskColor == -1 => opaque path. alpha <= 0 no-op; alpha < 1 blends.
-// frameW/frameH < 0 => clamp to source edge (fork drawSprite rule).
+// frameW/frameH < 0 => clamp to source edge.
 void gfxBlitSprite(Target& t, const Sprite& s, int32_t dstX, int32_t dstY,
                    int32_t maskColor, float alpha,
                    int32_t srcX, int32_t srcY, int32_t frameW, int32_t frameH,
                    uint32_t flags);
 
-// ---- text (FreeFont port of the fork's GFXFF path) ----
-// Adafruit GFXfont layout — identical to the fork's Fonts/GFXFF/gfxfont.h.
+// ---- text (FreeFont/GFXFF font format) ----
+// Adafruit GFXfont layout.
 // gfxSetFreeFont accepts caller-owned font objects.
 struct Gfx2DGlyph {
   uint32_t bitmapOffset;
@@ -110,8 +110,8 @@ struct Gfx2DFont {
   uint8_t yAdvance;
 };
 
-// Fork setTextColor(c) sets fg==bg; both kept for fidelity. Datum codes:
-// TL_DATUM=0 .. BR_DATUM=8, L_BASELINE=9 .. R_BASELINE=11 (fork values).
+// Callers keep fg==bg; both color fields kept for API fidelity. Datum codes:
+// TL_DATUM=0 .. BR_DATUM=8, L_BASELINE=9 .. R_BASELINE=11.
 struct TextStyle {
   uint16_t color = 0xFFFF;
   uint16_t bgColor = 0xFFFF;
@@ -122,15 +122,13 @@ struct TextStyle {
 void gfxSetFreeFont(const Gfx2DFont* font);
 void gfxDrawString(Target& t, const char* str, int32_t x, int32_t y, const TextStyle& style);
 // Shaded text: a shadow grid in `shadeColor` over +/-shadeStrength (step 2),
-// then the main text in `style.color`. gfx2d equivalent of the fork's
-// printShaded for the C++ UI re-platform; placement follows the gfx2d
+// then the main text in `style.color`. Placement follows the gfx2d
 // gfxDrawString convention (datum/baseline), consistent with other gfx2d text.
 void gfxDrawStringShaded(Target& t, const char* str, int32_t x, int32_t y,
                          int8_t shadeStrength, const TextStyle& style,
                          uint16_t shadeColor);
-// Unscaled glyph-advance sum. The fork's textWidth() multiplies this by
-// textsize before returning, so callers mirroring fork text metrics (e.g.
-// gfxDrawString's datum centering) must scale by size themselves.
+// Unscaled glyph-advance sum: callers that need a scaled width (e.g.
+// gfxDrawString's datum centering) must multiply by size themselves.
 int32_t gfxTextWidth(const char* str);
 
 // Vertical extent a string draw can touch, datum placement included; the
@@ -186,7 +184,7 @@ enum Gfx2DOp : uint8_t {
   GFX2D_OP_BLIT_SCALED,
   GFX2D_OP_BLIT_XFORM,
   GFX2D_OP_TEXT,
-  GFX2D_OP_SHADED_TEXT = 13,  // shadow grid + main text (fork printShaded)
+  GFX2D_OP_SHADED_TEXT = 13,  // shadow grid + main text
   GFX2D_OP_MODE7 = 16,  // Phase 4 native ports (Q4)
   GFX2D_OP_RACE_OUTDOOR,
   GFX2D_OP_RACE_TUNNEL,
@@ -268,8 +266,8 @@ struct Gfx2DRoadDimensions {
   float railingHeight, railingThickness, lampHeight;
 };
 
-// Mode7: texture = gfx2d sprite slot (view into the legacy pool). startY/endY
-// are the truncated int32 rows the legacy drawMode7 signature takes.
+// Mode7: texture = gfx2d sprite slot handle. startY/endY are int32 row
+// bounds, truncated from the caller's float rows at the API entry.
 bool gfxRecMode7(Gfx2DRecorder& r, uint8_t layer, int32_t slot, float camX,
                  float camY, float cameraHeight, float yawAngle, float zoom,
                  float horizonHeight, int32_t startY, int32_t endY);

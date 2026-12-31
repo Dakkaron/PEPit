@@ -4,8 +4,7 @@
 
 #include "gfxFontTypes.h"
 
-// RGB565 colors, values frozen from the fork's color table (host TUs that
-// also include the fork header re-define them identically — benign).
+// RGB565 color constants.
 #define TFT_BLACK  0x0000
 #define TFT_BLUE   0x001F
 #define TFT_GREEN  0x07E0
@@ -14,8 +13,7 @@
 #define TFT_YELLOW 0xFFE0
 #define TFT_WHITE  0xFFFF
 
-// Text datum codes, mirrored from the fork's table (gfx2d's datum argument
-// takes these values; the fork header re-defines them identically on host).
+// Text datum codes — gfx2d's datum argument takes these values.
 #define TL_DATUM 0 // Top left (default)
 #define TC_DATUM 1 // Top centre
 #define TR_DATUM 2 // Top right
@@ -33,8 +31,7 @@
 #define R_BASELINE 11 // Right character baseline
 
 // Text rendering state (color/size/datum/cursor/font) the display helpers
-// draw with; setter names and metrics mirror the fork's free-font path
-// (golden-proven against gfx2d's gfxTextWidth).
+// draw with; the font metrics are golden-proven against gfx2d's gfxTextWidth.
 struct GfxContext {
   uint16_t textcolor = 0xFFFF;
   uint8_t textsize = 1;
@@ -79,10 +76,10 @@ void printShaded(GfxContext* display, String text, uint8_t shadeStrength, uint16
 void printShaded(GfxContext* display, String text, uint8_t shadeStrength, uint16_t textColor);
 void printShaded(GfxContext* display, String text, uint8_t shadeStrength);
 void printShaded(GfxContext* display, String text);
-// Records `message` as one L_BASELINE text op per '\n'-separated line, mirroring
-// the fork print()/println() cursor contract: line 0 at (x, y), each later line
-// at x=0 with y advanced by size * font yAdvance. gfxDrawString skips '\n'
-// (no glyph, no advance), so a raw multi-line string would collapse lines.
+// Records `message` as one L_BASELINE text op per '\n'-separated line: line 0
+// at (x, y), each later line at x=0 with y advanced by size * font yAdvance.
+// gfxDrawString skips '\n' (no glyph, no advance), so a raw multi-line string
+// would collapse lines.
 void recordTextLines(const String& message, int32_t x, int32_t y, uint32_t color,
                      uint8_t size, uint8_t layer);
 void drawSystemStats();

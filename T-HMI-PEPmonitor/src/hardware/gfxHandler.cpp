@@ -57,8 +57,7 @@ static void drawProgressBarCommon(GfxContext* display, uint16_t percent, uint16_
   }
   // The bar records OVER (it paints over the game/3D frame). The claim is
   // skipped — the coverage mask is inert in strip mode. fillWidth < 2 records
-  // a negative-width fill; the gfx2d kernel drops it, like the fork's empty
-  // loop.
+  // a negative-width fill; the gfx2d kernel drops it.
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   gfx2d::gfxRecDrawRect(rec, gfx2d::GFX2D_LAYER_OVER, x, y, w, h, TFT_WHITE);
   gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, x + 1, y + 1,
@@ -112,8 +111,8 @@ void printShaded(GfxContext* display, String text, uint8_t shadeStrength, uint16
 void recordTextLines(const String& message, int32_t x, int32_t y, uint32_t color,
                      uint8_t size, uint8_t layer) {
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
-  // The fork's write() advances '\n' by textsize * gfxFont->yAdvance and
-  // resets the cursor x to 0 — later lines start at x=0, not at x.
+  // Each '\n' advances by textsize * gfxFont->yAdvance and resets the
+  // cursor x to 0 — later lines start at x=0, not at x.
   const int32_t advance = (int32_t)size * (gfxContext.font ? gfxContext.font->yAdvance : 8);
   const int32_t len = message.length();
   int32_t lineStart = 0;
@@ -147,8 +146,8 @@ static int32_t menuGfxSlot[MENU_SPRITE_COUNT_LIMIT] = {
 static String menuGfxPaths[MENU_SPRITE_COUNT_LIMIT];
 
 static void refreshAndDrawMenuSprite(GfxContext* display, uint32_t slotId, String path, int32_t x, int32_t y) {
-  // The fork loads with mask 0xf81f (key pixels baked) and blits with the
-  // same key — the load mask and blit key must match it.
+  // The sprite loads with mask 0xf81f (key pixels baked) and blits with the
+  // same key — the load mask and blit key must match.
   if (slotId >= MENU_SPRITE_COUNT_LIMIT) return;
   if (!menuGfxPaths[slotId].equals(path)) {
     if (menuGfxSlot[slotId] < 0) {
@@ -162,8 +161,8 @@ static void refreshAndDrawMenuSprite(GfxContext* display, uint32_t slotId, Strin
     if (loaded) menuGfxPaths[slotId] = path;
     else if (menuGfxSlot[slotId] >= 0) {
       // A failed reload must not keep showing the previous path's pixels at
-      // this cell (legacy freed the sprite → empty cell). Release and let the
-      // next frame retry; clearing the cache avoids a stale short-circuit.
+      // this cell. Release the slot and let the next frame retry; clearing
+      // the cache avoids a stale short-circuit.
       gfx2d::gfxSpriteFree(gfx2d::gfxSpriteAt(menuGfxSlot[slotId]));
       menuGfxSlot[slotId] = -1;
       menuGfxPaths[slotId] = "";
@@ -178,7 +177,7 @@ static void refreshAndDrawMenuSprite(GfxContext* display, uint32_t slotId, Strin
 static void drawStringWordWrapped(GfxContext* display, String string, uint32_t charsPerLine, int32_t x, int32_t y) {
   // drawString honors the live datum/size (the page renderer sets BC/size 1
   // around the call in both paths); the ops snapshot them. The word stack
-  // keeps the fork's 9px-per-line geometry verbatim.
+  // keeps the 9px-per-line geometry.
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   const uint16_t color = display->textcolor;
   const uint8_t size = display->textsize;
@@ -783,8 +782,8 @@ bool displayGameDescription(GfxContext* display, String gamePath) {
 }
 
 // Test seam: build the description scene for gamePath and draw ONE frame (no
-// interactive loop), so the page-parity test can compare fork vs recorded
-// without driving joystick/touch. Same seam shape as the menu pages.
+// interactive loop), so the page-parity test can compare recorded vs golden
+// frames without driving joystick/touch. Same seam shape as the menu pages.
 void drawGameDescriptionFrameForTest(GfxContext* display, const String& gamePath,
                                      int32_t firstLine, int32_t focusedButton) {
   DescScene scene;
@@ -852,8 +851,8 @@ int16_t displayProfileSelection(GfxContext* display, uint16_t nr, String* errorM
         case 3:
           throbber = "\\";break;
       }
-      // The fork draws the throbber, then the frame's fillSprite clears it —
-      // recorded the same way: the ops land before gfxRecBG's frame clear.
+      // The throbber cell is cleared by the fillRect, then the throbber is
+      // drawn; both ops land before gfxRecBG's frame clear.
       // The recorded op carries size/datum explicitly.
       gfx2d::gfxRecFillRect(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
                             SCREEN_WIDTH - 15, SCREEN_HEIGHT - 19, 15, 19, TFT_BLACK);
@@ -990,7 +989,7 @@ void drawSystemStats() {
   } else if ((millis() >> 10) & 0x01) { // WIFI_CONNECTION_SEARCHING, blink once per second
     recordIcon(iconSlots[4], 34, 0, 0xf81f);
   }
-  // Fork parity side-effect: drawSystemStats pins datum/size for the NEXT
+  // Side-effect: drawSystemStats pins datum/size for the NEXT
   // frame's game draws (the menu pages leave BR/CC datums behind); the
   // recorded frame must reproduce it or datum drifts once recording is
   // the only mode.
@@ -1047,8 +1046,8 @@ void drawSystemStats() {
 // cursor ignoring datum; L_BASELINE nets gfxDrawString's free-font baseline
 // shift (the [shaded]-proven pattern), and println's '\n' advances textsize *
 // Font5x7Fixed.yAdvance (8) — the second line sits one advance below.
-// The fork's println("FEHLER:") resets the cursor x to 0, so the message
-// starts at x=0 (not the "FEHLER:" x=1).
+// The message starts at x=0 (not the "FEHLER:" x=1), because the '\n'
+// resets the cursor x to 0.
 void checkFailWithMessage(String message) {
   if (message.isEmpty()) return;
   gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
