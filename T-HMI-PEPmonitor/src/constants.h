@@ -102,6 +102,7 @@ struct GameConfig {
   String progressionMenuScriptPath;
   String winScreenScriptPath;
   bool isHidden = false;
+  bool requiresJoystick = false;
 };
 
 struct ProfileData {

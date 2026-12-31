@@ -4,6 +4,7 @@
 #endif
 #include <strings.h>
 #include "gfxHandler.hpp"
+#include "joystickHandler.h"
 #include "pins.h"
 #include "prefsHandler.h"
 #include "games/monsterMigration.hpp"
@@ -460,6 +461,9 @@ static bool entrySupportsTaskTypes(const GameCacheEntry& entry, uint32_t require
   if (!entry.gameIniExists || entry.config.isHidden) {
     return false;
   }
+  if (entry.config.requiresJoystick && !isJoystickPresent()) {
+    return false;
+  }
   return (requiredTaskTypes & ~entry.gameTaskTypes) == 0;
 }
 
@@ -561,6 +565,9 @@ static void readGameConfigWithListing(String gamePath, GameConfig* gameConfig, S
   gameConfig->isHidden = getBoolIniValueFromSection(resBuffer, "isHidden", &ignoreErrors, false);
   Serial.print(" -> ");
   Serial.println(gameConfig->isHidden);
+  gameConfig->requiresJoystick = getBoolIniValueFromSection(resBuffer, "requiresJoystick", &ignoreErrors, false);
+  Serial.print(" -> ");
+  Serial.println(gameConfig->requiresJoystick);
 
   bool winScreenScriptExists;
   if (gameDirListing != nullptr) {

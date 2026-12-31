@@ -146,6 +146,7 @@ The keys the firmware reads ([`sdHandler.cpp` `readGameConfig()`](../T-HMI-PEPmo
 | `progressionMenuScriptPath` | Shown via the "Progression" entry on the profile page; loops until `CloseProgressionMenu()`. |
 | `winScreenScriptPath` | Optional — run when the exercise finishes; loops until `CloseWinScreen()`. Without it the firmware shows its stock win image (soccer relies on that). |
 | `isHidden` | `true` removes the game from the selection page (there is a hidden self-test game that uses this). |
+| `requiresJoystick` | Optional, defaults to `false`. If `true` and no joystick is attached, the game is excluded from the selection page entirely (not counted, not reachable) — use it for games that are unplayable or unusable without a joystick, unlike `isHidden` which hides the game unconditionally. |
 | `strictMode` | Read by the Lua engine: any Lua error / failed sprite load stops the device on a frozen `FEHLER: …` screen instead of being silently logged. Keep it on while developing. |
 
 **Visibility rule:** a game appears on a profile's game page only if it
