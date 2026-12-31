@@ -9,15 +9,16 @@
 #include <SPI.h>
 #include <SD.h>
 #include <OneButton.h>
+#include <cstring>
 #include "esp_log.h"
 #include "esp_err.h"
 #include "driver/ledc.h"
 #include "esp_pm.h"
 
 #include "hardware/gfxHandler.hpp"
-#include "engine3d.hpp"
 #include "panel.hpp"
 #include "gfx2d.hpp"
+#include "gfx_backend.h"
 #include "hardware/pressuresensor.h"
 #include "hardware/touchHandler.h"
 #include "hardware/wifiHandler.h"
@@ -98,54 +99,77 @@ static void* splashBmpAlloc(size_t size) {
   return heap_caps_malloc(size, MALLOC_CAP_SPIRAM);
 }
 
-// Non-static: the [gfx][splash] test extern-declares and drives these seams
-// (mirroring recordRotateScreenFrame / recordTouchCalibrationFrame).
-void recordSplashGreetingFrame() {
-  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
-  gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
-  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "Nicht", 10, 10, TFT_WHITE, 2, TL_DATUM);
-  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "blasen!", 10, 25, TFT_WHITE, 2, TL_DATUM);
+static uint16_t* splashFrameBegin() {
+  const size_t bytes = (size_t)SCREEN_WIDTH * SCREEN_HEIGHT * sizeof(uint16_t);
+  uint16_t* buf = (uint16_t*)splashBmpAlloc(bytes);
+  if (buf) std::memset(buf, 0, bytes);  // TFT_BLACK == 0x0000
+  return buf;
 }
 
-// PSRAM-backed pixels in a NON-owning gfx2d slot: gfxSpriteLoadBmp's calloc
-// would take ~150 KB internal RAM this early in boot. Returns the slot, or -1
-// on no free slot / load failure (legacy tolerates a missing splash.bmp).
-int loadSplashBmpSprite(const char* path) {
-  uint16_t* pixels = nullptr;
-  int16_t w = 0, h = 0;
-  const int16_t slot = gfx2d::gfxSpriteFindFree();
-  if (slot < 0) return -1;
-  if (!gfx2d::gfxLoadBmpPixels(path, 0, 0x0000, splashBmpAlloc, &pixels, &w, &h)) {
-    return -1;
-  }
-  gfx2d::Sprite& s = gfx2d::gfxSpriteAt(slot);
+static void splashFrameEnd(uint16_t* buf) {
+  gfx2d::gfxBackendOverlayRect(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, buf);
+  free(buf);
+}
+
+static void splashDrawBmp(gfx2d::Target& t, uint16_t* pixels, int16_t w, int16_t h) {
+  if (!pixels) return;
+  gfx2d::Sprite s{};
   s.pixels = pixels;
   s.w = w;
   s.h = h;
   s.key = 0x0000;
   s.hasKey = true;
-  return slot;
+  gfx2d::gfxBlitSprite(t, s, 0, 0, 0x0000, 1.0f, 0, 0, -1, -1, GFX2D_TRANSP_MASK);
 }
 
-void recordSplashBmpFrame(int slot) {
-  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
-  gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
-  gfx2d::gfxRecBlit(rec, gfx2d::GFX2D_LAYER_UNDER, slot, 0, 0, 0x0000, 1.0f, 0, 0, -1, -1,
-                    GFX2D_TRANSP_MASK);
+// Non-static: the [gfx][splash] test extern-declares and drives these seams
+// (mirroring recordRotateScreenFrame / recordTouchCalibrationFrame).
+void drawSplashGreeting() {
+  uint16_t* buf = splashFrameBegin();
+  if (!buf) return;
+  gfx2d::Target t = gfx2d::makeTarget(buf, SCREEN_WIDTH, SCREEN_HEIGHT);
+  gfx2d::TextStyle style{};
+  style.color = style.bgColor = TFT_WHITE;
+  style.size = 2;
+  style.datum = TL_DATUM;
+  gfx2d::gfxDrawString(t, "Nicht", 10, 10, style);
+  gfx2d::gfxDrawString(t, "blasen!", 10, 25, style);
+  splashFrameEnd(buf);
 }
 
-void recordSplashVersionFrame(const String& text, uint16_t textColor, int bmpSlot) {
-  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
-  gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
-  if (bmpSlot >= 0) {
-    gfx2d::gfxRecBlit(rec, gfx2d::GFX2D_LAYER_UNDER, bmpSlot, 0, 0, 0x0000, 1.0f, 0, 0, -1, -1,
-                      GFX2D_TRANSP_MASK);
+// gfxSpriteLoadBmp's calloc would take ~150 KB internal RAM this early in
+// boot; nullptr on load failure (legacy tolerates a missing splash.bmp).
+uint16_t* loadSplashBmp(int16_t* outW, int16_t* outH) {
+  uint16_t* pixels = nullptr;
+  if (!gfx2d::gfxLoadBmpPixels("/gfx/splash.bmp", 0, 0x0000, splashBmpAlloc,
+                               &pixels, outW, outH)) {
+    return nullptr;
   }
-  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, text.c_str(), 320, 2, textColor, 2, TR_DATUM);
+  return pixels;
 }
 
-void recordSplashClearFrame() {
-  gfx2d::gfxRecBG(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
+void drawSplashBmpFrame(uint16_t* pixels, int16_t w, int16_t h) {
+  uint16_t* buf = splashFrameBegin();
+  if (!buf) return;
+  gfx2d::Target t = gfx2d::makeTarget(buf, SCREEN_WIDTH, SCREEN_HEIGHT);
+  splashDrawBmp(t, pixels, w, h);
+  splashFrameEnd(buf);
+}
+
+// Every present replaces the whole panel, so the BMP is re-blitted here to
+// stay on screen through the version delay (legacy parity).
+void drawSplashVersionFrame(const String& text, uint16_t textColor,
+                            uint16_t* bmpPixels, int16_t bmpW, int16_t bmpH) {
+  uint16_t* buf = splashFrameBegin();
+  if (!buf) return;
+  gfx2d::Target t = gfx2d::makeTarget(buf, SCREEN_WIDTH, SCREEN_HEIGHT);
+  splashDrawBmp(t, bmpPixels, bmpW, bmpH);
+  gfx2d::TextStyle style{};
+  style.color = style.bgColor = textColor;
+  style.size = 2;
+  style.datum = TR_DATUM;
+  gfx2d::gfxDrawString(t, text.c_str(), SCREEN_WIDTH, 2, style);
+  splashFrameEnd(buf);
 }
 
 // The USB CDC port enumerates too slowly for early-boot serial output to reach
@@ -219,8 +243,7 @@ void setup() {
   gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
   gfxContext.setTextSize(2);
   if (!isSkipSplashScreen()) {
-    recordSplashGreetingFrame();
-    presentRecordedFrame3D();
+    drawSplashGreeting();
   }
   String errorMessage;
   initPressureSensor(&errorMessage);
@@ -236,19 +259,12 @@ void setup() {
   initSD(&errorMessage);
   checkFailWithMessage(errorMessage);
   
-  panelFillScreen(TFT_BLACK);
-  int bmpSlot = -1;
   uint16_t* bmpPixels = nullptr;
+  int16_t bmpW = 0, bmpH = 0;
   if (!isSkipSplashScreen()) {
-    bmpSlot = loadSplashBmpSprite("/gfx/splash.bmp");
-    if (bmpSlot >= 0) {
-      // The sprite stays alive through the version frame: every present
-      // overwrites the whole panel, so frame 3 must re-blit the BMP to keep
-      // it on screen (strict parity — legacy never cleared it before the
-      // final black).
-      bmpPixels = gfx2d::gfxSpriteAt(bmpSlot).pixels;
-      recordSplashBmpFrame(bmpSlot);
-      presentRecordedFrame3D();
+    bmpPixels = loadSplashBmp(&bmpW, &bmpH);
+    if (bmpPixels) {
+      drawSplashBmpFrame(bmpPixels, bmpW, bmpH);
     }
   }
   checkForPrefsReset();
@@ -257,22 +273,12 @@ void setup() {
   configTime(systemConfig.timezoneOffset, 0, "pool.ntp.org", "time.nist.gov");
 
   if (!isSkipSplashScreen()) {
-    // Legacy quirk restores, kept on the live text state: the recorded frame
-    // hardcodes TR_DATUM/black, so the pair only has to stay neutral.
-    const uint8_t defaultTextDatum = gfxContext.getTextDatum();
-    const uint16_t defaultTextColor = gfxContext.textcolor;
-    gfxContext.setTextColor(TFT_BLACK);
-    gfxContext.setTextDatum(TR_DATUM);
     // Black-on-black == the legacy invisible version text (pre-existing
     // bug); migrated as-is for parity.
-    recordSplashVersionFrame("Version " + String(VERSION), TFT_BLACK, bmpSlot);
-    presentRecordedFrame3D();
-    if (bmpSlot >= 0) {
-      gfx2d::gfxSpriteFree(gfx2d::gfxSpriteAt(bmpSlot));  // owned == false: clears the record only
+    drawSplashVersionFrame("Version " + String(VERSION), TFT_BLACK, bmpPixels, bmpW, bmpH);
+    if (bmpPixels) {
       free(bmpPixels);
     }
-    gfxContext.setTextDatum(defaultTextDatum);
-    gfxContext.setTextColor(defaultTextColor);
     Serial.println(F("done"));
     delay(1000);
   }
@@ -281,8 +287,6 @@ void setup() {
   Serial.print(VERSION);
   Serial.println("' initialized");
 
-  recordSplashClearFrame();
-  presentRecordedFrame3D();
   panelFillScreen(TFT_BLACK);
   checkForAndRunUpdateFromSD(&errorMessage, false);
   checkFailWithMessage(errorMessage);

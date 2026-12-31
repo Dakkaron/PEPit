@@ -20,6 +20,7 @@
 #include "SD_MMC.h"
 #include "gfx2d.hpp"
 #include "gfxHandler.hpp"
+#include "panel.hpp"
 #include "games/games.h"
 #include "constants.h"
 #include "hardware/MyFont.h"
@@ -44,11 +45,11 @@ void recordTouchCalibrationDoneFrame(uint16_t textColor);
 
 // Seams into main.cpp (defined there without a header — same pattern): the
 // boot splash frames + the PSRAM-backed splash.bmp slot loader.
-void recordSplashGreetingFrame();
-int loadSplashBmpSprite(const char* path);
-void recordSplashBmpFrame(int slot);
-void recordSplashVersionFrame(const String& text, uint16_t textColor, int bmpSlot);
-void recordSplashClearFrame();
+void drawSplashGreeting();
+uint16_t* loadSplashBmp(int16_t* outW, int16_t* outH);
+void drawSplashBmpFrame(uint16_t* pixels, int16_t w, int16_t h);
+void drawSplashVersionFrame(const String& text, uint16_t textColor, uint16_t* bmpPixels,
+                            int16_t bmpW, int16_t bmpH);
 
 namespace {
 
@@ -899,12 +900,10 @@ TEST_CASE("splash frames: greeting text, bmp blit, version parity, clear wipe",
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
-  REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
 
   // Frame 1 — greeting: white size-2 texts at (10,10)/(10,25), black BG.
   std::memset(sdl_tft_buffer, 0xCD, (size_t)kMenuW * kMenuH * sizeof(uint16_t));
-  recordSplashGreetingFrame();
-  presentRecordedFrame3D();
+  drawSplashGreeting();
 
   int greetingSentinel = 0, greetingText = 0, greetingOffColor = 0, greetingOutOfBox = 0;
   for (int y = 0; y < kMenuH; y++) {
@@ -926,19 +925,16 @@ TEST_CASE("splash frames: greeting text, bmp blit, version parity, clear wipe",
   REQUIRE(greetingOffColor == 0);
   REQUIRE(greetingOutOfBox == 0);
 
-  // Frame 2 — splash.bmp through the PSRAM wrapper: keyed blit over the black
-  // BG shows the fg block (panel order 0xE007 == swapBytes16 of 0x07E0); the
-  // slot must be NON-owning so gfxSpriteFree + free() never double-frees. The
-  // sprite stays alive through frame 3 (strict parity: splash.bmp persists
-  // through the version delay), so it is freed only after the last use.
+  // Frame 2 — splash.bmp blit over the black BG: keyed blit shows the fg
+  // block (panel order 0xE007 == swapBytes16 of 0x07E0). loadSplashBmp
+  // returns caller-owned PSRAM pixels; the BMP stays alive through frame 3
+  // (strict parity: splash.bmp persists through the version delay) and is
+  // freed after the last use.
   std::memset(sdl_tft_buffer, 0xCD, (size_t)kMenuW * kMenuH * sizeof(uint16_t));
-  const int bmpSlot = loadSplashBmpSprite("/gfx/splash.bmp");
-  REQUIRE(bmpSlot >= 0);
-  gfx2d::Sprite& bmpSprite = gfx2d::gfxSpriteAt(bmpSlot);
-  REQUIRE(bmpSprite.owned == false);
-  uint16_t* bmpPixels = bmpSprite.pixels;
-  recordSplashBmpFrame(bmpSlot);
-  presentRecordedFrame3D();
+  int16_t bmpW = 0, bmpH = 0;
+  uint16_t* bmpPixels = loadSplashBmp(&bmpW, &bmpH);
+  REQUIRE(bmpPixels != nullptr);
+  drawSplashBmpFrame(bmpPixels, bmpW, bmpH);
 
   int bmpSentinel = 0;
   for (size_t i = 0; i < (size_t)kMenuW * kMenuH; i++) {
@@ -953,8 +949,7 @@ TEST_CASE("splash frames: greeting text, bmp blit, version parity, clear wipe",
   // the frame holds only BMP colors (the black text lands over the keyed bg;
   // black-on-black == invisible, the pre-existing bug, as-is).
   std::memset(sdl_tft_buffer, 0xCD, (size_t)kMenuW * kMenuH * sizeof(uint16_t));
-  recordSplashVersionFrame("Version " + String(VERSION), TFT_BLACK, bmpSlot);
-  presentRecordedFrame3D();
+  drawSplashVersionFrame("Version " + String(VERSION), TFT_BLACK, bmpPixels, bmpW, bmpH);
 
   int versionSentinel = 0, versionOffBmp = 0;
   for (size_t i = 0; i < (size_t)kMenuW * kMenuH; i++) {
@@ -970,8 +965,7 @@ TEST_CASE("splash frames: greeting text, bmp blit, version parity, clear wipe",
   // Load-failure fallback: no sprite -> version text over BG only (all-black,
   // invisible text as-is).
   std::memset(sdl_tft_buffer, 0xCD, (size_t)kMenuW * kMenuH * sizeof(uint16_t));
-  recordSplashVersionFrame("Version " + String(VERSION), TFT_BLACK, -1);
-  presentRecordedFrame3D();
+  drawSplashVersionFrame("Version " + String(VERSION), TFT_BLACK, nullptr, 0, 0);
 
   int versionNoBmpSentinel = 0, versionNoBmpVisible = 0;
   for (size_t i = 0; i < (size_t)kMenuW * kMenuH; i++) {
@@ -986,8 +980,7 @@ TEST_CASE("splash frames: greeting text, bmp blit, version parity, clear wipe",
   // Frame 3 variant — white text proves the TR_DATUM size-2 op renders in the
   // top-right band and nowhere else, over the persisted BMP.
   std::memset(sdl_tft_buffer, 0xCD, (size_t)kMenuW * kMenuH * sizeof(uint16_t));
-  recordSplashVersionFrame("Version " + String(VERSION), TFT_WHITE, bmpSlot);
-  presentRecordedFrame3D();
+  drawSplashVersionFrame("Version " + String(VERSION), TFT_WHITE, bmpPixels, bmpW, bmpH);
 
   int versionVariantIn = 0, versionVariantOut = 0, versionVariantSentinel = 0;
   for (int y = 0; y < kMenuH; y++) {
@@ -1007,14 +1000,11 @@ TEST_CASE("splash frames: greeting text, bmp blit, version parity, clear wipe",
   REQUIRE(versionVariantIn > 0);
   REQUIRE(versionVariantOut == 0);
 
-  gfx2d::gfxSpriteFree(bmpSprite);
-  REQUIRE(gfx2d::gfxSpriteAt(bmpSlot).pixels == nullptr);
   free(bmpPixels);
 
   // Frame 4 — BG-only clear: every pixel black, sentinel gone.
   std::memset(sdl_tft_buffer, 0xCD, (size_t)kMenuW * kMenuH * sizeof(uint16_t));
-  recordSplashClearFrame();
-  presentRecordedFrame3D();
+  panelFillScreen(TFT_BLACK);
 
   int clearSentinel = 0, clearVisible = 0;
   for (size_t i = 0; i < (size_t)kMenuW * kMenuH; i++) {
@@ -1024,6 +1014,4 @@ TEST_CASE("splash frames: greeting text, bmp blit, version parity, clear wipe",
   INFO("clear-frame sentinel: " << clearSentinel << ", visible: " << clearVisible);
   REQUIRE(clearSentinel == 0);
   REQUIRE(clearVisible == 0);
-
-  gfx2d::gfx2dAppRecorderRelease();
 }
