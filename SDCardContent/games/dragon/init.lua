@@ -167,7 +167,6 @@ HUD_MONEY = rgb(255, 226, 142)
 COIN_FILL = rgb(214, 170, 62)
 COIN_RIM = rgb(128, 96, 34)
 COIN_HI = rgb(246, 216, 126)
-SHADE_TXT = rgb(140, 190, 255)
 TIP_TXT = rgb(210, 210, 210)
 
 function mul6(a0, a1, a2, a3, b0, b1, b2, b3)
@@ -579,13 +578,6 @@ else
   groundFallbackMesh = gm
 end
 
-shadeMode = 3
-shadeBtnPrev = false
-shadeTapPrev = false
-shadeTapZone = {0, 210, 80, 30}
-SHADE_MODE = {0, 2, 2, 2}
-SHADE_NM = {-1, 0, 1, 2}
-SHADE_NAME = {"shade vertex", "px nm off", "px nm bilinear", "px nm nearest"}
 nmMeshList = {bodyMesh, tailMesh, headMesh, armMesh, legMesh, wingLMesh, wingRMesh,
   torchMesh, chestClosedMesh, chestOpenMesh, goldMesh}
 if groundFallbackMesh >= 0 then
@@ -610,20 +602,14 @@ function setNmState(state)
   end
 end
 
+-- Fixed render mode: px nm nearest.
 if SetShadingMode then
-  if shadeMode >= 1 then
-    SetShadingMode(0)
-  else
-    SetShadingMode(SHADE_MODE[shadeMode + 1])
-  end
+  SetShadingMode(0)
 end
-if SetEntityShadingMode and groundEnt >= 0 and shadeMode >= 1 then
+if SetEntityShadingMode and groundEnt >= 0 then
   SetEntityShadingMode(groundEnt, 2)
 end
-local nmBoot = SHADE_NM[shadeMode + 1]
-if nmBoot >= 0 then
-  setNmState(nmBoot)
-end
+setNmState(2)
 if SetLightBlockMode then
   SetLightBlockMode(4, 4, true, false, true)
 end

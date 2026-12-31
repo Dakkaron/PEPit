@@ -14,46 +14,6 @@ local tx = GetTouchX()
 local ty = GetTouchY()
 local touching = IsTouchInZone(0, 0, 320, 240) and not IsTouchInZone(240, 210, 80, 30) and not IsTouchInZone(0, 210, 80, 30)
 
-local jb = false
-if IsJoystickPresent() ~= 0 then
-  jb = GetJoystickButton()
-end
-local shadeTap = IsTouchInZone(shadeTapZone[1], shadeTapZone[2], shadeTapZone[3], shadeTapZone[4])
-if (jb and not shadeBtnPrev) or (shadeTap and not shadeTapPrev) then
-  shadeMode = shadeMode + 1
-  if shadeMode > 3 then
-    shadeMode = 0
-  end
-  if SetShadingMode then
-    if shadeMode >= 1 then
-      SetShadingMode(0)
-      if SetEntityShadingMode and groundEnt >= 0 then
-        SetEntityShadingMode(groundEnt, 2)
-      end
-    else
-      SetShadingMode(SHADE_MODE[shadeMode + 1])
-      if SetEntityShadingMode and groundEnt >= 0 then
-        SetEntityShadingMode(groundEnt, -1)
-      end
-    end
-  end
-  local nm = SHADE_NM[shadeMode + 1]
-  if nm >= 0 then
-    setNmState(nm)
-  end
-  local nmName = "keep"
-  if nm == 0 then
-    nmName = "off"
-  elseif nm == 1 then
-    nmName = "bilinear"
-  elseif nm == 2 then
-    nmName = "nearest"
-  end
-  SerialPrintln("dragon shading mode " .. shadeMode .. " nm " .. nmName)
-end
-shadeBtnPrev = jb
-shadeTapPrev = shadeTap
-
 local mdx = 0
 local mdz = 0
 local mag = 0
@@ -436,11 +396,6 @@ FillCircle(coinX, 13, 8, COIN_FILL)
 DrawCircle(coinX, 13, 8, COIN_RIM)
 FillCircle(coinX - 3, 10, 3, COIN_HI)
 SetTextSize(1)
-
-if shadeMode > 0 then
-  SetTextColor(SHADE_TXT)
-  DrawString(SHADE_NAME[shadeMode + 1], 6, 30)
-end
 
 for i = #floats, 1, -1 do
   local fl = floats[i]
