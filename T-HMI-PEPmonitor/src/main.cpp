@@ -211,14 +211,11 @@ void setup() {
   Serial.setRxBufferSize(10240);
   Serial.setTxBufferSize(1024);
   Serial.begin(115200);
-  // tx_timeout_ms=1 → bounded ~20ms budget (20 retries × 1ms) when the TX ring is full,
-  // not 20×100ms (2s): killing the monitor with the cable plugged keeps isPlugged() true
-  // and stalls the game. The small wait rescues burst output; normal output fits the
-  // 1024B ring. Monitor connect/reconnect unaffected (writes succeed when ring has space).
-  // Deliberate trade: over-budget writes truncate (Transport::write ignores the short
-  // count) — the firmware never stalls on a slow host; scripts/filemanager.py tolerates
-  // truncated responses via read timeouts + retries (block resend on missing ACK,
-  // length-checked catl reads).
+  // tx_timeout_ms=1 → bounded ~20ms budget (20 retries × 1ms) when the TX ring
+  // is full, not 20×100ms (2s): a killed monitor with the cable still plugged
+  // would otherwise stall the game for seconds per write. The small wait rescues
+  // burst output; normal output fits the 1024B ring. Over-budget writes truncate
+  // — deliberate: the firmware never stalls on a slow host.
   Serial.setTxTimeoutMs(1);
   esp_reset_reason_t resetReason = esp_reset_reason();
   // A pio/esptool flash resets the chip over USB and leaves the ESP32-S3's
