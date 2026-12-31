@@ -22,27 +22,27 @@
 #define SELECTION_MODE_GAME 2
 #define SELECTION_MODE_DONE 3
 
-ForkTextState forkText;
+TextState textState;
 #define SYSTEM_STATS_SPRITE_COUNT 6
 
-int32_t ForkTextState::textWidth(const char* s) const {
+int32_t TextState::textWidth(const char* s) const {
   return gfx2d::gfxTextWidth(s) * textsize;
 }
 
-int32_t ForkTextState::fontHeight() const {
+int32_t TextState::fontHeight() const {
   return font ? (int32_t)font->yAdvance * textsize : 0;
 }
 
 void initGfxHandler() {
   panelSleepOut();
   panelFillScreen(TFT_BLACK);
-  forkText.setFreeFont(MYFONT5x7);
+  textState.setFreeFont(MYFONT5x7);
   // gfx2d keeps its own font pointer; recorded text renders as a silent no-op
   // without it (chrome record path).
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)MYFONT5x7);
 }
 
-static void drawProgressBarCommon(ForkTextState* display, uint16_t percent, uint16_t greenOffset, int16_t x, int16_t y, int16_t w, int16_t h) {
+static void drawProgressBarCommon(TextState* display, uint16_t percent, uint16_t greenOffset, int16_t x, int16_t y, int16_t w, int16_t h) {
   uint16_t fillWidth = (w * percent) / 100;
   uint16_t color;
   uint16_t percentOffset = abs(100-percent);
@@ -65,7 +65,7 @@ static void drawProgressBarCommon(ForkTextState* display, uint16_t percent, uint
                         (int32_t)fillWidth - 2, h - 2, color);
 }
 
-void drawProgressBar(ForkTextState* display, uint16_t percent, uint16_t greenOffset, int16_t x, int16_t y, int16_t w, int16_t h) {
+void drawProgressBar(TextState* display, uint16_t percent, uint16_t greenOffset, int16_t x, int16_t y, int16_t w, int16_t h) {
   drawProgressBarCommon(display, percent, greenOffset, x, y, w, h);
   display->setTextSize(1);
   display->setTextColor(TFT_WHITE);
@@ -75,7 +75,7 @@ void drawProgressBar(ForkTextState* display, uint16_t percent, uint16_t greenOff
   printShaded(display, spercent);
 }
 
-void drawProgressBar(ForkTextState* display, uint16_t val, uint16_t maxVal, uint16_t greenOffset, int16_t x, int16_t y, int16_t w, int16_t h) {
+void drawProgressBar(TextState* display, uint16_t val, uint16_t maxVal, uint16_t greenOffset, int16_t x, int16_t y, int16_t w, int16_t h) {
   uint16_t percent = (val * 100) / _max(1, maxVal);
   greenOffset = (greenOffset * 100) /_max(1, maxVal);
   drawProgressBarCommon(display, percent, greenOffset, x, y, w, h);
@@ -85,19 +85,19 @@ void drawProgressBar(ForkTextState* display, uint16_t val, uint16_t maxVal, uint
   printShaded(display, String(val) + "/" + String(maxVal));
 }
 
-void printShaded(ForkTextState* display, String text) {
+void printShaded(TextState* display, String text) {
   printShaded(display, text, 1, 0xFFFF, 0x0000);
 }
 
-void printShaded(ForkTextState* display, String text, uint8_t shadeStrength) {
+void printShaded(TextState* display, String text, uint8_t shadeStrength) {
   printShaded(display, text, shadeStrength, 0xFFFF, 0x0000);
 }
 
-void printShaded(ForkTextState* display, String text, uint8_t shadeStrength, uint16_t textColor) {
+void printShaded(TextState* display, String text, uint8_t shadeStrength, uint16_t textColor) {
   printShaded(display, text, shadeStrength, textColor, 0x0000);
 }
 
-void printShaded(ForkTextState* display, String text, uint8_t shadeStrength, uint16_t textColor, uint16_t shadeColor) {
+void printShaded(TextState* display, String text, uint8_t shadeStrength, uint16_t textColor, uint16_t shadeColor) {
   int16_t x = display->getCursorX();
   int16_t y = display->getCursorY();
   // print() draws at the raw cursor ignoring datum; L_BASELINE nets
@@ -114,7 +114,7 @@ void recordTextLines(const String& message, int32_t x, int32_t y, uint32_t color
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   // The fork's write() advances '\n' by textsize * gfxFont->yAdvance and
   // resets the cursor x to 0 — later lines start at x=0, not at x.
-  const int32_t advance = (int32_t)size * (forkText.font ? forkText.font->yAdvance : 8);
+  const int32_t advance = (int32_t)size * (textState.font ? textState.font->yAdvance : 8);
   const int32_t len = message.length();
   int32_t lineStart = 0;
   int32_t line = 0;
@@ -146,7 +146,7 @@ static int32_t menuGfxSlot[MENU_SPRITE_COUNT_LIMIT] = {
     -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
 static String menuGfxPaths[MENU_SPRITE_COUNT_LIMIT];
 
-static void refreshAndDrawMenuSprite(ForkTextState* display, uint32_t slotId, String path, int32_t x, int32_t y) {
+static void refreshAndDrawMenuSprite(TextState* display, uint32_t slotId, String path, int32_t x, int32_t y) {
   // The fork loads with mask 0xf81f (key pixels baked) and blits with the
   // same key — gfx2d mirrors both (load bake == parseBitmapLine port, key
   // compare in panel order, B2-proven).
@@ -176,7 +176,7 @@ static void refreshAndDrawMenuSprite(ForkTextState* display, uint32_t slotId, St
                     x - sp.w / 2, y - sp.h / 2, 0xf81f, 1.0f, 0, 0, -1, -1, GFX2D_TRANSP_MASK);
 }
 
-static void drawStringWordWrapped(ForkTextState* display, String string, uint32_t charsPerLine, int32_t x, int32_t y) {
+static void drawStringWordWrapped(TextState* display, String string, uint32_t charsPerLine, int32_t x, int32_t y) {
   // drawString honors the live datum/size (the page renderer sets BC/size 1
   // around the call in both paths); the ops snapshot them. The word stack
   // keeps the fork's 9px-per-line geometry verbatim.
@@ -212,7 +212,7 @@ static char** selectionNames;
 static uint32_t selectionNumberOfSlots = 0;
 static uint32_t selectionMode = SELECTION_MODE_NO_SELECTION;
 
-void drawProfileSelectionPage(ForkTextState* display, uint16_t startNr, uint16_t nr, bool drawLeftArrow, bool drawRightArrow, uint8_t systemUpdateAvailableStatus, int32_t joystickSelection, String* errorMessage) {
+void drawProfileSelectionPage(TextState* display, uint16_t startNr, uint16_t nr, bool drawLeftArrow, bool drawRightArrow, uint8_t systemUpdateAvailableStatus, int32_t joystickSelection, String* errorMessage) {
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   int32_t columns = _min(4, nr);
   int32_t rows = nr>4 ? 2 : 1;
@@ -262,7 +262,7 @@ void drawProfileSelectionPage(ForkTextState* display, uint16_t startNr, uint16_t
   }
 }
 
-void drawGameSelectionPage(ForkTextState* display, uint16_t startNr, uint16_t nr, bool drawLeftArrow, bool drawRightArrow, uint32_t requiredTaskTypes, uint32_t joystickSelection, String* errorMessage) {
+void drawGameSelectionPage(TextState* display, uint16_t startNr, uint16_t nr, bool drawLeftArrow, bool drawRightArrow, uint32_t requiredTaskTypes, uint32_t joystickSelection, String* errorMessage) {
   int32_t columns = _min(4, nr);
   int32_t rows = nr>4 ? 2 : 1;
   int32_t cWidth = (290 - 10*columns) / columns;
@@ -412,7 +412,7 @@ void initSelectionMetadata(uint16_t nr, uint32_t requiredTaskTypes, String* erro
   }
 }
 
-int16_t displayGameSelection(ForkTextState* display, uint16_t nr, uint32_t requiredTaskTypes, String* errorMessage) {
+int16_t displayGameSelection(TextState* display, uint16_t nr, uint32_t requiredTaskTypes, String* errorMessage) {
   uint16_t startNr = 0;
   uint32_t ms = millis();
   uint32_t lastMs = millis();
@@ -509,13 +509,13 @@ struct DescLine {
 // A char that is last in a string is measured as its glyph width instead of its
 // xAdvance, which makes a trailing space measure 0. Measuring with a sentinel
 // char keeps wrap widths equal to the advances used while drawing.
-static int32_t descriptionWidth(ForkTextState* display, String text) {
+static int32_t descriptionWidth(TextState* display, String text) {
   return display->textWidth((text + "x").c_str()) - display->textWidth("x");
 }
 
 static void addDescriptionSegment(std::vector<DescLine>* lines, DescLine* currentLine,
                                   String text, uint16_t color, int32_t* usedWidth,
-                                  ForkTextState* display) {
+                                  TextState* display) {
   if (text.isEmpty()) return;
   int32_t width = descriptionWidth(display, text);
   int32_t availableWidth = DESCRIPTION_MAX_LINE_WIDTH - currentLine->indent;
@@ -533,7 +533,7 @@ static void addDescriptionSegment(std::vector<DescLine>* lines, DescLine* curren
   *usedWidth += width;
 }
 
-static void buildDescriptionLines(ForkTextState* display, char* buffer, std::vector<DescLine>* lines) {
+static void buildDescriptionLines(TextState* display, char* buffer, std::vector<DescLine>* lines) {
   char* p = buffer;
   while (p != nullptr && *p != '\0') {
     char* lineEnd = strchr(p, '\n');
@@ -584,7 +584,7 @@ static void buildDescriptionLines(ForkTextState* display, char* buffer, std::vec
   }
 }
 
-static void drawDescriptionButton(ForkTextState* display, String text, int32_t x, int32_t y, int32_t w, int32_t h, bool focused) {
+static void drawDescriptionButton(TextState* display, String text, int32_t x, int32_t y, int32_t w, int32_t h, bool focused) {
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_UNDER, x, y, w, h, focused ? TFT_YELLOW : COLOR_BUTTON_PRIMARY_FRAME);
   gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_UNDER, x + 2, y + 2, w - 4, h - 4, COLOR_BUTTON_PRIMARY);
@@ -612,7 +612,7 @@ struct DescScene {
   int32_t maxFirstLine = 0;
 };
 
-static void buildDescriptionScene(ForkTextState* display, const String& gamePath, DescScene* scene) {
+static void buildDescriptionScene(TextState* display, const String& gamePath, DescScene* scene) {
   String localError;
   GameConfig gameConfig;
   readGameConfig(gamePath, &gameConfig, &localError);
@@ -649,7 +649,7 @@ static void buildDescriptionScene(ForkTextState* display, const String& gamePath
 
 // One description frame: BG + text lines (colored segments, bullets) +
 // scrollbar + the two buttons. doSystemTasks/present stay with the caller.
-static void drawDescriptionFrame(ForkTextState* display, const DescScene& scene,
+static void drawDescriptionFrame(TextState* display, const DescScene& scene,
                                  int32_t firstLine, int32_t focusedButton) {
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
@@ -688,7 +688,7 @@ static void drawDescriptionFrame(ForkTextState* display, const DescScene& scene,
 }
 
 // Returns true when the game should be started, false when the user cancelled.
-bool displayGameDescription(ForkTextState* display, String gamePath) {
+bool displayGameDescription(TextState* display, String gamePath) {
   DescScene scene;
   buildDescriptionScene(display, gamePath, &scene);
 
@@ -786,7 +786,7 @@ bool displayGameDescription(ForkTextState* display, String gamePath) {
 // Test seam: build the description scene for gamePath and draw ONE frame (no
 // interactive loop), so the page-parity test can compare fork vs recorded
 // without driving joystick/touch. Same seam shape as the menu pages.
-void drawGameDescriptionFrameForTest(ForkTextState* display, const String& gamePath,
+void drawGameDescriptionFrameForTest(TextState* display, const String& gamePath,
                                      int32_t firstLine, int32_t focusedButton) {
   DescScene scene;
   buildDescriptionScene(display, gamePath, &scene);
@@ -817,7 +817,7 @@ void initProfileSelectionMetadata(uint16_t nr, String* errorMessage) {
   }
 }
 
-int16_t displayProfileSelection(ForkTextState* display, uint16_t nr, String* errorMessage) {
+int16_t displayProfileSelection(TextState* display, uint16_t nr, String* errorMessage) {
   uint16_t startNr = 0;
   uint32_t ms = millis();
   uint32_t lastMs = millis();
@@ -951,7 +951,7 @@ void drawSystemStats() {
                       TRANSP_MASK);
   };
   auto recordText = [&](const char* str, int32_t x, int32_t y) {
-    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, str, x, y, forkText.textcolor, 1, 0);
+    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, str, x, y, textState.textcolor, 1, 0);
   };
   if (!g_statsState.initialized) {
     g_statsState.lastMs = millis();
@@ -995,8 +995,8 @@ void drawSystemStats() {
   // frame's game draws (the menu pages leave BR/CC datums behind); the
   // recorded frame must reproduce it or datum drifts once recording is
   // the only mode.
-  forkText.setTextDatum(TL_DATUM);
-  forkText.setTextSize(1);
+  textState.setTextDatum(TL_DATUM);
+  textState.setTextSize(1);
   // Pages are battery, time and (with the dev server on) the IP address. Strings are
   // fetched only on a page change: getFormattedTime churns Strings and rewrites the
   // prefs-backed datetime, so fetching per frame would tax the game frame.
@@ -1058,8 +1058,8 @@ void checkFailWithMessage(String message) {
   while (true) {
     gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
     gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "FEHLER:", 1, 32,
-                      forkText.textcolor, 1, L_BASELINE);
-    recordTextLines(message, 0, 40, forkText.textcolor, 1, gfx2d::GFX2D_LAYER_OVER);
+                      textState.textcolor, 1, L_BASELINE);
+    recordTextLines(message, 0, 40, textState.textcolor, 1, gfx2d::GFX2D_LAYER_OVER);
     doSystemTasks();
     presentRecordedFrame3D();
     handleSerial();
@@ -1073,8 +1073,8 @@ void checkSoftFailWithMessage(String message, uint8_t textSize) {
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
   gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "FEHLER:", 1, 30,
-                    forkText.textcolor, textSize, L_BASELINE);
-  recordTextLines(message, 0, 30 + (int32_t)textSize * 8, forkText.textcolor,
+                    textState.textcolor, textSize, L_BASELINE);
+  recordTextLines(message, 0, 30 + (int32_t)textSize * 8, textState.textcolor,
                   textSize, gfx2d::GFX2D_LAYER_OVER);
   presentRecordedFrame3D();
   gfx2d::gfxRecorderReset(rec);
@@ -1086,7 +1086,7 @@ void displayFullscreenMessage(String message, uint8_t textSize) {
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
   doSystemTasks();
-  recordTextLines(message, 1, 30, forkText.textcolor, textSize, gfx2d::GFX2D_LAYER_OVER);
+  recordTextLines(message, 1, 30, textState.textcolor, textSize, gfx2d::GFX2D_LAYER_OVER);
   presentRecordedFrame3D();
   gfx2d::gfxRecorderReset(rec);
 }
@@ -1096,14 +1096,14 @@ void displayDigitSelector(int32_t* digit, int32_t min, int32_t max, uint32_t dig
   *digit = _max(_min(*digit, max), min);
   String digitString = String(*digit);
   digitString = leftPad(digitString, digits, "0");
-  forkText.setTextDatum(CC_DATUM);
-  forkText.setTextSize(2);
-  forkText.setTextColor(COLOR_BUTTON_PRIMARY_TEXT);
+  textState.setTextDatum(CC_DATUM);
+  textState.setTextSize(2);
+  textState.setTextColor(COLOR_BUTTON_PRIMARY_TEXT);
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_UNDER, x, y, 50, 50, COLOR_BUTTON_PRIMARY_FRAME);
   gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_UNDER, x+2, y+2, 46, 46, COLOR_BUTTON_PRIMARY);
   gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, digitString.c_str(), x+25, y+17,
-                    forkText.textcolor, forkText.textsize, forkText.textdatum);
+                    textState.textcolor, textState.textsize, textState.textdatum);
   if (*digit < max) {
     gfx2d::gfxRecTriangle(rec, gfx2d::GFX2D_LAYER_UNDER, x, y-5, x+25, y-35, x+50, y-5, COLOR_BUTTON_PRIMARY_FRAME);
     gfx2d::gfxRecTriangle(rec, gfx2d::GFX2D_LAYER_UNDER, x+4, y-7, x+25, y-32, x+46, y-7, COLOR_BUTTON_PRIMARY);
@@ -1167,18 +1167,18 @@ void displayDateTimeSelection() {
     displayDigitSelector(&month, 1, 12, 2, 195, 105);
     displayDigitSelector(&year, 2026, 2100, 4, 250, 105);
 
-    forkText.setTextDatum(CC_DATUM);
-    forkText.setTextSize(2);
+    textState.setTextDatum(CC_DATUM);
+    textState.setTextSize(2);
     gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
     gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "Uhrzeit", 60, 40,
-                      forkText.textcolor, forkText.textsize, forkText.textdatum);
+                      textState.textcolor, textState.textsize, textState.textdatum);
     gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "Datum", 220, 40,
-                      forkText.textcolor, forkText.textsize, forkText.textdatum);
-    forkText.setTextColor(COLOR_BUTTON_PRIMARY_TEXT);
+                      textState.textcolor, textState.textsize, textState.textdatum);
+    textState.setTextColor(COLOR_BUTTON_PRIMARY_TEXT);
     gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_UNDER, 120, 200, 80, 40, COLOR_BUTTON_PRIMARY_FRAME);
     gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_UNDER, 125, 205, 70, 30, COLOR_BUTTON_PRIMARY);
     gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "OK", 160, 212,
-                      forkText.textcolor, forkText.textsize, forkText.textdatum);
+                      textState.textcolor, textState.textsize, textState.textdatum);
     
     if (isTouchInZone(120, 200, 80, 40)) {
       break;
@@ -1190,5 +1190,5 @@ void displayDateTimeSelection() {
   }
 
   setTime(year, month, day, hour, minute, 0);
-  forkText.setTextDatum(TL_DATUM);
+  textState.setTextDatum(TL_DATUM);
 }

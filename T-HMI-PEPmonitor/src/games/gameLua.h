@@ -12,15 +12,15 @@
 
 void initLua();
 void initGames_lua(String gamePath, GameConfig* gameConfig, String* errorMessage);
-void drawShortBlowGame_lua(ForkTextState* display, BlowData* blowData, String* errorMessage);
-void drawEqualBlowGame_lua(ForkTextState* display, BlowData* blowData, String* errorMessage);
-void drawLongBlowGame_lua(ForkTextState* display, BlowData* blowData, String* errorMessage);
-void drawTrampolineGame_lua(ForkTextState* display, JumpData* jumpData, String* errorMessage);
-void drawInhalationGame_lua(ForkTextState* display, BlowData* blowData, String* errorMessage);
-void drawInhalationBlowGame_lua(ForkTextState* display, BlowData* blowData, String* errorMessage);
-bool displayProgressionMenu_lua(ForkTextState* display, String *errorMessage);
+void drawShortBlowGame_lua(TextState* display, BlowData* blowData, String* errorMessage);
+void drawEqualBlowGame_lua(TextState* display, BlowData* blowData, String* errorMessage);
+void drawLongBlowGame_lua(TextState* display, BlowData* blowData, String* errorMessage);
+void drawTrampolineGame_lua(TextState* display, JumpData* jumpData, String* errorMessage);
+void drawInhalationGame_lua(TextState* display, BlowData* blowData, String* errorMessage);
+void drawInhalationBlowGame_lua(TextState* display, BlowData* blowData, String* errorMessage);
+bool displayProgressionMenu_lua(TextState* display, String *errorMessage);
 void endGame_lua(String* errorMessage);
-bool displayWinScreen_lua(ForkTextState* display, String *errorMessage);
+bool displayWinScreen_lua(TextState* display, String *errorMessage);
 // Test-only: zeroes the updateBlowData/updateJumpData frame-delta statics so
 // host tests aren't order-fragile. Production never calls this.
 void luaResetBlowJumpTiming();
@@ -32,7 +32,7 @@ String lua_dostring(const char* script, String marker);
 String lua_dostring(const char* script, String marker, bool strictMode);
 
 extern bool luaProgressionMenuRunning;
-extern ForkTextState* luaDisplay;
+extern TextState* luaDisplay;
 extern lua_State* luaState;
 
 #endif /* __GAME_LUA_H__ */

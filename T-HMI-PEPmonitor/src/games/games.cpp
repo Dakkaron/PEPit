@@ -33,7 +33,7 @@ bool isLuaGame() {
   return gameConfig.templateName == "lua";
 }
 
-void drawShortBlowGame(ForkTextState* display, BlowData* blowData, String* errorMessage) {
+void drawShortBlowGame(TextState* display, BlowData* blowData, String* errorMessage) {
   if (gameConfig.templateName == "race") {
     drawShortBlowGame_racing(display, blowData, errorMessage);
   } else if (gameConfig.templateName == "lua") {
@@ -43,7 +43,7 @@ void drawShortBlowGame(ForkTextState* display, BlowData* blowData, String* error
   }
 }
 
-void drawEqualBlowGame(ForkTextState* display, BlowData* blowData, String* errorMessage) {
+void drawEqualBlowGame(TextState* display, BlowData* blowData, String* errorMessage) {
   if (gameConfig.templateName == "race") {
     drawEqualBlowGame_racing(display, blowData, errorMessage);
   } else if (gameConfig.templateName == "lua") {
@@ -53,7 +53,7 @@ void drawEqualBlowGame(ForkTextState* display, BlowData* blowData, String* error
   }
 }
 
-void drawLongBlowGame(ForkTextState* display, BlowData* blowData, String* errorMessage) {
+void drawLongBlowGame(TextState* display, BlowData* blowData, String* errorMessage) {
   if (gameConfig.templateName == "race") {
     drawLongBlowGame_racing(display, blowData, errorMessage);
   } else if (gameConfig.templateName == "lua") {
@@ -63,7 +63,7 @@ void drawLongBlowGame(ForkTextState* display, BlowData* blowData, String* errorM
   }
 }
 
-void drawTrampolineGame(ForkTextState* display, JumpData* jumpData, String* errorMessage) {
+void drawTrampolineGame(TextState* display, JumpData* jumpData, String* errorMessage) {
   if (gameConfig.templateName == "race") {
     drawTrampolineGame_racing(display, jumpData, errorMessage);
   } else if (gameConfig.templateName == "lua") {
@@ -73,7 +73,7 @@ void drawTrampolineGame(ForkTextState* display, JumpData* jumpData, String* erro
   }
 }
 
-void drawInhalationGame(ForkTextState* display, BlowData* blowData, String* errorMessage) {
+void drawInhalationGame(TextState* display, BlowData* blowData, String* errorMessage) {
   if (gameConfig.templateName == "race") {
     drawInhalationGame_racing(display, blowData, errorMessage);
   } else if (gameConfig.templateName == "lua") {
@@ -83,7 +83,7 @@ void drawInhalationGame(ForkTextState* display, BlowData* blowData, String* erro
   }
 }
 
-void drawInhalationBlowGame(ForkTextState* display, BlowData* blowData, String* errorMessage) {
+void drawInhalationBlowGame(TextState* display, BlowData* blowData, String* errorMessage) {
   if (gameConfig.templateName == "race") {
     drawInhalationBlowGame_racing(display, blowData, errorMessage);
   } else if (gameConfig.templateName == "lua") {
@@ -93,7 +93,7 @@ void drawInhalationBlowGame(ForkTextState* display, BlowData* blowData, String* 
   }
 }
 
-bool displayProgressionMenu(ForkTextState* display, String *errorMessage) {
+bool displayProgressionMenu(TextState* display, String *errorMessage) {
   if (gameConfig.templateName == "race") {
     return displayProgressionMenu_racing(display, errorMessage);
   } else if (gameConfig.templateName == "lua") {
@@ -158,7 +158,7 @@ static void loadExecArrowsGfx() {
   }
 }
 
-bool displayExecutionList(ForkTextState* display, char* executionLog, String* errorMessage) {
+bool displayExecutionList(TextState* display, char* executionLog, String* errorMessage) {
   static uint32_t skipLines = 0xFFFFFFFF;
   static int32_t totalLineCount = -1;
   uint32_t lineStart = 0;
@@ -170,11 +170,11 @@ bool displayExecutionList(ForkTextState* display, char* executionLog, String* er
   loadExecArrowsGfx();
 
   if (executionLogLength==0 || charArrIndexOf(executionLog, executionLogLength, '\n')==-1) {
-    forkText.setTextSize(2);
-    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "Keine gespeicherten Ausführungen.", 0, 100, forkText.textcolor, forkText.textsize, forkText.textdatum);
+    textState.setTextSize(2);
+    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "Keine gespeicherten Ausführungen.", 0, 100, textState.textcolor, textState.textsize, textState.textdatum);
     gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_UNDER, 240, 200, 100, 40, 0x001F);
-    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "Zurück", 250, 215, forkText.textcolor, forkText.textsize, forkText.textdatum);
-    forkText.setTextSize(1);
+    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "Zurück", 250, 215, textState.textcolor, textState.textsize, textState.textdatum);
+    textState.setTextSize(1);
     if (isTouchInZone(240, 200, 100, 40)) {
       deepSleepReset();
     }
@@ -204,7 +204,7 @@ bool displayExecutionList(ForkTextState* display, char* executionLog, String* er
     const char* cols[6] = {"Datum", "Zeit", "Profil", "OK", "NOK", "Dauer"};
     const int32_t xs[6] = {0, 58, 90, 160, 180, 210};
     for (int c = 0; c < 6; c++) {
-      gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, cols[c], xs[c], 32, forkText.textcolor, forkText.textsize, forkText.textdatum);
+      gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, cols[c], xs[c], 32, textState.textcolor, textState.textsize, textState.textdatum);
     }
     gfx2d::gfxRecHLine(rec, gfx2d::GFX2D_LAYER_UNDER, 0, 39, 320, 0xffff);
   }
@@ -246,7 +246,7 @@ bool displayExecutionList(ForkTextState* display, char* executionLog, String* er
       const char* cols[6] = {date.c_str(), time.c_str(), profile.c_str(), successes.c_str(), fails.c_str(), duration.c_str()};
       const int32_t xs[6] = {0, 58, 90, 160, 180, 210};
       for (int c = 0; c < 6; c++) {
-        gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, cols[c], xs[c], yPos, forkText.textcolor, forkText.textsize, forkText.textdatum);
+        gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, cols[c], xs[c], yPos, textState.textcolor, textState.textsize, textState.textdatum);
       }
     }
     yPos += 8;
@@ -267,10 +267,10 @@ bool displayExecutionList(ForkTextState* display, char* executionLog, String* er
   uint32_t scrollBarY = (160*skipLines)/totalLineCount;
   gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_UNDER, 315, scrollBarY+40, 5, scrollBarHeight, TFT_WHITE);
 
-  forkText.setTextSize(2);
+  textState.setTextSize(2);
   gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_UNDER, 240, 200, 100, 40, 0x001F);
-  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "Zurück", 250, 215, forkText.textcolor, forkText.textsize, forkText.textdatum);
-  forkText.setTextSize(1);
+  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "Zurück", 250, 215, textState.textcolor, textState.textsize, textState.textdatum);
+  textState.setTextSize(1);
   if (isTouchInZone(240, 200, 100, 40)) {
     deepSleepReset();
   }
@@ -285,7 +285,7 @@ void endGame(String* errorMessage) {
 }
 
 
-bool displayWinScreen(ForkTextState* display, String *errorMessage) {
+bool displayWinScreen(TextState* display, String *errorMessage) {
   setSystemState(STATE_WIN_SCREEN);
   if (gameConfig.templateName == "lua") {
     return displayWinScreen_lua(display, errorMessage);

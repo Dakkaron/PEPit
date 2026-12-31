@@ -41,10 +41,10 @@ void runGameSelection(uint32_t requiredTaskTypes, bool showGameDescription) {
     checkFailWithMessage("No fitting game found!");
   } else {
     while (true) {
-      int16_t gameId = displayGameSelection(&forkText, numberOfGames, requiredTaskTypes, &errorMessage);
+      int16_t gameId = displayGameSelection(&textState, numberOfGames, requiredTaskTypes, &errorMessage);
       gamePath = getGamePath(gameId, requiredTaskTypes, &errorMessage);
       checkFailWithMessage(errorMessage);
-      if (gameId == HIDDEN_GAME_ID || !showGameDescription || consumeAutoSelectionMatch(AUTO_STAGE_GAME) || displayGameDescription(&forkText, gamePath)) {
+      if (gameId == HIDDEN_GAME_ID || !showGameDescription || consumeAutoSelectionMatch(AUTO_STAGE_GAME) || displayGameDescription(&textState, gamePath)) {
         break;
       }
     }
@@ -67,7 +67,7 @@ uint32_t runProfileSelection() {
     panelFillScreen(TFT_BLACK);
     uint32_t totalNumberOfProfiles = getNumberOfProfiles(&errorMessage);
     checkFailWithMessage(errorMessage);
-    int32_t selectedProfileId = displayProfileSelection(&forkText, totalNumberOfProfiles, &errorMessage);
+    int32_t selectedProfileId = displayProfileSelection(&textState, totalNumberOfProfiles, &errorMessage);
     profileSuccessfullyLoaded = true;
     if (selectedProfileId == PROGRESS_MENU_SELECTION_ID) {
       runGameSelection(REQUIRED_TASK_TYPE_PROGRESSION_MENU, false);
@@ -77,7 +77,7 @@ uint32_t runProfileSelection() {
       // per frame through luaFrameStart), chrome records OVER, and the frame
       // strip-presents.
       gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
-      while (displayProgressionMenu(&forkText, &errorMessage)) {
+      while (displayProgressionMenu(&textState, &errorMessage)) {
         checkFailWithMessage(errorMessage);
         lastMs = ms;
         ms = millis();
@@ -116,7 +116,7 @@ uint32_t runProfileSelection() {
         // so without this the previous context's ops leak into the first frame
         // and ops accumulate across iterations until the budget starts dropping.
         gfx2d::gfxRecBG(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
-        if (!displayExecutionList(&forkText, executionLog, &errorMessage)) break;
+        if (!displayExecutionList(&textState, executionLog, &errorMessage)) break;
         uint32_t ms = millis();
         checkFailWithMessage(errorMessage);
         lastMs = ms;
@@ -233,7 +233,7 @@ void drawManometerModeDisplay() {
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   const uint8_t under = gfx2d::GFX2D_LAYER_UNDER;
   gfx2d::gfxRecBG(rec, under, TFT_BLACK);
-  const uint16_t textColor = forkText.textcolor;
+  const uint16_t textColor = textState.textcolor;
   if (isTrampolineTask()) {
     if (jumpData.msLeft > 0) {
       // One string at the cursor (L_BASELINE = raw-cursor placement, matching
@@ -301,27 +301,27 @@ void drawInhalationDisplay() {
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   gfx2d::gfxRecorderReset(rec);
   String errorMessage;
-  drawInhalationGame(&forkText, &blowData, &errorMessage);
-  drawProgressBar(&forkText, blowData.currentlyBlowing ? (100 * (blowData.ms - blowData.blowStartMs) / blowData.targetDurationMs) : 0, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y+25, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
+  drawInhalationGame(&textState, &blowData, &errorMessage);
+  drawProgressBar(&textState, blowData.currentlyBlowing ? (100 * (blowData.ms - blowData.blowStartMs) / blowData.targetDurationMs) : 0, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y+25, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
   checkFailWithMessage(errorMessage);
 
-  drawProgressBar(&forkText, blowData.pressure, 10, PRESSURE_BAR_X, PRESSURE_BAR_Y, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
-  forkText.setTextSize(2);
-  forkText.setCursor(PRESSURE_BAR_X + 40, PRESSURE_BAR_Y - 14);
-  printShaded(&forkText, String(blowData.blowCount));
+  drawProgressBar(&textState, blowData.pressure, 10, PRESSURE_BAR_X, PRESSURE_BAR_Y, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
+  textState.setTextSize(2);
+  textState.setCursor(PRESSURE_BAR_X + 40, PRESSURE_BAR_Y - 14);
+  printShaded(&textState, String(blowData.blowCount));
 
-  forkText.setCursor(PRESSURE_BAR_X + 80, PRESSURE_BAR_Y - 14);
+  textState.setCursor(PRESSURE_BAR_X + 80, PRESSURE_BAR_Y - 14);
   if (blowData.totalTaskNumber>1 && blowData.totalCycleNumber>1) {
-    printShaded(&forkText, String(blowData.taskNumber) + "/" + String(blowData.cycleNumber));
+    printShaded(&textState, String(blowData.taskNumber) + "/" + String(blowData.cycleNumber));
   } else if (blowData.totalTaskNumber>1) {
-    printShaded(&forkText, String(blowData.taskNumber));
+    printShaded(&textState, String(blowData.taskNumber));
   } else if (blowData.totalCycleNumber>1) {
-    printShaded(&forkText, String(blowData.cycleNumber));
+    printShaded(&textState, String(blowData.cycleNumber));
   }
 
   if (blowData.blowCount >= blowData.totalBlowCount) {
     gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 240, 210, 80, 30, TFT_BLUE);
-    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "Fertig", 255, 220, forkText.textcolor, forkText.textsize, forkText.textdatum);
+    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "Fertig", 255, 220, textState.textcolor, textState.textsize, textState.textdatum);
   }
 
   doSystemTasks();
@@ -359,7 +359,7 @@ static void drawInhaleExhaleIconsRecorded(BlowData* blowData) {
 }
 
 // Whole-frame recorder path — see drawInhalationDisplay for the contract. The
-// HUD text ops snapshot the live fork text state (size/color/datum): the
+// HUD text ops snapshot the live text state (size/color/datum): the
 // display code's own setTextSize/setCursor/setTextColor calls run in both
 // paths, and printShaded's recorded variant mutates no state, so the
 // snapshots equal what the legacy drawString/print would have used.
@@ -370,37 +370,37 @@ void drawPEPDisplay() {
   String errorMessage;
   switch (blowData.taskType) {
     case PROFILE_TASK_TYPE_LONGBLOWS:
-      drawLongBlowGame(&forkText, &blowData, &errorMessage);break;
+      drawLongBlowGame(&textState, &blowData, &errorMessage);break;
     case PROFILE_TASK_TYPE_EQUALBLOWS:
-      drawEqualBlowGame(&forkText, &blowData, &errorMessage);break;
+      drawEqualBlowGame(&textState, &blowData, &errorMessage);break;
     case PROFILE_TASK_TYPE_SHORTBLOWS:
-      drawShortBlowGame(&forkText, &blowData, &errorMessage);break;
+      drawShortBlowGame(&textState, &blowData, &errorMessage);break;
     case PROFILE_TASK_TYPE_INHALATIONPEP:
-      drawInhalationBlowGame(&forkText, &blowData, &errorMessage);break;
+      drawInhalationBlowGame(&textState, &blowData, &errorMessage);break;
   }
   int64_t hudT0 = esp_timer_get_time();
-  drawProgressBar(&forkText, blowData.currentlyBlowing ? (100 * (blowData.ms - blowData.blowStartMs) / blowData.targetDurationMs) : 0, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y+25, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
+  drawProgressBar(&textState, blowData.currentlyBlowing ? (100 * (blowData.ms - blowData.blowStartMs) / blowData.targetDurationMs) : 0, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y+25, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
   checkFailWithMessage(errorMessage);
 
-  drawProgressBar(&forkText, blowData.pressure, 10, PRESSURE_BAR_X, PRESSURE_BAR_Y, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
-  forkText.setTextSize(2);
-  forkText.setCursor(PRESSURE_BAR_X + 40, PRESSURE_BAR_Y - 14);
-  printShaded(&forkText, String(blowData.blowCount));
+  drawProgressBar(&textState, blowData.pressure, 10, PRESSURE_BAR_X, PRESSURE_BAR_Y, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
+  textState.setTextSize(2);
+  textState.setCursor(PRESSURE_BAR_X + 40, PRESSURE_BAR_Y - 14);
+  printShaded(&textState, String(blowData.blowCount));
 
-  forkText.setCursor(PRESSURE_BAR_X + 80, PRESSURE_BAR_Y - 14);
+  textState.setCursor(PRESSURE_BAR_X + 80, PRESSURE_BAR_Y - 14);
   if (blowData.totalTaskNumber>1 && blowData.totalCycleNumber>1) {
-    printShaded(&forkText, String(blowData.taskNumber) + "/" + String(blowData.cycleNumber));
+    printShaded(&textState, String(blowData.taskNumber) + "/" + String(blowData.cycleNumber));
   } else if (blowData.totalTaskNumber>1) {
-    printShaded(&forkText, String(blowData.taskNumber));
+    printShaded(&textState, String(blowData.taskNumber));
   } else if (blowData.totalCycleNumber>1) {
-    printShaded(&forkText, String(blowData.cycleNumber));
+    printShaded(&textState, String(blowData.cycleNumber));
   }
 
   if (blowData.taskType == PROFILE_TASK_TYPE_INHALATIONPEP) {
     drawInhaleExhaleIconsRecorded(&blowData);
     if (blowData.blowCount >= blowData.totalBlowCount) {
       gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 240, 210, 80, 30, TFT_BLUE);
-      gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "Fertig", 255, 220, forkText.textcolor, forkText.textsize, forkText.textdatum);
+      gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "Fertig", 255, 220, textState.textcolor, textState.textsize, textState.textdatum);
     }
   }
 
@@ -420,15 +420,15 @@ void drawTrampolineDisplay() {
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   gfx2d::gfxRecorderReset(rec);
   String errorMessage;
-  drawTrampolineGame(&forkText, &jumpData, &errorMessage);
+  drawTrampolineGame(&textState, &jumpData, &errorMessage);
   checkFailWithMessage(errorMessage);
   if (jumpData.msLeft > 0) {
-    drawProgressBar(&forkText, (100L*(jumpData.totalTime-jumpData.msLeft))/jumpData.totalTime, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
-    forkText.setTextSize(2);
+    drawProgressBar(&textState, (100L*(jumpData.totalTime-jumpData.msLeft))/jumpData.totalTime, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
+    textState.setTextSize(2);
     String countLabel = String(jumpData.jumpCount) + "/" + String(jumpData.highscore);
-    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, countLabel.c_str(), PRESSURE_BAR_X + 20, PRESSURE_BAR_Y - 14, forkText.textcolor, forkText.textsize, forkText.textdatum);
-    forkText.setCursor(100, 5);
-    forkText.setTextSize(3);
+    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, countLabel.c_str(), PRESSURE_BAR_X + 20, PRESSURE_BAR_Y - 14, textState.textcolor, textState.textsize, textState.textdatum);
+    textState.setCursor(100, 5);
+    textState.setTextSize(3);
     int32_t secondsLeft = _max(0, jumpData.msLeft/1000);
     String timer = String(secondsLeft / 60);
     timer += ":";
@@ -436,7 +436,7 @@ void drawTrampolineDisplay() {
       timer += "0";
     }
     timer += String(secondsLeft % 60);
-    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, timer.c_str(), 100, 5, forkText.textcolor, 3, L_BASELINE);
+    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, timer.c_str(), 100, 5, textState.textcolor, 3, L_BASELINE);
   }
   doSystemTasks();
   blitWorld3DFrame3D();
@@ -444,17 +444,17 @@ void drawTrampolineDisplay() {
 }
 
 static void handleLogExecutions() {
-  uint32_t textDatumBak = forkText.getTextDatum();
+  uint32_t textDatumBak = textState.getTextDatum();
 
   gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   gfx2d::gfxRecorderReset(rec);
   gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
-  forkText.setTextSize(2);
-  forkText.setTextDatum(TL_DATUM);
-  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "Datum und Uhrzeit", 20, 100, forkText.textcolor, forkText.textsize, forkText.textdatum);
-  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "werden abgerufen.", 20, 120, forkText.textcolor, forkText.textsize, forkText.textdatum);
-  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "Bitte warten...", 20, 140, forkText.textcolor, forkText.textsize, forkText.textdatum);
+  textState.setTextSize(2);
+  textState.setTextDatum(TL_DATUM);
+  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "Datum und Uhrzeit", 20, 100, textState.textcolor, textState.textsize, textState.textdatum);
+  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "werden abgerufen.", 20, 120, textState.textcolor, textState.textsize, textState.textdatum);
+  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "Bitte warten...", 20, 140, textState.textcolor, textState.textsize, textState.textdatum);
   presentRecordedFrame3D();
 
   String errorMessage = "";
@@ -475,12 +475,12 @@ static void handleLogExecutions() {
 
   gfx2d::gfxRecorderReset(rec);
   gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
-  forkText.setTextDatum(TC_DATUM);
-  forkText.setTextSize(2);
-  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "Schreibe Log auf SD-Karte", 160, 120, forkText.textcolor, forkText.textsize, forkText.textdatum);
-  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "NICHT AUSSCHALTEN!", 160, 140, forkText.textcolor, forkText.textsize, forkText.textdatum);
+  textState.setTextDatum(TC_DATUM);
+  textState.setTextSize(2);
+  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "Schreibe Log auf SD-Karte", 160, 120, textState.textcolor, textState.textsize, textState.textdatum);
+  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "NICHT AUSSCHALTEN!", 160, 140, textState.textcolor, textState.textsize, textState.textdatum);
   presentRecordedFrame3D();
-  forkText.setTextDatum(textDatumBak);
+  textState.setTextDatum(textDatumBak);
 
   logExecutionToSD(&profileData, ntpDateString, ntpTimeString, blowData.successes, blowData.fails, blowData.totalTimeSpentBreathing, &errorMessage);
   checkFailWithMessage(errorMessage);
@@ -512,7 +512,7 @@ static void drawFinished() {
       // Chrome is drawn before the present (the original presented it a frame
       // late; the static frame is unchanged).
       gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
-      while (displayWinScreen(&forkText, &errorMessage) && millis() < winscreenTimeout) {
+      while (displayWinScreen(&textState, &errorMessage) && millis() < winscreenTimeout) {
         checkFailWithMessage(errorMessage);
         doSystemTasks();
         presentRecordedFrame3D();
@@ -681,7 +681,7 @@ void displayPhysioRotateScreen() {
   uint32_t displayOkButtonMs = millis() + 5000;
   boolean joystickLocked = getJoystickButton();
   bool okButtonVisible = false;
-  const uint16_t textColor = forkText.textcolor;
+  const uint16_t textColor = textState.textcolor;
   // Present the first frame before the wait: legacy showed image+message
   // before the loop, so a touch already in the OK zone at entry still sees
   // the task-change frame (the loop body may never run).

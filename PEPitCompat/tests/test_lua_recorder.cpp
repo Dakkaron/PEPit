@@ -32,7 +32,7 @@
 #include "hardware/MyFont.h"  // Font5x7Fixed (const => internal linkage per TU)
 #include "test_helpers.h"
 
-extern ForkTextState* luaFramebuffer;
+extern TextState* luaFramebuffer;
 
 // TU-local in gameLua.cpp (no header decl): declared here so the blow/jump
 // global-feed contract can be pinned by a test.
@@ -76,19 +76,19 @@ struct RefFrame {
   RefFrame() : px((size_t)kW * kH, 0) {}
 };
 
-// The fork text state the Lua wrappers mutate; set to the production steady
+// The text state the Lua wrappers mutate; set to the production steady
 // state so a script run starts deterministic.
-struct ForkTextGuard {
-  ForkTextGuard() : saved(forkText) {
-    forkText.setTextColor(TFT_WHITE);
-    forkText.setTextSize(1);
-    forkText.setTextDatum(TL_DATUM);
-    forkText.setCursor(0, 0);
-    forkText.setFreeFont(&Font5x7Fixed);
+struct TextStateGuard {
+  TextStateGuard() : saved(textState) {
+    textState.setTextColor(TFT_WHITE);
+    textState.setTextSize(1);
+    textState.setTextDatum(TL_DATUM);
+    textState.setCursor(0, 0);
+    textState.setFreeFont(&Font5x7Fixed);
   }
-  ~ForkTextGuard() { forkText = saved; }
+  ~TextStateGuard() { textState = saved; }
 private:
-  ForkTextState saved;
+  TextState saved;
 };
 
 void compare(const std::vector<uint16_t>& a, const std::vector<uint16_t>& b,
@@ -129,13 +129,13 @@ TEST_CASE("lua recorder: direct draw vs band-clipped record/replay parity",
   resetWorld3D();
 
   RefFrame A;
-  ForkTextGuard g;
+  TextStateGuard g;
 
   // RenderWorld renders the (empty) world to strips presented to the host
   // SDL buffer — symmetric, frame untouched.
 
   // Pass A: direct primitive draws mirroring kScript op-for-op. The wrappers
-  // record unconditionally now, so the text state changes mirror onto forkText
+  // record unconditionally now, so the text state changes mirror onto textState
   // exactly as the script's SetTextColor/SetTextSize/SetTextDatum calls do.
   gfx2d::Target tA = gfx2d::makeTarget(A.px.data(), (int16_t)kW, (int16_t)kH);
   gfx2d::fillScreen(tA, 0x0000);
@@ -148,27 +148,27 @@ TEST_CASE("lua recorder: direct draw vs band-clipped record/replay parity",
   gfx2d::drawFastVLine(tA, 280, 100, 80, 0x07FF);
   auto drawLive = [&](const char* s, int32_t x, int32_t y) {
     gfx2d::TextStyle st;
-    st.color = forkText.textcolor;
+    st.color = textState.textcolor;
     st.bgColor = st.color;
-    st.size = forkText.textsize;
-    st.datum = forkText.textdatum;
+    st.size = textState.textsize;
+    st.datum = textState.textdatum;
     gfx2d::gfxDrawString(tA, s, x, y, st);
   };
-  forkText.setTextColor(0x001F);
-  forkText.setTextSize(2);
-  forkText.setTextDatum(0);
+  textState.setTextColor(0x001F);
+  textState.setTextSize(2);
+  textState.setTextDatum(0);
   {
-    const int32_t lineH = forkText.fontHeight();
+    const int32_t lineH = textState.fontHeight();
     drawLive("hello", 20, 205);
     drawLive("world", 20, 205 + lineH);
   }
-  forkText.setTextColor(0xFFFF);
-  forkText.setTextSize(1);
-  forkText.setTextDatum(4);
+  textState.setTextColor(0xFFFF);
+  textState.setTextSize(1);
+  textState.setTextDatum(4);
   drawLive("MC", 160, 120);
   // RenderWorld(): the empty world's 3D pass is black in the strip loop.
-  forkText.setTextColor(0xF800);
-  forkText.setTextDatum(0);
+  textState.setTextColor(0xF800);
+  textState.setTextDatum(0);
   drawLive("HUD", 5, 5);
   gfx2d::fillRect(tA, 200, 5, 40, 12, 0x0000);
   gfx2d::drawRect(tA, 200, 5, 40, 12, 0xFFFF);
@@ -177,7 +177,7 @@ TEST_CASE("lua recorder: direct draw vs band-clipped record/replay parity",
   // strip-loop + OVER re-present order).
   REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
   gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
-  luaFramebuffer = luaDisplay = &forkText;
+  luaFramebuffer = luaDisplay = &textState;
   String err = lua_dostring(kScript, "lua-recorder-passB");
   REQUIRE(err.isEmpty());
 
@@ -202,10 +202,10 @@ TEST_CASE("lua recorder: Print/Println record a TEXT op at the cursor",
   luaResetLuaGamePath();
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
 
-  ForkTextGuard g;
+  TextStateGuard g;
   REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
   gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
-  luaFramebuffer = luaDisplay = &forkText;
+  luaFramebuffer = luaDisplay = &textState;
 
   REQUIRE(lua_dostring("SetCursor(3, 40)\nPrint(\"ab\")\nPrintln(\"cd\")",
                        "lua-recorder-print").isEmpty());
@@ -214,8 +214,8 @@ TEST_CASE("lua recorder: Print/Println record a TEXT op at the cursor",
   REQUIRE(rec.cmdCount >= 2);
   // Cursor advanced like the fork's write(): x by the string width, Println
   // wraps to the next line.
-  REQUIRE(forkText.getCursorX() == 0);
-  REQUIRE(forkText.getCursorY() == 40 + forkText.fontHeight());
+  REQUIRE(textState.getCursorX() == 0);
+  REQUIRE(textState.getCursorY() == 40 + textState.fontHeight());
 }
 
 TEST_CASE("lua recorder: sprite blit parity (plain/scaled/xform + offscreen target)",
@@ -256,7 +256,7 @@ TEST_CASE("lua recorder: sprite blit parity (plain/scaled/xform + offscreen targ
   // panel buffer at blit time (2D-only frame, no RenderWorld).
   REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
   gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
-  luaFramebuffer = luaDisplay = &forkText;
+  luaFramebuffer = luaDisplay = &textState;
   REQUIRE(lua_dostring(script, "lua-sprites").isEmpty());
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   REQUIRE(rec.cmdCount > 0);
@@ -317,7 +317,7 @@ TEST_CASE("lua recorder: native Mode7/Race op parity (full-frame + band-clipped)
   // the panel at blit time, and replayed band-clipped per 16px band.
   REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
   gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
-  luaFramebuffer = luaDisplay = &forkText;
+  luaFramebuffer = luaDisplay = &textState;
   REQUIRE(lua_dostring(script, "native").isEmpty());
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   REQUIRE(rec.cmdCount >= 3);

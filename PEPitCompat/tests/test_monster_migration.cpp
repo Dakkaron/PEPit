@@ -25,7 +25,7 @@
 #include "systemconfig.h"
 #include "test_helpers.h"
 
-extern ForkTextState* luaFramebuffer;  // not in gameLua.h; test_lua_game_frame does the same
+extern TextState* luaFramebuffer;  // not in gameLua.h; test_lua_game_frame does the same
 extern bool luaStrictMode;             // not in gameLua.h; initGames_lua sets it from the config
 
 namespace {
@@ -163,19 +163,19 @@ void seedNativeGame(const std::filesystem::path& root, const std::string& gameDi
   }
 }
 
-// forkText carries the production text state; save/restore keeps one test's
+// textState carries the production text state; save/restore keeps one test's
 // state from leaking into the next (mirrors test_lua_game_frame).
-struct ForkTextGuard {
-  ForkTextGuard() : saved(forkText) {
-    forkText.setTextColor(TFT_WHITE);
-    forkText.setTextSize(1);
-    forkText.setTextDatum(TL_DATUM);
-    forkText.setCursor(0, 0);
-    forkText.setFreeFont(&Font5x7Fixed);
+struct TextStateGuard {
+  TextStateGuard() : saved(textState) {
+    textState.setTextColor(TFT_WHITE);
+    textState.setTextSize(1);
+    textState.setTextDatum(TL_DATUM);
+    textState.setCursor(0, 0);
+    textState.setFreeFont(&Font5x7Fixed);
   }
-  ~ForkTextGuard() { forkText = saved; }
+  ~TextStateGuard() { textState = saved; }
 private:
-  ForkTextState saved;
+  TextState saved;
 };
 
 // initGames sets the process-global luaStrictMode from the migrated config;
@@ -362,10 +362,10 @@ TEST_CASE("converted monster game: init + one frame per lua path run without lua
   REQUIRE(migrateMonsterGame("/games/smokeGame/", &err) == true);
   REQUIRE(err.isEmpty());
 
-  ForkTextGuard g;
+  TextStateGuard g;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
-  luaDisplay = &forkText;
-  luaFramebuffer = &forkText;
+  luaDisplay = &textState;
+  luaFramebuffer = &textState;
   StrictModeGuard smg;
   String initErr;
   initGames("/games/smokeGame/", &initErr);
@@ -393,7 +393,7 @@ TEST_CASE("converted monster game: init + one frame per lua path run without lua
   blowData.cycleNumber = 1;
   blowData.totalTaskNumber = 2;
   String frameErr;
-  drawShortBlowGame(&forkText, &blowData, &frameErr);
+  drawShortBlowGame(&textState, &blowData, &frameErr);
   INFO("shortblow frame");
   REQUIRE(frameErr.isEmpty());
   // Ops gate: the draw wrappers discard lua_dofile's error string, so a
@@ -416,7 +416,7 @@ TEST_CASE("converted monster game: init + one frame per lua path run without lua
   blowData.cycleNumber = 1;
   blowData.totalTaskNumber = 2;
   String longErr;
-  drawLongBlowGame(&forkText, &blowData, &longErr);
+  drawLongBlowGame(&textState, &blowData, &longErr);
   INFO("longblow frame");
   REQUIRE(longErr.isEmpty());
   REQUIRE(gfx2d::gfx2dAppRecorder().cmdCount > 0);
@@ -430,13 +430,13 @@ TEST_CASE("converted monster game: init + one frame per lua path run without lua
   jumpData.cycleNumber = 1;
   jumpData.totalTaskNumber = 2;
   String trampErr;
-  drawTrampolineGame(&forkText, &jumpData, &trampErr);
+  drawTrampolineGame(&textState, &jumpData, &trampErr);
   INFO("trampoline frame");
   REQUIRE(trampErr.isEmpty());
   REQUIRE(gfx2d::gfx2dAppRecorder().cmdCount > 0);
 
   String menuErr;
-  REQUIRE(displayProgressionMenu(&forkText, &menuErr));
+  REQUIRE(displayProgressionMenu(&textState, &menuErr));
   INFO("progression menu frame");
   REQUIRE(menuErr.isEmpty());
 }

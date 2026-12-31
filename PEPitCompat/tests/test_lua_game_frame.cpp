@@ -45,7 +45,7 @@
 #include "systemconfig.h"
 #include "test_helpers.h"
 
-extern ForkTextState* luaFramebuffer;  // not in gameLua.h; test_lua_recorder does the same
+extern TextState* luaFramebuffer;  // not in gameLua.h; test_lua_recorder does the same
 
 namespace {
 
@@ -97,20 +97,20 @@ std::string makeIconBmp(int w, int h) {
   return s;
 }
 
-// forkText carries the production text state (initGfxHandler's white/size-1
+// textState carries the production text state (initGfxHandler's white/size-1
 // datum + the free font); save/restore keeps one test's state from leaking
 // into the next.
-struct ForkTextGuard {
-  ForkTextGuard() : saved(forkText) {
-    forkText.setTextColor(TFT_WHITE);
-    forkText.setTextSize(1);
-    forkText.setTextDatum(TL_DATUM);
-    forkText.setCursor(0, 0);
-    forkText.setFreeFont(&Font5x7Fixed);
+struct TextStateGuard {
+  TextStateGuard() : saved(textState) {
+    textState.setTextColor(TFT_WHITE);
+    textState.setTextSize(1);
+    textState.setTextDatum(TL_DATUM);
+    textState.setCursor(0, 0);
+    textState.setFreeFont(&Font5x7Fixed);
   }
-  ~ForkTextGuard() { forkText = saved; }
+  ~TextStateGuard() { textState = saved; }
 private:
-  ForkTextState saved;
+  TextState saved;
 };
 
 // RAII restore of the globals the tests mutate: a failed REQUIRE throws, so
@@ -292,12 +292,12 @@ TEST_CASE("drawPEPDisplay recorded frame (Lua game) == full-frame replay",
           "[lua-game][pep][parity]") {
   auto root = pepit_test::makeSdRoot("lua_game_pep");
   seedFixtures(root);
-  ForkTextGuard g;
+  TextStateGuard g;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   // Earlier tests may have left luaDisplay bound to a since-destroyed sprite;
-  // bind it to the fork text state (drawXXXGame_lua only binds when null).
-  luaDisplay = &forkText;
-  luaFramebuffer = &forkText;
+  // bind it to the text state (drawXXXGame_lua only binds when null).
+  luaDisplay = &textState;
+  luaFramebuffer = &textState;
   String err;
   initGames("/games/testgame/", &err);
   resetWorld3D();
@@ -325,21 +325,21 @@ TEST_CASE("drawPEPDisplay recorded frame (Lua game) == full-frame replay",
   bool compared = false;
   for (int attempt = 0; attempt < 64 && !compared; attempt++) {
     String gameErr;
-    drawInhalationBlowGame(&forkText, &blowData, &gameErr);
+    drawInhalationBlowGame(&textState, &blowData, &gameErr);
     REQUIRE(gameErr.isEmpty());
     gfx2d::Gfx2DRecorder& recA = gfx2d::gfx2dAppRecorder();
     REQUIRE(recA.pool != nullptr);
     REQUIRE(recA.cmdCount > 0);
-    drawProgressBar(&forkText, blowData.currentlyBlowing ? (100 * (blowData.ms - blowData.blowStartMs) / blowData.targetDurationMs) : 0, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y + 25, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
-    drawProgressBar(&forkText, blowData.pressure, 10, PRESSURE_BAR_X, PRESSURE_BAR_Y, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
-    forkText.setTextSize(2);
-    forkText.setCursor(PRESSURE_BAR_X + 40, PRESSURE_BAR_Y - 14);
-    printShaded(&forkText, String(blowData.blowCount));
-    forkText.setCursor(PRESSURE_BAR_X + 80, PRESSURE_BAR_Y - 14);
-    printShaded(&forkText, String(blowData.taskNumber) + "/" + String(blowData.cycleNumber));
+    drawProgressBar(&textState, blowData.currentlyBlowing ? (100 * (blowData.ms - blowData.blowStartMs) / blowData.targetDurationMs) : 0, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y + 25, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
+    drawProgressBar(&textState, blowData.pressure, 10, PRESSURE_BAR_X, PRESSURE_BAR_Y, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
+    textState.setTextSize(2);
+    textState.setCursor(PRESSURE_BAR_X + 40, PRESSURE_BAR_Y - 14);
+    printShaded(&textState, String(blowData.blowCount));
+    textState.setCursor(PRESSURE_BAR_X + 80, PRESSURE_BAR_Y - 14);
+    printShaded(&textState, String(blowData.taskNumber) + "/" + String(blowData.cycleNumber));
     // doSystemTasks below resets the datum; the recorded Fertig op snapshots
     // the script's datum + size 2, so the raw reference must restore them.
-    const uint8_t fertigDatum = forkText.getTextDatum();
+    const uint8_t fertigDatum = textState.getTextDatum();
     const uint32_t m0 = millis();
     doSystemTasks();
     std::vector<uint16_t> ref((size_t)kW * kH, 0);
@@ -357,7 +357,7 @@ TEST_CASE("drawPEPDisplay recorded frame (Lua game) == full-frame replay",
     }
     {
       gfx2d::TextStyle st;
-      st.color = forkText.textcolor;
+      st.color = textState.textcolor;
       st.bgColor = st.color;
       st.size = 2;
       st.datum = fertigDatum;
@@ -395,10 +395,10 @@ TEST_CASE("drawTrampolineDisplay recorded frame (Lua game) == full-frame replay"
           "[lua-game][trampoline][parity]") {
   auto root = pepit_test::makeSdRoot("lua_game_tramp");
   seedFixtures(root);
-  ForkTextGuard g;
+  TextStateGuard g;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
-  luaDisplay = &forkText;
-  luaFramebuffer = &forkText;
+  luaDisplay = &textState;
+  luaFramebuffer = &textState;
   String err;
   initGames("/games/testgame/", &err);
   resetWorld3D();
@@ -419,15 +419,15 @@ TEST_CASE("drawTrampolineDisplay recorded frame (Lua game) == full-frame replay"
   bool compared = false;
   for (int attempt = 0; attempt < 64 && !compared; attempt++) {
     String gameErr;
-    drawTrampolineGame(&forkText, &jumpData, &gameErr);
+    drawTrampolineGame(&textState, &jumpData, &gameErr);
     REQUIRE(gameErr.isEmpty());
     gfx2d::Gfx2DRecorder& recA = gfx2d::gfx2dAppRecorder();
     REQUIRE(recA.pool != nullptr);
     REQUIRE(recA.cmdCount > 0);
     // doSystemTasks below resets the datum; the recorded count-label op
     // snapshots the script's datum, so the raw reference must restore it.
-    const uint8_t labelDatum = forkText.getTextDatum();
-    drawProgressBar(&forkText, (100L * (jumpData.totalTime - jumpData.msLeft)) / jumpData.totalTime, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
+    const uint8_t labelDatum = textState.getTextDatum();
+    drawProgressBar(&textState, (100L * (jumpData.totalTime - jumpData.msLeft)) / jumpData.totalTime, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
     const uint32_t m0 = millis();
     doSystemTasks();
     std::vector<uint16_t> ref((size_t)kW * kH, 0);
@@ -435,7 +435,7 @@ TEST_CASE("drawTrampolineDisplay recorded frame (Lua game) == full-frame replay"
     gfx2d::gfxReplay(recA, refTarget, gfx2d::GFX2D_PASS_UNDER | gfx2d::GFX2D_PASS_OVER, 0);
     {
       gfx2d::TextStyle st;
-      st.color = forkText.textcolor;
+      st.color = textState.textcolor;
       st.bgColor = st.color;
       st.size = 2;
       st.datum = labelDatum;
@@ -443,8 +443,8 @@ TEST_CASE("drawTrampolineDisplay recorded frame (Lua game) == full-frame replay"
       gfx2d::gfxDrawString(refTarget, countLabel.c_str(),
                            PRESSURE_BAR_X + 20, PRESSURE_BAR_Y - 14, st);
     }
-    forkText.setCursor(100, 5);
-    forkText.setTextSize(3);
+    textState.setCursor(100, 5);
+    textState.setTextSize(3);
     int32_t secondsLeft = _max(0, jumpData.msLeft / 1000);
     // print() draws at the raw cursor ignoring datum and advances it by each
     // glyph's xAdvance (write()'s GFXFF branch — not textWidth's last-char
@@ -452,7 +452,7 @@ TEST_CASE("drawTrampolineDisplay recorded frame (Lua game) == full-frame replay"
     int32_t pieceX = 100;
     auto printPiece = [&](const char* s) {
       gfx2d::TextStyle st;
-      st.color = forkText.textcolor;
+      st.color = textState.textcolor;
       st.bgColor = st.color;
       st.size = 3;
       st.datum = L_BASELINE;
@@ -499,10 +499,10 @@ TEST_CASE("drawInhalationDisplay recorded frame (Lua game) == full-frame replay"
   // gets its own gate.
   auto root = pepit_test::makeSdRoot("lua_game_inhalation");
   seedFixtures(root);
-  ForkTextGuard g;
+  TextStateGuard g;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
-  luaDisplay = &forkText;
-  luaFramebuffer = &forkText;
+  luaDisplay = &textState;
+  luaFramebuffer = &textState;
   String err;
   initGames("/games/testgame/", &err);
   resetWorld3D();
@@ -528,18 +528,18 @@ TEST_CASE("drawInhalationDisplay recorded frame (Lua game) == full-frame replay"
   bool compared = false;
   for (int attempt = 0; attempt < 64 && !compared; attempt++) {
     String gameErr;
-    drawInhalationGame(&forkText, &blowData, &gameErr);
+    drawInhalationGame(&textState, &blowData, &gameErr);
     REQUIRE(gameErr.isEmpty());
     gfx2d::Gfx2DRecorder& recA = gfx2d::gfx2dAppRecorder();
     REQUIRE(recA.pool != nullptr);
     REQUIRE(recA.cmdCount > 0);
-    drawProgressBar(&forkText, 0, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y + 25, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
-    drawProgressBar(&forkText, blowData.pressure, 10, PRESSURE_BAR_X, PRESSURE_BAR_Y, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
-    forkText.setTextSize(2);
-    forkText.setCursor(PRESSURE_BAR_X + 40, PRESSURE_BAR_Y - 14);
-    printShaded(&forkText, String(blowData.blowCount));
-    forkText.setCursor(PRESSURE_BAR_X + 80, PRESSURE_BAR_Y - 14);
-    printShaded(&forkText, String(blowData.taskNumber));
+    drawProgressBar(&textState, 0, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y + 25, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
+    drawProgressBar(&textState, blowData.pressure, 10, PRESSURE_BAR_X, PRESSURE_BAR_Y, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
+    textState.setTextSize(2);
+    textState.setCursor(PRESSURE_BAR_X + 40, PRESSURE_BAR_Y - 14);
+    printShaded(&textState, String(blowData.blowCount));
+    textState.setCursor(PRESSURE_BAR_X + 80, PRESSURE_BAR_Y - 14);
+    printShaded(&textState, String(blowData.taskNumber));
     const uint32_t m0 = millis();
     doSystemTasks();
     std::vector<uint16_t> ref((size_t)kW * kH, 0);
@@ -572,13 +572,13 @@ TEST_CASE("displayProgressionMenu recorded frame (Lua game) == full-frame replay
           "[lua-game][progression][parity]") {
   auto root = pepit_test::makeSdRoot("lua_game_progmenu");
   seedProgMenuFixtures(root);
-  ForkTextGuard g;
+  TextStateGuard g;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   // Bind the Lua text state before initGames (the progression-menu dispatcher
   // only binds luaDisplay when it is null, and an earlier test may have left
   // it pointing elsewhere).
-  luaDisplay = &forkText;
-  luaFramebuffer = &forkText;
+  luaDisplay = &textState;
+  luaFramebuffer = &textState;
   String err;
   initGames("/games/testgame/", &err);
   resetWorld3D();
@@ -592,7 +592,7 @@ TEST_CASE("displayProgressionMenu recorded frame (Lua game) == full-frame replay
   bool compared = false;
   for (int attempt = 0; attempt < 64 && !compared; attempt++) {
     String menuErr;
-    REQUIRE(displayProgressionMenu(&forkText, &menuErr));
+    REQUIRE(displayProgressionMenu(&textState, &menuErr));
     REQUIRE(menuErr.isEmpty());
     gfx2d::Gfx2DRecorder& recA = gfx2d::gfx2dAppRecorder();
     REQUIRE(recA.pool != nullptr);
@@ -612,7 +612,7 @@ TEST_CASE("displayProgressionMenu recorded frame (Lua game) == full-frame replay
     std::memset(sdl_tft_buffer, 0xCD, (size_t)kW * kH * sizeof(uint16_t));
     REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
     String menuErr2;
-    REQUIRE(displayProgressionMenu(&forkText, &menuErr2));
+    REQUIRE(displayProgressionMenu(&textState, &menuErr2));
     REQUIRE(menuErr2.isEmpty());
     doSystemTasks();
     presentRecordedFrame3D();
@@ -640,10 +640,10 @@ TEST_CASE("displayWinScreen recorded frame (Lua game) == full-frame replay",
           "[lua-game][winscreen][parity]") {
   auto root = pepit_test::makeSdRoot("lua_game_winscreen");
   seedWinScreenFixtures(root);
-  ForkTextGuard g;
+  TextStateGuard g;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
-  luaDisplay = &forkText;
-  luaFramebuffer = &forkText;
+  luaDisplay = &textState;
+  luaFramebuffer = &textState;
   String err;
   initGames("/games/testgame/", &err);
   resetWorld3D();
@@ -657,7 +657,7 @@ TEST_CASE("displayWinScreen recorded frame (Lua game) == full-frame replay",
   bool compared = false;
   for (int attempt = 0; attempt < 64 && !compared; attempt++) {
     String winErr;
-    REQUIRE(displayWinScreen(&forkText, &winErr));
+    REQUIRE(displayWinScreen(&textState, &winErr));
     REQUIRE(winErr.isEmpty());
     gfx2d::Gfx2DRecorder& recA = gfx2d::gfx2dAppRecorder();
     REQUIRE(recA.pool != nullptr);
@@ -676,7 +676,7 @@ TEST_CASE("displayWinScreen recorded frame (Lua game) == full-frame replay",
     std::memset(sdl_tft_buffer, 0xCD, (size_t)kW * kH * sizeof(uint16_t));
     REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
     String winErr2;
-    REQUIRE(displayWinScreen(&forkText, &winErr2));
+    REQUIRE(displayWinScreen(&textState, &winErr2));
     REQUIRE(winErr2.isEmpty());
     doSystemTasks();
     presentRecordedFrame3D();

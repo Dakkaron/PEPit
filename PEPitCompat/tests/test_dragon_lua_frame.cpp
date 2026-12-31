@@ -55,7 +55,7 @@
 #include "systemconfig.h"
 #include "test_helpers.h"
 
-extern ForkTextState* luaFramebuffer;
+extern TextState* luaFramebuffer;
 
 namespace {
 
@@ -159,19 +159,19 @@ std::string readFile(const std::filesystem::path& p) {
                      std::istreambuf_iterator<char>());
 }
 
-// forkText save/restore (same pattern as test_lua_game_frame.cpp): the game
+// textState save/restore (same pattern as test_lua_game_frame.cpp): the game
 // mutates text state every frame; keep it from leaking into later cases.
-struct ForkTextGuard {
-  ForkTextGuard() : saved(forkText) {
-    forkText.setTextColor(TFT_WHITE);
-    forkText.setTextSize(1);
-    forkText.setTextDatum(TL_DATUM);
-    forkText.setCursor(0, 0);
-    forkText.setFreeFont(&Font5x7Fixed);
+struct TextStateGuard {
+  TextStateGuard() : saved(textState) {
+    textState.setTextColor(TFT_WHITE);
+    textState.setTextSize(1);
+    textState.setTextDatum(TL_DATUM);
+    textState.setCursor(0, 0);
+    textState.setFreeFont(&Font5x7Fixed);
   }
-  ~ForkTextGuard() { forkText = saved; }
+  ~TextStateGuard() { textState = saved; }
 private:
-  ForkTextState saved;
+  TextState saved;
 };
 
 // Recursive copy of the dragon game tree into the SD fixture root.
@@ -219,10 +219,10 @@ TEST_CASE("dragon lua frame harness: real game runs N frames (profiling)",
   auto root = pepit_test::makeSdRoot("dragon_lua_frame");
   seedDragonTree(root);
 
-  ForkTextGuard g;
+  TextStateGuard g;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
-  luaDisplay = &forkText;
-  luaFramebuffer = &forkText;
+  luaDisplay = &textState;
+  luaFramebuffer = &textState;
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
   DragonStateGuard sg;
@@ -249,7 +249,7 @@ TEST_CASE("dragon lua frame harness: real game runs N frames (profiling)",
     for (int f = 0; f < n; f++) {
       blowData.ms = startMs + (uint32_t)f * 80;  // ~12.5 fps cadence
       blowData.blowStartMs = blowData.ms;
-      drawShortBlowGame(&forkText, &blowData, &frameErr);
+      drawShortBlowGame(&textState, &blowData, &frameErr);
       if (!frameErr.isEmpty()) {
         INFO("frame " << f << " error: " << frameErr.c_str());
         REQUIRE(frameErr.isEmpty());
@@ -281,7 +281,7 @@ TEST_CASE("dragon lua frame harness: real game runs N frames (profiling)",
     for (int f = 0; f < 40; f++) {
       werr = lua_dostring("px = px + 25", "walk");
       blowData.ms = 700000 + (uint32_t)f * 80;
-      drawShortBlowGame(&forkText, &blowData, &werr);
+      drawShortBlowGame(&textState, &blowData, &werr);
       if (!werr.isEmpty()) {
         INFO("walk frame " << f << " error: " << werr.c_str());
         REQUIRE(werr.isEmpty());

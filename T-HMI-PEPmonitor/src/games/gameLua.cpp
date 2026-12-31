@@ -12,19 +12,13 @@
 static String luaGamePath;
 lua_State* luaState;
 
-ForkTextState* luaFramebuffer = nullptr;
-ForkTextState* luaDisplay = nullptr;
+TextState* luaFramebuffer = nullptr;
+TextState* luaDisplay = nullptr;
 bool luaProgressionMenuRunning;
 bool luaWinScreenRunning;
 bool luaStrictMode = false;
 bool luaCacheGameCode = false;
 static GameConfig gameConfig;
-
-/* Recorder mode: games record their 2D frame into the gfx2d app recorder
- * instead of drawing directly; engine3d replays UNDER inside its strip loop
- * and blitWorld3DFrame3D re-presents the OVER bands. Recording is
- * unconditional for Lua game frames; offscreen sprite targets still draw
- * immediately (they are not part of the frame stream). */
 
 /* Frame-order layer mapping (spec 4.6): the Lua API has no layer argument,
  * so 2D recorded before RenderWorld() is UNDER (below the 3D world), after
@@ -522,8 +516,6 @@ static int lua_wrapper_drawSprite(lua_State* luaState) {
   int32_t maskingColor = spriteMetadata[handle].maskingColor;
   flags |= TRANSP_MASK;
   if (!gLuaOffscreen) {
-    // Mirror the immediate dispatch below one-for-one into recorder ops; the
-    // gfx2d blit kernels are golden-proven ports of these drawSprite paths.
     gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
     uint8_t layer = luaGfxLayer();
     if (frame < 0) {
@@ -883,17 +875,15 @@ static void walkPrintCursor(const String& s, int32_t* cx, int32_t* cy) {
   *cx += tw;
 }
 
-// Immediate counterpart of recordTextLines for the offscreen sprite target:
-// one L_BASELINE gfxDrawString per '\n'-separated line — line 0 at (x, y),
-// later lines at x=0 with y advanced by size * font yAdvance — so the sprite
-// gets the same layout the recorder would replay.
+// Immediate offscreen counterpart of recordTextLines — identical per-line
+// layout, so sprite-target draws match screen draws.
 static void luaPrintDrawLines(const String& s, int32_t x, int32_t y) {
   gfx2d::TextStyle style;
   style.color = luaDisplay->textcolor;
   style.bgColor = luaDisplay->textcolor;
   style.size = luaDisplay->textsize;
   style.datum = L_BASELINE;
-  const int32_t advance = (int32_t)luaDisplay->textsize * (forkText.font ? forkText.font->yAdvance : 8);
+  const int32_t advance = (int32_t)luaDisplay->textsize * (textState.font ? textState.font->yAdvance : 8);
   const int32_t len = s.length();
   int32_t lineStart = 0;
   int32_t line = 0;
@@ -1612,9 +1602,8 @@ static int lua_wrapper_hideBillboard(lua_State* luaState) {
 
 static int lua_wrapper_renderWorld(lua_State* luaState) {
   gLuaWorld3DRendered = true;
-  // Recorder mode: update now, defer the strip loop to frame end
-  // (blitWorld3DFrame3D) so OVER ops recorded after this call also
-  // composite into the strips (spec 4.1).
+  // Update now, defer presentation to frame end so OVER draws after
+  // RenderWorld() also composite into the strips (spec 4.1).
   updateWorld3D();
   deferWorld3DFrame3D();
   return 0;
@@ -1938,7 +1927,7 @@ void luaResetBlowJumpTiming() {
 
 void luaResetLuaGamePath() { luaGamePath = ""; }
 
-void drawShortBlowGame_lua(ForkTextState* display, BlowData* blowData, String* errorMessage) {
+void drawShortBlowGame_lua(TextState* display, BlowData* blowData, String* errorMessage) {
   luaFrameStart();
   luaFramebuffer = display;
   if (luaDisplay == nullptr) {
@@ -1948,7 +1937,7 @@ void drawShortBlowGame_lua(ForkTextState* display, BlowData* blowData, String* e
   runTimedGameScript(luaGamePath + gameConfig.pepShortScriptPath);
 }
 
-void drawLongBlowGame_lua(ForkTextState* display, BlowData* blowData, String* errorMessage) {
+void drawLongBlowGame_lua(TextState* display, BlowData* blowData, String* errorMessage) {
   luaFrameStart();
   luaFramebuffer = display;
   if (luaDisplay == nullptr) {
@@ -1958,7 +1947,7 @@ void drawLongBlowGame_lua(ForkTextState* display, BlowData* blowData, String* er
   runTimedGameScript(luaGamePath + gameConfig.pepLongScriptPath);
 }
 
-void drawEqualBlowGame_lua(ForkTextState* display, BlowData* blowData, String* errorMessage) {
+void drawEqualBlowGame_lua(TextState* display, BlowData* blowData, String* errorMessage) {
   luaFrameStart();
   luaFramebuffer = display;
   if (luaDisplay == nullptr) {
@@ -1968,7 +1957,7 @@ void drawEqualBlowGame_lua(ForkTextState* display, BlowData* blowData, String* e
   runTimedGameScript(luaGamePath + gameConfig.pepEqualScriptPath);
 }
 
-void drawTrampolineGame_lua(ForkTextState* display, JumpData* jumpData, String* errorMessage) {
+void drawTrampolineGame_lua(TextState* display, JumpData* jumpData, String* errorMessage) {
   luaFrameStart();
   luaFramebuffer = display;
   if (luaDisplay == nullptr) {
@@ -1978,7 +1967,7 @@ void drawTrampolineGame_lua(ForkTextState* display, JumpData* jumpData, String* 
   runTimedGameScript(luaGamePath + gameConfig.trampolineScriptPath);
 }
 
-void drawInhalationGame_lua(ForkTextState* display, BlowData* blowData, String* errorMessage) {
+void drawInhalationGame_lua(TextState* display, BlowData* blowData, String* errorMessage) {
   luaFrameStart();
   luaFramebuffer = display;
   if (luaDisplay == nullptr) {
@@ -1988,7 +1977,7 @@ void drawInhalationGame_lua(ForkTextState* display, BlowData* blowData, String* 
   runTimedGameScript(luaGamePath + gameConfig.inhalationScriptPath);
 }
 
-void drawInhalationBlowGame_lua(ForkTextState* display, BlowData* blowData, String* errorMessage) {
+void drawInhalationBlowGame_lua(TextState* display, BlowData* blowData, String* errorMessage) {
   luaFrameStart();
   luaFramebuffer = display;
   if (luaDisplay == nullptr) {
@@ -1998,7 +1987,7 @@ void drawInhalationBlowGame_lua(ForkTextState* display, BlowData* blowData, Stri
   runTimedGameScript(luaGamePath + gameConfig.inhalationPepScriptPath);
 }
 
-bool displayProgressionMenu_lua(ForkTextState* display, String *errorMessage) {
+bool displayProgressionMenu_lua(TextState* display, String *errorMessage) {
   luaProgressionMenuRunning = true;
   luaFrameStart();
   luaFramebuffer = display;
@@ -2023,7 +2012,7 @@ void endGame_lua(String *errorMessage) {
   Serial.println(ESP.getFreeHeap());
 }
 
-bool displayWinScreen_lua(ForkTextState* display, String *errorMessage) {
+bool displayWinScreen_lua(TextState* display, String *errorMessage) {
   if (gameConfig.winScreenScriptPath.isEmpty()) {
     Serial.println("No win screen script defined, skipping...");
     luaWinScreenRunning = false;
