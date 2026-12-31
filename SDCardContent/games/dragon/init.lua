@@ -293,7 +293,7 @@ function makeCell(cx, cz)
   if recCount > recMax then
     recMax = recCount
   end
-  if kind > 0 then
+  if kind > 0 and DEBUG then
     SerialPrintln(string.format("dragon cell: cx=%d cz=%d kind=%d x=%.2f z=%.2f", cx, cz, kind, x, z))
   end
   return rec
