@@ -12,21 +12,22 @@
 #define TFT_YELLOW 0xFFE0
 #define TFT_WHITE  0xFFFF
 
-#define TL_DATUM 0
-#define TC_DATUM 1
-#define TR_DATUM 2
-#define ML_DATUM 3
-#define CL_DATUM 3
-#define MC_DATUM 4
-#define CC_DATUM 4
-#define MR_DATUM 5
-#define CR_DATUM 5
-#define BL_DATUM 6
-#define BC_DATUM 7
-#define BR_DATUM 8
-#define L_BASELINE  9 // the line the 'A' character would sit on
-#define C_BASELINE 10
-#define R_BASELINE 11
+// Text datum codes — gfx2d's datum argument takes these values.
+#define TL_DATUM 0 // Top left (default)
+#define TC_DATUM 1 // Top centre
+#define TR_DATUM 2 // Top right
+#define ML_DATUM 3 // Middle left
+#define CL_DATUM 3 // Centre left, same as above
+#define MC_DATUM 4 // Middle centre
+#define CC_DATUM 4 // Centre centre, same as above
+#define MR_DATUM 5 // Middle right
+#define CR_DATUM 5 // Centre right, same as above
+#define BL_DATUM 6 // Bottom left
+#define BC_DATUM 7 // Bottom centre
+#define BR_DATUM 8 // Bottom right
+#define L_BASELINE  9 // Left character baseline (Line the 'A' character would sit on)
+#define C_BASELINE 10 // Centre character baseline
+#define R_BASELINE 11 // Right character baseline
 
 struct GfxContext {
   uint16_t textcolor = 0xFFFF;

@@ -2,5 +2,5 @@ Game `.lua` under `SDCardContent/games/` and `WIPSDCardContent/games/` is parsed
 
 ## Comments (all code, not just Lua)
 
-- A comment must explain WHY, not WHAT. Delete comments that restate what the adjacent code already shows (unit/field labels, return-value paraphrases, "round to nearest ..." translations of a bit mask).
+- A comment must explain WHY, not WHAT. Delete comments that restate what the adjacent code already shows (unit/field labels, return-value paraphrases, "round to nearest ..." translations of a bit mask). Exception: short trailing meaning labels on numeric code tables whose numbers are opaque (e.g. the datum codes in `gfxHandler.hpp`) are welcome.
 - Never document the functionality of functions, objects, modules, or features that belong to other code segments — such documentation belongs to the owning module or to `docs/`. A comment may cite another module only as the reason for a decision in the code it sits in.
