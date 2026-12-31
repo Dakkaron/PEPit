@@ -42,7 +42,7 @@ SetMeshEmissive(meshHandle, r, g, b)  -- additive self-light, default 0,0,0; an 
 SetMeshTexture(meshHandle, textureHandle)  -- textureHandle -1 disables texture
 SetMeshFlipped(meshHandle, flipped)        -- flip winding for mirrored models
 SetMeshNormalTexture(meshHandle, textureHandle)  -- normal map, must be the same
-                                   -- size as the mesh's diffuse texture; -1 removes it.
+                                   -- size as the mesh's diffuse texture (mismatch ignored); -1 removes it.
                                    -- Texels are 16-bit BMP RGB565 holding the normal
                                    -- biased by (15, 31, 31) with unit length 16/32/16,
                                    -- so a flat surface is the texel (15, 31, 31)
@@ -66,7 +66,7 @@ CreatePlane(textureHandle, keyColor, lit, verts)  -- entity handle; textureHandl
                                     -- = flat entity color, keyColor -1 = no keying,
                                     -- lit defaults to 1, verts defaults to 48
 SetPlaneNormalTexture(planeHandle, textureHandle)  -- normal map, same size as the
-                                    -- plane's diffuse texture; -1 removes it
+                                    -- plane's diffuse texture (mismatch ignored); -1 removes it
 FreeEntity(entityHandle)
 MoveEntity(entityHandle, x, y, z)  -- translate along the entity's own rotated axes
 PositionEntity(entityHandle, x, y, z)
@@ -111,28 +111,18 @@ SetLightCone(lightHandle, innerAngle, outerAngle) -- spot cone in degrees
 SetLightColor(lightHandle, r, g, b)     -- change a light's colour after creation
 SetLightRange(lightHandle, range)       -- change reach; range 0 = infinite
 
--- Shading: how light is sampled on a surface. VERTEXSHADING evaluates every
--- light at each vertex/quad centre (the original pipeline). HYBRIDSHADING
--- samples every light at the quad's corners and interpolates the light sum
--- across the face (Gouraud), while taking the surface normal per pixel from a
--- normal map. PERPIXELSHADING computes distance, attenuation, cone and normal
--- per pixel. GRIDSHADING evaluates every light once per frame on a coarse
--- screen-space grid (one sample per ShadingGridSize x ShadingGridSize pixel
--- block, nearest depth wins) and blends the four nearest samples per pixel.
--- Samples measure the light as a direction field before the normal map, so a
--- map is still applied per pixel on top of the blended field. Lighting detail
--- then follows screen area instead of tessellation, so meshes can be
--- simplified without losing the light gradients. HYBRIDSHADING needs a
--- normal map matching the diffuse texture's size; PERPIXELSHADING and
--- GRIDSHADING need only a textured, lit surface. All three run in fixed point,
--- so their result matches the float model within a quantum rather than bit
--- for bit.
-SetShadingMode(mode)                    -- world default: VERTEXSHADING (default),
-                                        -- HYBRIDSHADING, PERPIXELSHADING or GRIDSHADING
+-- Shading: how light is sampled on a surface. VERTEXSHADING (default)
+-- evaluates every light per vertex/quad centre — lighting detail follows
+-- tessellation. PERPIXELSHADING evaluates distance, attenuation, cone and
+-- normal per pixel, so detail follows screen area and meshes can be
+-- simplified without losing light gradients; it applies to textured mesh
+-- entities and lit textured planes, everything else stays on the vertex
+-- pipeline. Normal maps are applied per pixel under PERPIXELSHADING (see
+-- SetMeshNormalTexture) and skipped by VERTEXSHADING.
+SetShadingMode(mode)                    -- world default: VERTEXSHADING (default)
+                                        -- or PERPIXELSHADING
 GetShadingMode()                        -- the world default
 SetEntityShadingMode(entityHandle, mode) -- per-entity override; -1 inherits the world default
-SetShadingGridSize(pixels)              -- GRIDSHADING cell size, 3..32 (default 5)
-GetShadingGridSize()                    -- the current cell size
 
 -- Billboards: camera-facing quads for particles and effects, 64 slots. Their
 -- normal always faces the camera, so Rotate/Turn spin the image in the screen
@@ -181,17 +171,17 @@ See the in-development 3ddemo game (`WIPSDCardContent/games/3ddemo`, not committ
 
 ## Limits & Performance Notes
 
-All limits are per game frame unless stated otherwise. Calls that hit a cap
-return -1; budget overruns fail silently instead, so watch the symptoms.
+Object caps are live totals until freed; the drawing budget and the
+texture-cache notes are per frame. Creation calls that hit a cap return -1.
 
 ### 2D drawing budget
 
 Every 2D call a game makes (rects, circles, text, sprite blits, mode7) is
 recorded into the frame's command stream and presented at frame end:
 
-- **4096 draw commands per frame.** Commands beyond the cap are dropped
-  silently — the frame just loses the draws. The system HUD chrome records
-  into the same budget as the game.
+- **4096 draw commands per frame.** Commands beyond the cap are dropped —
+  the frame just loses the draws; the firmware logs the per-frame drop count
+  to serial. The system HUD chrome records into the same budget as the game.
 - The command stream also carries a byte pool (96 KB in current builds) and
   a separate **16 KB string pool**: every DrawString copies its text, so a
   text-heavy HUD can exhaust the string pool before the command count.
@@ -221,15 +211,15 @@ Raster reads textures through a small internal-RAM cache:
   PSRAM, which costs tens of cycles per fetch instead of one or two. Keep
   texture-heavy meshes small or accept the slowdown.
 - More than 12 hot textures means cache misses every frame.
-- **Any sprite or texture load flushes the cache.** Load all assets during
-  game init; loading mid-play costs the current frame's cache hits.
+- **Every 3D texture load flushes the cache** (LoadTexture, and the material
+  map LoadMesh applies automatically). Load all assets during game init; a
+  load mid-play costs that frame's cache hits.
 
 ### Shading cost
 
-- VERTEXSHADING evaluates every light per vertex, HYBRIDSHADING per face
-  corner, **PERPIXELSHADING per pixel** — the most expensive mode, scaling
-  with light count × screen area. GRIDSHADING evaluates lights once per
-  screen grid cell and is far cheaper; it trades precision for speed.
-- A normal map adds a second texture fetch per pixel on top of whichever
-  mode runs, and must match its diffuse texture's size exactly.
+- VERTEXSHADING evaluates every light per vertex/quad centre — cheapest;
+  detail follows tessellation. **PERPIXELSHADING evaluates every light per
+  pixel** — the expensive mode, scaling with light count × screen area.
+- A normal map adds a second texture fetch per pixel under PERPIXELSHADING;
+  a map sized differently from its diffuse texture is ignored.
 
