@@ -52,6 +52,11 @@ void recordTouchCalibrationDoneFrame(uint16_t textColor) {
 }
 
 void runTouchCalibration() {
+  // OneButton fires the long-press-stop handler before its reset(), so a
+  // re-entrant buttonUsr.tick() would re-fire this handler — and the
+  // doSystemTasks() below tick it. Detach first (power_off's pattern);
+  // calibration ends in esp_restart(), nothing needs the handler back.
+  buttonUsr.attachLongPressStop(nullptr);
   gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
   const uint16_t textColor = gfxContext.textcolor;
 
