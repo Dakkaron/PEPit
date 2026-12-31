@@ -200,5 +200,9 @@ bool isTapInZone(int32_t x, int32_t y, int32_t w, int32_t h) {
   if (touchedLastFrame) {
     return false;
   }
-  return isTouchInZone(x, y, w, h);
+  if (!isTouchInZone(x, y, w, h)) {
+    return false;
+  }
+  touchedLastFrame = true;
+  return true;
 }

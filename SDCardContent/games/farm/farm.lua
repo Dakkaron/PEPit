@@ -30,7 +30,7 @@ if GameMode == GAME_MODE_OVERVIEW then
 
     local joystickX, joystickY = GetJoystickXY()
     local overviewJoyBtn = GetJoystickButton()
-    if (IsTapInZone(0, 96, 111, 38) or (JoystickSelection==0 and overviewJoyBtn and not FieldJoyWas)) and Energy >= 0.2 then --Berrypicking
+    if (IsTapInZone(0, 96, 111, 38) or (JoystickSelection==0 and overviewJoyBtn and not FieldJoyWas)) and Energy >= 0.2 then
         Energy = Energy - 0.2
         ShowEarningSpriteUntil = Ms + 2000
         ShowEarningSprite = SBerry
@@ -41,7 +41,7 @@ if GameMode == GAME_MODE_OVERVIEW then
         ShowEarningSpriteFrame = -1
         ShowEarningsText = "+€10"
         Money = Money + 10
-    elseif (IsTapInZone(175, 145, 146, 35) or (JoystickSelection==1 and overviewJoyBtn and not FieldJoyWas)) and Energy >= 0.2 then --Fishing
+    elseif (IsTapInZone(175, 145, 146, 35) or (JoystickSelection==1 and overviewJoyBtn and not FieldJoyWas)) and Energy >= 0.2 then
         Energy = Energy - 0.2
         ShowEarningSpriteUntil = Ms + 2000
         ShowEarningSpriteX = 175
@@ -70,7 +70,7 @@ if GameMode == GAME_MODE_OVERVIEW then
             ShowEarningsText = "+€30"
             Money = Money + 30
         end
-    elseif IsTapInZone(0, 79, 170, 17) or IsTapInZone(110, 79, 60, 34) or (JoystickSelection==2 and overviewJoyBtn and not FieldJoyWas) then --Field
+    elseif IsTapInZone(0, 79, 170, 17) or IsTapInZone(110, 79, 60, 34) or (JoystickSelection==2 and overviewJoyBtn and not FieldJoyWas) then
         GameMode = GAME_MODE_FIELD
         fieldItemSelection = 0
     end
@@ -205,13 +205,13 @@ elseif GameMode == GAME_MODE_FIELD then
         LastFieldGridUpdateX = -1
         LastFieldGridUpdateY = -1
     end
-    if IsTapInZone(287, 20, 35, 29) then
+    if IsTouchInZone(287, 20, 35, 29) then
         fieldItemSelection = FIELD_ITEM_SELECTION_PLOW
-    elseif IsTapInZone(287, 60, 35, 26) then
+    elseif IsTouchInZone(287, 60, 35, 26) then
         fieldItemSelection = FIELD_ITEM_SELECTION_WATERING_CAN
-    elseif IsTapInZone(287, 100, 35, 26) then
+    elseif IsTouchInZone(287, 100, 35, 26) then
         fieldItemSelection = FIELD_ITEM_SELECTION_SEEDBAG
-    elseif IsTapInZone(278, 190, 40, 225) then
+    elseif IsTouchInZone(278, 190, 40, 225) then
         GameMode = GAME_MODE_OVERVIEW
     elseif IsTouchInZone(22, 10, 274, 130) and Energy >= FIELD_ACTION_ENERGY then
         local touchX = GetTouchX()
