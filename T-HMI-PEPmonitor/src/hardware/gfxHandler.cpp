@@ -1,5 +1,6 @@
 #include "gfxHandler.hpp"
 #include <vector>
+#include <math.h>
 #include "hardware/touchHandler.h"
 #include "hardware/sdHandler.h"
 #include "hardware/serialHandler.h"
@@ -42,18 +43,62 @@ void initGfxHandler() {
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)MYFONT5x7);
 }
 
+// Time-bar burst state: non-static so the [gfx][progressbar] test can
+// extern-declare and drive it (mirroring the calibration seams).
+bool gTimeBarBurstArmed = true;
+uint32_t gTimeBarBurstStartMs = 0;
+static const uint32_t kTimeBarBurstMs = 320;
+
+static void drawTimeBarBurst(gfx2d::Gfx2DRecorder& rec, int32_t x, int32_t y,
+                             int32_t w, int32_t h, uint32_t nowMs) {
+  uint32_t age = nowMs - gTimeBarBurstStartMs;
+  if (age >= kTimeBarBurstMs) {
+    gTimeBarBurstStartMs = 0;
+    return;
+  }
+  const int32_t phase = (int32_t)(age * 4 / kTimeBarBurstMs);  // 0..3
+  static const uint32_t kColors[4] = {TFT_WHITE, TFT_YELLOW, TFT_ORANGE, TFT_ORANGE};
+  static const int32_t kAnglesDeg[7] = {0, 30, -30, 60, -60, 90, -90};
+  const int32_t cx = x + w;
+  const int32_t cy = y + h / 2;
+  const int32_t len = 3 + 3 * phase;
+  for (int32_t a : kAnglesDeg) {
+    const float rad = a * 0.017453292519943295f;
+    gfx2d::gfxRecLine(rec, gfx2d::GFX2D_LAYER_OVER, cx, cy,
+                      cx + (int32_t)(cosf(rad) * len),
+                      cy + (int32_t)(sinf(rad) * len), kColors[phase]);
+  }
+  if (phase < 2) {
+    gfx2d::gfxRecFCircle(rec, gfx2d::GFX2D_LAYER_OVER, cx, cy, 3 - phase, kColors[phase]);
+  }
+}
+
 static void drawProgressBarCommon(GfxContext* display, uint16_t percent, uint16_t greenOffset, int16_t x, int16_t y, int16_t w, int16_t h) {
   uint16_t fillWidth = (w * percent) / 100;
   uint16_t color;
-  uint16_t percentOffset = abs(100-percent);
-  if (percentOffset < greenOffset) {
-    color = TFT_GREEN;
-  } else if (percentOffset < 25) {
-    color = TFT_YELLOW;
-  } else if (percentOffset < 45) {
-    color = TFT_ORANGE;
+  if (greenOffset == 0) {
+    // greenOffset 0 marks the time bars: red until the target is reached,
+    // green from then on (no intermediate bands). Crossing 100% fires the
+    // spark burst once; any below-100 call re-arms it for the next task.
+    color = percent >= 100 ? TFT_GREEN : TFT_RED;
+    if (percent < 100) {
+      gTimeBarBurstArmed = true;
+      gTimeBarBurstStartMs = 0;
+    } else if (gTimeBarBurstArmed) {
+      gTimeBarBurstArmed = false;
+      gTimeBarBurstStartMs = millis();
+    }
   } else {
-    color = TFT_RED;
+    uint16_t percentOffset = abs(100-percent);
+    if (percentOffset < greenOffset) {
+      color = TFT_GREEN;
+    } else if (percentOffset < 25) {
+      color = TFT_YELLOW;
+    } else if (percentOffset < 45) {
+      color = TFT_ORANGE;
+    } else {
+      color = TFT_RED;
+    }
   }
   // The bar records OVER (it paints over the game/3D frame). The claim is
   // skipped — the coverage mask is inert in strip mode. fillWidth < 2 records
@@ -62,6 +107,9 @@ static void drawProgressBarCommon(GfxContext* display, uint16_t percent, uint16_
   gfx2d::gfxRecDrawRect(rec, gfx2d::GFX2D_LAYER_OVER, x, y, w, h, TFT_WHITE);
   gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, x + 1, y + 1,
                         (int32_t)fillWidth - 2, h - 2, color);
+  if (greenOffset == 0 && gTimeBarBurstStartMs != 0) {
+    drawTimeBarBurst(rec, x, y, w, h, millis());
+  }
 }
 
 void drawProgressBar(GfxContext* display, uint16_t percent, uint16_t greenOffset, int16_t x, int16_t y, int16_t w, int16_t h) {

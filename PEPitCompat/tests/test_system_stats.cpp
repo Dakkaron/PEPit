@@ -647,14 +647,19 @@ TEST_CASE("drawProgressBar: unclamped overshoot fill + zero-percent drop == refe
   REQUIRE(sdl_tft_buffer != nullptr);
   REQUIRE(gfx2d::gfx2dAppRecorderAttach(16 * 1024, 4 * 1024));
 
+  // Disarm the time-bar burst seam: this test gates fill geometry, not sparks.
+  extern bool gTimeBarBurstArmed;
+  gTimeBarBurstArmed = false;
+
   const int16_t x = 20, y1 = 60, y2 = 120, w = 180, h = 12;
   // Reference: the same unclamped geometry drawn directly (the kernels are
   // golden-pinned; this gates the wiring). percent 150 -> fillWidth 270,
-  // color red (|100-150| >= 45); percent 0 -> fillWidth 0 -> fill dropped.
+  // color green (greenOffset 0 = time bar: >= 100% is green); percent 0 ->
+  // fillWidth 0 -> fill dropped.
   std::vector<uint16_t> ref((size_t)kStatsW * kStatsH, 0);
   gfx2d::Target tA = gfx2d::makeTarget(ref.data(), (int16_t)kStatsW, (int16_t)kStatsH);
   gfx2d::drawRect(tA, x, y1, w, h, TFT_WHITE);
-  gfx2d::fillRect(tA, x + 1, y1 + 1, (int32_t)((w * 150) / 100) - 2, h - 2, TFT_RED);
+  gfx2d::fillRect(tA, x + 1, y1 + 1, (int32_t)((w * 150) / 100) - 2, h - 2, TFT_GREEN);
   gfx2d::drawRect(tA, x, y2, w, h, TFT_WHITE);
   {
     gfx2d::TextStyle st;
@@ -697,6 +702,61 @@ TEST_CASE("drawProgressBar: unclamped overshoot fill + zero-percent drop == refe
   // The overshoot really painted past the frame box (x+w = 200): column 250
   // inside bar 1 holds the fill color, not the panel black.
   REQUIRE(sdl_tft_buffer[(size_t)(y1 + 5) * kStatsW + 250] != 0x0000);
+
+  gfx2d::gfx2dAppRecorderRelease();
+}
+
+TEST_CASE("drawProgressBar: time-bar burst fires at the 100% crossing and expires",
+          "[gfx][progressbar]") {
+  auto root = pepit_test::makeSdRoot("progressbar_burst");
+  seedStatsFixtures(root);
+  GfxContextGuard g;
+  gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
+  initSDLBuffer();
+  REQUIRE(sdl_tft_buffer != nullptr);
+  REQUIRE(gfx2d::gfx2dAppRecorderAttach(16 * 1024, 4 * 1024));
+
+  extern bool gTimeBarBurstArmed;
+  extern uint32_t gTimeBarBurstStartMs;
+  const int16_t x = 20, y = 60, w = 180, h = 12;
+  // Spark zone: just outside the frame's right edge, where the burst lines land.
+  const int32_t zx0 = x + w + 1, zx1 = x + w + 16;
+  const int32_t zy0 = y - 10, zy1 = y + h + 10;
+  auto sparkPixels = [&]() {
+    int32_t n = 0;
+    for (int32_t yy = zy0; yy <= zy1; yy++) {
+      for (int32_t xx = zx0; xx <= zx1; xx++) {
+        if (sdl_tft_buffer[(size_t)yy * kStatsW + xx] != 0x0000) n++;
+      }
+    }
+    return n;
+  };
+  auto drawFrame = [&](uint16_t percent) {
+    std::memset(sdl_tft_buffer, 0, (size_t)kStatsW * kStatsH * sizeof(uint16_t));
+    gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
+    drawProgressBar(&gfxContext, percent, 0, x, y, w, h);
+    presentRecordedFrame3D();
+  };
+
+  gTimeBarBurstArmed = true;
+  gTimeBarBurstStartMs = 0;
+  drawFrame(50);
+  REQUIRE(gTimeBarBurstArmed);
+  REQUIRE(gTimeBarBurstStartMs == 0);
+  REQUIRE(sparkPixels() == 0);
+
+  // 100% (not above): the trigger is >= 100, and at exactly 100 the fill
+  // stays inside the frame — any pixel in the spark zone is a spark.
+  drawFrame(100);
+  REQUIRE(!gTimeBarBurstArmed);
+  REQUIRE(gTimeBarBurstStartMs != 0);
+  REQUIRE(sparkPixels() > 0);
+
+  // Expired burst: the renderer clears the state and paints nothing.
+  gTimeBarBurstStartMs = millis() - 1000;
+  drawFrame(100);
+  REQUIRE(gTimeBarBurstStartMs == 0);
+  REQUIRE(sparkPixels() == 0);
 
   gfx2d::gfx2dAppRecorderRelease();
 }
