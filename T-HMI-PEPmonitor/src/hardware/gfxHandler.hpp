@@ -37,7 +37,7 @@
 // Text rendering state (color/size/datum/cursor/font) the display helpers
 // draw with; setter names and metrics mirror the fork's free-font path
 // (golden-proven against gfx2d's gfxTextWidth).
-struct TextState {
+struct GfxContext {
   uint16_t textcolor = 0xFFFF;
   uint8_t textsize = 1;
   uint8_t textdatum = 0;  // TL_DATUM
@@ -56,7 +56,7 @@ struct TextState {
   int32_t textWidth(const char* s) const;
   int32_t fontHeight() const;
 };
-extern TextState textState;
+extern GfxContext gfxContext;
 
 #define FLIPPED_H 0x01
 #define FLIPPED_V 0x02
@@ -75,12 +75,12 @@ extern TextState textState;
 #define HIDDEN_GAME_ID -2
 
 void initGfxHandler();
-void drawProgressBar(TextState* display, uint16_t progress, uint16_t greenOffset, int16_t x, int16_t y, int16_t w, int16_t h);
-void drawProgressBar(TextState* display, uint16_t val, uint16_t maxVal, uint16_t greenOffset, int16_t x, int16_t y, int16_t w, int16_t h);
-void printShaded(TextState* display, String text, uint8_t shadeStrength, uint16_t textColor, uint16_t shadeColor);
-void printShaded(TextState* display, String text, uint8_t shadeStrength, uint16_t textColor);
-void printShaded(TextState* display, String text, uint8_t shadeStrength);
-void printShaded(TextState* display, String text);
+void drawProgressBar(GfxContext* display, uint16_t progress, uint16_t greenOffset, int16_t x, int16_t y, int16_t w, int16_t h);
+void drawProgressBar(GfxContext* display, uint16_t val, uint16_t maxVal, uint16_t greenOffset, int16_t x, int16_t y, int16_t w, int16_t h);
+void printShaded(GfxContext* display, String text, uint8_t shadeStrength, uint16_t textColor, uint16_t shadeColor);
+void printShaded(GfxContext* display, String text, uint8_t shadeStrength, uint16_t textColor);
+void printShaded(GfxContext* display, String text, uint8_t shadeStrength);
+void printShaded(GfxContext* display, String text);
 // Records `message` as one L_BASELINE text op per '\n'-separated line, mirroring
 // the fork print()/println() cursor contract: line 0 at (x, y), each later line
 // at x=0 with y advanced by size * font yAdvance. gfxDrawString skips '\n'
@@ -88,18 +88,18 @@ void printShaded(TextState* display, String text);
 void recordTextLines(const String& message, int32_t x, int32_t y, uint32_t color,
                      uint8_t size, uint8_t layer);
 void drawSystemStats();
-int16_t displayProfileSelection(TextState* display, uint16_t nr, String* errorMessage);
-int16_t displayGameSelection(TextState* display, uint16_t nr, uint32_t requiredTaskTypes, String* errorMessage);
-bool displayGameDescription(TextState* display, String gamePath);
+int16_t displayProfileSelection(GfxContext* display, uint16_t nr, String* errorMessage);
+int16_t displayGameSelection(GfxContext* display, uint16_t nr, uint32_t requiredTaskTypes, String* errorMessage);
+bool displayGameDescription(GfxContext* display, String gamePath);
 // Test seam: build the description scene + draw one frame (no interactive loop).
-void drawGameDescriptionFrameForTest(TextState* display, const String& gamePath,
+void drawGameDescriptionFrameForTest(GfxContext* display, const String& gamePath,
                                      int32_t firstLine, int32_t focusedButton);
 // Selection-metadata population, split out of displayGameSelection so the
 // page-parity test can seed names/logos without driving the interactive loop.
 void initSelectionMetadata(uint16_t nr, uint32_t requiredTaskTypes, String* errorMessage);
-void drawGameSelectionPage(TextState* display, uint16_t startNr, uint16_t nr, bool drawLeftArrow, bool drawRightArrow, uint32_t requiredTaskTypes, uint32_t joystickSelection, String* errorMessage);
+void drawGameSelectionPage(GfxContext* display, uint16_t startNr, uint16_t nr, bool drawLeftArrow, bool drawRightArrow, uint32_t requiredTaskTypes, uint32_t joystickSelection, String* errorMessage);
 void initProfileSelectionMetadata(uint16_t nr, String* errorMessage);
-void drawProfileSelectionPage(TextState* display, uint16_t startNr, uint16_t nr, bool drawLeftArrow, bool drawRightArrow, uint8_t systemUpdateAvailableStatus, int32_t joystickSelection, String* errorMessage);
+void drawProfileSelectionPage(GfxContext* display, uint16_t startNr, uint16_t nr, bool drawLeftArrow, bool drawRightArrow, uint8_t systemUpdateAvailableStatus, int32_t joystickSelection, String* errorMessage);
 // DateTime-selection digit selector, exposed for the page-parity test (the
 // selection loop itself is interactive/touch-driven).
 void displayDigitSelector(int32_t* digit, int32_t min, int32_t max, uint32_t digits, int32_t x, int32_t y);

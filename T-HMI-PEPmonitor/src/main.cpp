@@ -217,7 +217,7 @@ void setup() {
 
   initGfxHandler();
   gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
-  textState.setTextSize(2);
+  gfxContext.setTextSize(2);
   if (!isSkipSplashScreen()) {
     recordSplashGreetingFrame();
     presentRecordedFrame3D();
@@ -259,10 +259,10 @@ void setup() {
   if (!isSkipSplashScreen()) {
     // Legacy quirk restores, kept on the live text state: the recorded frame
     // hardcodes TR_DATUM/black, so the pair only has to stay neutral.
-    const uint8_t defaultTextDatum = textState.getTextDatum();
-    const uint16_t defaultTextColor = textState.textcolor;
-    textState.setTextColor(TFT_BLACK);
-    textState.setTextDatum(TR_DATUM);
+    const uint8_t defaultTextDatum = gfxContext.getTextDatum();
+    const uint16_t defaultTextColor = gfxContext.textcolor;
+    gfxContext.setTextColor(TFT_BLACK);
+    gfxContext.setTextDatum(TR_DATUM);
     // Black-on-black == the legacy invisible version text (pre-existing
     // bug); migrated as-is for parity.
     recordSplashVersionFrame("Version " + String(VERSION), TFT_BLACK, bmpSlot);
@@ -271,8 +271,8 @@ void setup() {
       gfx2d::gfxSpriteFree(gfx2d::gfxSpriteAt(bmpSlot));  // owned == false: clears the record only
       free(bmpPixels);
     }
-    textState.setTextDatum(defaultTextDatum);
-    textState.setTextColor(defaultTextColor);
+    gfxContext.setTextDatum(defaultTextDatum);
+    gfxContext.setTextColor(defaultTextColor);
     Serial.println(F("done"));
     delay(1000);
   }

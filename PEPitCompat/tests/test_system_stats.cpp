@@ -87,20 +87,20 @@ std::string makeIconBmp(int w, int h) {
   return s;
 }
 
-// textState carries the production text state (initGfxHandler's white/size-1/
+// gfxContext carries the production text state (initGfxHandler's white/size-1/
 // TL datum + the free font gfx2d shares); save/restore keeps one test's state
 // from leaking into the next.
-struct TextStateGuard {
-  TextStateGuard() : saved(textState) {
-    textState.setTextColor(TFT_WHITE);
-    textState.setTextSize(1);
-    textState.setTextDatum(TL_DATUM);
-    textState.setCursor(0, 0);
-    textState.setFreeFont(&Font5x7Fixed);
+struct GfxContextGuard {
+  GfxContextGuard() : saved(gfxContext) {
+    gfxContext.setTextColor(TFT_WHITE);
+    gfxContext.setTextSize(1);
+    gfxContext.setTextDatum(TL_DATUM);
+    gfxContext.setCursor(0, 0);
+    gfxContext.setFreeFont(&Font5x7Fixed);
   }
-  ~TextStateGuard() { textState = saved; }
+  ~GfxContextGuard() { gfxContext = saved; }
 private:
-  TextState saved;
+  GfxContext saved;
 };
 
 // RAII restore of the globals the tests mutate: a failed REQUIRE throws, so
@@ -137,7 +137,7 @@ TEST_CASE("drawSystemStats runs on host and blits the page-independent battery i
           "[gfx][systemstats]") {
   auto root = pepit_test::makeSdRoot("system_stats");
   seedStatsFixtures(root);
-  TextStateGuard g;
+  GfxContextGuard g;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
 
@@ -168,7 +168,7 @@ TEST_CASE("drawSystemStats recorded frame: full-frame replay == strip present",
           "[gfx][systemstats]") {
   auto root = pepit_test::makeSdRoot("system_stats_parity");
   seedStatsFixtures(root);
-  TextStateGuard g;
+  GfxContextGuard g;
   // gfx2d text uses the firmware font objects; same one the fork sprite carried.
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
@@ -243,7 +243,7 @@ TEST_CASE("drawSystemStats recorded frame: full-frame replay == strip present",
 
 TEST_CASE("gfxRecTextShaded at L_BASELINE replays pixel-identical to fork printShaded",
           "[gfx][shaded]") {
-  TextStateGuard g;
+  GfxContextGuard g;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   REQUIRE(gfx2d::gfx2dAppRecorderAttach(16 * 1024, 4 * 1024));
 
@@ -296,7 +296,7 @@ TEST_CASE("charging display frame: recorded strip present == full-frame replay",
           "[gfx][charging]") {
   auto root = pepit_test::makeSdRoot("charging_display");
   seedStatsFixtures(root);
-  TextStateGuard g;
+  GfxContextGuard g;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
@@ -363,7 +363,7 @@ TEST_CASE("fullscreen message frame: recorded strip present == reference pixels"
           "[gfx][message]") {
   auto root = pepit_test::makeSdRoot("fullscreen_message");
   seedStatsFixtures(root);
-  TextStateGuard g;
+  GfxContextGuard g;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
@@ -444,7 +444,7 @@ TEST_CASE("drawManometerModeDisplay record path == fork dial pixels",
           "[gfx][manometer]") {
   auto root = pepit_test::makeSdRoot("manometer_display");
   seedStatsFixtures(root);
-  TextStateGuard g;
+  GfxContextGuard g;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
@@ -555,7 +555,7 @@ TEST_CASE("fullscreen multi-line message: recorded lines == fork println transcr
           "[gfx][message][multiline]") {
   auto root = pepit_test::makeSdRoot("fullscreen_multiline");
   seedStatsFixtures(root);
-  TextStateGuard g;
+  GfxContextGuard g;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
@@ -575,7 +575,7 @@ TEST_CASE("fullscreen multi-line message: recorded lines == fork println transcr
   gfx2d::Target tA = gfx2d::makeTarget(ref.data(), (int16_t)kStatsW, (int16_t)kStatsH);
   {
     gfx2d::TextStyle st;
-    st.color = TFT_WHITE;  // TextStateGuard's color — displayFullscreenMessage snapshots it
+    st.color = TFT_WHITE;  // GfxContextGuard's color — displayFullscreenMessage snapshots it
     st.bgColor = st.color;
     st.size = textSize;
     st.datum = L_BASELINE;
@@ -641,7 +641,7 @@ TEST_CASE("drawProgressBar: unclamped overshoot fill + zero-percent drop == refe
   // geometry the recorded ops carry.
   auto root = pepit_test::makeSdRoot("progressbar_overshoot");
   seedStatsFixtures(root);
-  TextStateGuard g;
+  GfxContextGuard g;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   initSDLBuffer();
   REQUIRE(sdl_tft_buffer != nullptr);
@@ -668,8 +668,8 @@ TEST_CASE("drawProgressBar: unclamped overshoot fill + zero-percent drop == refe
 
   std::memset(sdl_tft_buffer, 0xCD, (size_t)kStatsW * kStatsH * sizeof(uint16_t));
   gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
-  drawProgressBar(&textState, 150, 0, x, y1, w, h);
-  drawProgressBar(&textState, 0, 0, x, y2, w, h);
+  drawProgressBar(&gfxContext, 150, 0, x, y1, w, h);
+  drawProgressBar(&gfxContext, 0, 0, x, y2, w, h);
   presentRecordedFrame3D();
 
   int sentinelPixels = 0;

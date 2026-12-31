@@ -162,7 +162,7 @@ static void legacy_calculateRoad(float y, float speed, unsigned long ms, float* 
   *roadYOffset = (wP*wP*wP * 25.0 + roadBaseOffset);
 }
 
-static void drawEnemyCar(TextState* display, int32_t x, int32_t y, int32_t w, int32_t enemyY) {
+static void drawEnemyCar(GfxContext* display, int32_t x, int32_t y, int32_t w, int32_t enemyY) {
   // Draw enemy car
   if (y == enemyY) {
     uint8_t enemySpriteLevel;
@@ -184,7 +184,7 @@ static void drawEnemyCar(TextState* display, int32_t x, int32_t y, int32_t w, in
   }
 }
 
-static void legacy_drawRace_desert(TextState* display, float x, int32_t y, float w, int32_t roadYOffset, float lastX, float lastW) {
+static void legacy_drawRace_desert(GfxContext* display, float x, int32_t y, float w, int32_t roadYOffset, float lastX, float lastW) {
   float railTopHeight = 0.15*w;
   float railThickness = 0.08*w;
   float lampHeight = 0.8*w;
@@ -217,7 +217,7 @@ static void legacy_drawRace_desert(TextState* display, float x, int32_t y, float
   }
 }
 
-void legacy_drawRace_tunnel(TextState* display, float x, int32_t y, float w, int32_t roadYOffset, int32_t lastX, int32_t lastW, bool drawMountain) {
+void legacy_drawRace_tunnel(GfxContext* display, float x, int32_t y, float w, int32_t roadYOffset, int32_t lastX, int32_t lastW, bool drawMountain) {
   float wallHeight = w;
 
   // Draw roof
@@ -285,7 +285,7 @@ void legacy_drawRace_tunnel(TextState* display, float x, int32_t y, float w, int
   }
 }
 
-static void drawRace(TextState* display, BlowData* blowData, int32_t animTime) {
+static void drawRace(GfxContext* display, BlowData* blowData, int32_t animTime) {
   int32_t enemyY = -1;
   int32_t enemy2Y = -1;
   float w = 0;
@@ -373,7 +373,7 @@ static void drawRace(TextState* display, BlowData* blowData, int32_t animTime) {
   }
 }
 
-void drawShortBlowGame_racing(TextState* display, BlowData* blowData, String* errorMessage) {
+void drawShortBlowGame_racing(GfxContext* display, BlowData* blowData, String* errorMessage) {
   int32_t animTime = ((int32_t)blowData->ms) - ((int32_t)blowData->blowEndMs);
   for (uint8_t i = 0; i<=3; i++) {
     raceFillRect(i*80, 30, 80, 145, i%2 ? 0x5AEB : 0x8410);
@@ -423,7 +423,7 @@ int8_t lastCheckedBlowCount = -1;
 int8_t currentPosition = 31;
 bool savedBlows=false;
 unsigned long lastCheckedBlowEndMs = 0;
-void drawLongBlowGame_racing(TextState* display, BlowData* blowData, String* errorMessage) {
+void drawLongBlowGame_racing(GfxContext* display, BlowData* blowData, String* errorMessage) {
   int32_t animTime = ((int32_t)blowData->ms) - ((int32_t)blowData->blowEndMs);
   if (blowData->ms%10000L<35) { // TODO remove debug code
     currentTurnType = random(1,5);
@@ -460,7 +460,7 @@ void drawLongBlowGame_racing(TextState* display, BlowData* blowData, String* err
   }
   position += String((int32_t)currentPosition);
   gfx2d::gfxRecText(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
-                    position.c_str(), 260, 200, textState.textcolor, 4, L_BASELINE);
+                    position.c_str(), 260, 200, gfxContext.textcolor, 4, L_BASELINE);
 
   if (nitro > 0) {
     display->setCursor(247, 12);
@@ -478,11 +478,11 @@ void drawLongBlowGame_racing(TextState* display, BlowData* blowData, String* err
   }
 }
 
-void drawEqualBlowGame_racing(TextState* display, BlowData* blowData, String* errorMessage) {
+void drawEqualBlowGame_racing(GfxContext* display, BlowData* blowData, String* errorMessage) {
   drawLongBlowGame_racing(display, blowData, errorMessage);
 }
 
-void drawTrampolineGame_racing(TextState* display, JumpData* jumpData, String* errorMessage) {
+void drawTrampolineGame_racing(GfxContext* display, JumpData* jumpData, String* errorMessage) {
   static bool saved=false;
   uint8_t earnedNitro = (jumpData->jumpCount / 100);
   int32_t bottleSpacingX = (raceSpriteW(nitroLGfxSlot)+5);
@@ -501,15 +501,15 @@ void drawTrampolineGame_racing(TextState* display, JumpData* jumpData, String* e
   } 
 }
 
-void drawInhalationGame_racing(TextState* display, BlowData* blowData, String* errorMessage) {
+void drawInhalationGame_racing(GfxContext* display, BlowData* blowData, String* errorMessage) {
   // Not implemented
 }
 
-void drawInhalationBlowGame_racing(TextState* display, BlowData* blowData, String* errorMessage) {
+void drawInhalationBlowGame_racing(GfxContext* display, BlowData* blowData, String* errorMessage) {
   // Not implemented
 }
 
-bool displayProgressionMenu_racing(TextState* display, String *errorMessage) {
+bool displayProgressionMenu_racing(GfxContext* display, String *errorMessage) {
   initLua();
   luaProgressionMenuRunning = true;
   luaDisplay = display;

@@ -12,8 +12,8 @@
 static String luaGamePath;
 lua_State* luaState;
 
-TextState* luaFramebuffer = nullptr;
-TextState* luaDisplay = nullptr;
+GfxContext* luaFramebuffer = nullptr;
+GfxContext* luaDisplay = nullptr;
 bool luaProgressionMenuRunning;
 bool luaWinScreenRunning;
 bool luaStrictMode = false;
@@ -883,7 +883,7 @@ static void luaPrintDrawLines(const String& s, int32_t x, int32_t y) {
   style.bgColor = luaDisplay->textcolor;
   style.size = luaDisplay->textsize;
   style.datum = L_BASELINE;
-  const int32_t advance = (int32_t)luaDisplay->textsize * (textState.font ? textState.font->yAdvance : 8);
+  const int32_t advance = (int32_t)luaDisplay->textsize * (gfxContext.font ? gfxContext.font->yAdvance : 8);
   const int32_t len = s.length();
   int32_t lineStart = 0;
   int32_t line = 0;
@@ -1927,7 +1927,7 @@ void luaResetBlowJumpTiming() {
 
 void luaResetLuaGamePath() { luaGamePath = ""; }
 
-void drawShortBlowGame_lua(TextState* display, BlowData* blowData, String* errorMessage) {
+void drawShortBlowGame_lua(GfxContext* display, BlowData* blowData, String* errorMessage) {
   luaFrameStart();
   luaFramebuffer = display;
   if (luaDisplay == nullptr) {
@@ -1937,7 +1937,7 @@ void drawShortBlowGame_lua(TextState* display, BlowData* blowData, String* error
   runTimedGameScript(luaGamePath + gameConfig.pepShortScriptPath);
 }
 
-void drawLongBlowGame_lua(TextState* display, BlowData* blowData, String* errorMessage) {
+void drawLongBlowGame_lua(GfxContext* display, BlowData* blowData, String* errorMessage) {
   luaFrameStart();
   luaFramebuffer = display;
   if (luaDisplay == nullptr) {
@@ -1947,7 +1947,7 @@ void drawLongBlowGame_lua(TextState* display, BlowData* blowData, String* errorM
   runTimedGameScript(luaGamePath + gameConfig.pepLongScriptPath);
 }
 
-void drawEqualBlowGame_lua(TextState* display, BlowData* blowData, String* errorMessage) {
+void drawEqualBlowGame_lua(GfxContext* display, BlowData* blowData, String* errorMessage) {
   luaFrameStart();
   luaFramebuffer = display;
   if (luaDisplay == nullptr) {
@@ -1957,7 +1957,7 @@ void drawEqualBlowGame_lua(TextState* display, BlowData* blowData, String* error
   runTimedGameScript(luaGamePath + gameConfig.pepEqualScriptPath);
 }
 
-void drawTrampolineGame_lua(TextState* display, JumpData* jumpData, String* errorMessage) {
+void drawTrampolineGame_lua(GfxContext* display, JumpData* jumpData, String* errorMessage) {
   luaFrameStart();
   luaFramebuffer = display;
   if (luaDisplay == nullptr) {
@@ -1967,7 +1967,7 @@ void drawTrampolineGame_lua(TextState* display, JumpData* jumpData, String* erro
   runTimedGameScript(luaGamePath + gameConfig.trampolineScriptPath);
 }
 
-void drawInhalationGame_lua(TextState* display, BlowData* blowData, String* errorMessage) {
+void drawInhalationGame_lua(GfxContext* display, BlowData* blowData, String* errorMessage) {
   luaFrameStart();
   luaFramebuffer = display;
   if (luaDisplay == nullptr) {
@@ -1977,7 +1977,7 @@ void drawInhalationGame_lua(TextState* display, BlowData* blowData, String* erro
   runTimedGameScript(luaGamePath + gameConfig.inhalationScriptPath);
 }
 
-void drawInhalationBlowGame_lua(TextState* display, BlowData* blowData, String* errorMessage) {
+void drawInhalationBlowGame_lua(GfxContext* display, BlowData* blowData, String* errorMessage) {
   luaFrameStart();
   luaFramebuffer = display;
   if (luaDisplay == nullptr) {
@@ -1987,7 +1987,7 @@ void drawInhalationBlowGame_lua(TextState* display, BlowData* blowData, String* 
   runTimedGameScript(luaGamePath + gameConfig.inhalationPepScriptPath);
 }
 
-bool displayProgressionMenu_lua(TextState* display, String *errorMessage) {
+bool displayProgressionMenu_lua(GfxContext* display, String *errorMessage) {
   luaProgressionMenuRunning = true;
   luaFrameStart();
   luaFramebuffer = display;
@@ -2012,7 +2012,7 @@ void endGame_lua(String *errorMessage) {
   Serial.println(ESP.getFreeHeap());
 }
 
-bool displayWinScreen_lua(TextState* display, String *errorMessage) {
+bool displayWinScreen_lua(GfxContext* display, String *errorMessage) {
   if (gameConfig.winScreenScriptPath.isEmpty()) {
     Serial.println("No win screen script defined, skipping...");
     luaWinScreenRunning = false;

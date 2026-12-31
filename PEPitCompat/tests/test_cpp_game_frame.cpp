@@ -108,22 +108,22 @@ std::string makeBlockBmp(int w, int h, uint8_t r, uint8_t g, uint8_t b) {
   return s;
 }
 
-// textState carries the production text state (initGfxHandler's white/size-1/
+// gfxContext carries the production text state (initGfxHandler's white/size-1/
 // TL datum + the free font); save/restore keeps one test's state from leaking
 // into the next.
-struct TextStateGuard {
-  TextStateGuard() : saved(textState) {
-    textState.setTextColor(TFT_WHITE);
-    textState.setTextSize(1);
+struct GfxContextGuard {
+  GfxContextGuard() : saved(gfxContext) {
+    gfxContext.setTextColor(TFT_WHITE);
+    gfxContext.setTextSize(1);
     // drawSystemStats pins TL_DATUM every frame; normalize so a previous
     // test's leftover datum can't shift drawString placement.
-    textState.setTextDatum(TL_DATUM);
-    textState.setCursor(0, 0);
-    textState.setFreeFont(&Font5x7Fixed);
+    gfxContext.setTextDatum(TL_DATUM);
+    gfxContext.setCursor(0, 0);
+    gfxContext.setFreeFont(&Font5x7Fixed);
   }
-  ~TextStateGuard() { textState = saved; }
+  ~GfxContextGuard() { gfxContext = saved; }
 private:
-  TextState saved;
+  GfxContext saved;
 };
 
 // RAII restore of the globals the tests mutate: a failed REQUIRE throws, so
@@ -261,13 +261,13 @@ void beginRecordedPass() {
 // Shared PEP-display HUD op sequence (drawPEPDisplayRecorded's HUD section):
 // the helpers record their ops into the app recorder.
 void recordPepHud(BlowData* bd) {
-  drawProgressBar(&textState, bd->currentlyBlowing ? (100 * (bd->ms - bd->blowStartMs) / bd->targetDurationMs) : 0, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y + 25, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
-  drawProgressBar(&textState, bd->pressure, 10, PRESSURE_BAR_X, PRESSURE_BAR_Y, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
-  textState.setTextSize(2);
-  textState.setCursor(PRESSURE_BAR_X + 40, PRESSURE_BAR_Y - 14);
-  printShaded(&textState, String(bd->blowCount));
-  textState.setCursor(PRESSURE_BAR_X + 80, PRESSURE_BAR_Y - 14);
-  printShaded(&textState, String(bd->taskNumber) + "/" + String(bd->cycleNumber));
+  drawProgressBar(&gfxContext, bd->currentlyBlowing ? (100 * (bd->ms - bd->blowStartMs) / bd->targetDurationMs) : 0, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y + 25, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
+  drawProgressBar(&gfxContext, bd->pressure, 10, PRESSURE_BAR_X, PRESSURE_BAR_Y, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
+  gfxContext.setTextSize(2);
+  gfxContext.setCursor(PRESSURE_BAR_X + 40, PRESSURE_BAR_Y - 14);
+  printShaded(&gfxContext, String(bd->blowCount));
+  gfxContext.setCursor(PRESSURE_BAR_X + 80, PRESSURE_BAR_Y - 14);
+  printShaded(&gfxContext, String(bd->taskNumber) + "/" + String(bd->cycleNumber));
 }
 
 // The recorded frame replayed full-frame into ref — the reference for the
@@ -284,7 +284,7 @@ TEST_CASE("drawPEPDisplay recorded frame (race game, long blows) == full-frame r
           "[cpp-game][race][pep][parity]") {
   auto root = pepit_test::makeSdRoot("cpp_game_race");
   seedRaceFixtures(root);
-  TextStateGuard g;
+  GfxContextGuard g;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
   String err;
@@ -317,7 +317,7 @@ TEST_CASE("drawPEPDisplay recorded frame (race game, long blows) == full-frame r
   {
     String gameErr;
     for (int i = 0; i < 40; i++) {
-      drawLongBlowGame(&textState, &blowData, &gameErr);
+      drawLongBlowGame(&gfxContext, &blowData, &gameErr);
       REQUIRE(gameErr.isEmpty());
     }
   }
@@ -326,7 +326,7 @@ TEST_CASE("drawPEPDisplay recorded frame (race game, long blows) == full-frame r
   for (int attempt = 0; attempt < 64 && !compared; attempt++) {
     gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
     String gameErr;
-    drawLongBlowGame(&textState, &blowData, &gameErr);
+    drawLongBlowGame(&gfxContext, &blowData, &gameErr);
     REQUIRE(gameErr.isEmpty());
     recordPepHud(&blowData);
     const uint32_t m0 = millis();
@@ -347,7 +347,7 @@ TEST_CASE("drawPEPDisplay recorded frame (race game, short blows) == full-frame 
           "[cpp-game][race][pep-short][parity]") {
   auto root = pepit_test::makeSdRoot("cpp_game_race_short");
   seedRaceFixtures(root);
-  TextStateGuard g;
+  GfxContextGuard g;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
   String err;
@@ -377,7 +377,7 @@ TEST_CASE("drawPEPDisplay recorded frame (race game, short blows) == full-frame 
   for (int attempt = 0; attempt < 64 && !compared; attempt++) {
     gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
     String gameErr;
-    drawShortBlowGame(&textState, &blowData, &gameErr);
+    drawShortBlowGame(&gfxContext, &blowData, &gameErr);
     REQUIRE(gameErr.isEmpty());
     recordPepHud(&blowData);
     const uint32_t m0 = millis();
@@ -398,7 +398,7 @@ TEST_CASE("drawTrampolineDisplay recorded frame (race game) == full-frame replay
           "[cpp-game][race][trampoline][parity]") {
   auto root = pepit_test::makeSdRoot("cpp_game_race_tramp");
   seedRaceFixtures(root);
-  TextStateGuard g;
+  GfxContextGuard g;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
   REQUIRE(gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024));
   String err;
@@ -420,9 +420,9 @@ TEST_CASE("drawTrampolineDisplay recorded frame (race game) == full-frame replay
   for (int attempt = 0; attempt < 64 && !compared; attempt++) {
     gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
     String gameErr;
-    drawTrampolineGame(&textState, &jumpData, &gameErr);
+    drawTrampolineGame(&gfxContext, &jumpData, &gameErr);
     REQUIRE(gameErr.isEmpty());
-    drawProgressBar(&textState, (100L * (jumpData.totalTime - jumpData.msLeft)) / jumpData.totalTime, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
+    drawProgressBar(&gfxContext, (100L * (jumpData.totalTime - jumpData.msLeft)) / jumpData.totalTime, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
     const uint32_t m0 = millis();
     doSystemTasks();
     // Replay the recorded game + bar + chrome full-frame, then the count
@@ -433,19 +433,19 @@ TEST_CASE("drawTrampolineDisplay recorded frame (race game) == full-frame replay
     gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
     gfx2d::Target refTarget = gfx2d::makeTarget(ref.data(), (int16_t)kW, (int16_t)kH);
     gfx2d::gfxReplay(rec, refTarget, gfx2d::GFX2D_PASS_UNDER | gfx2d::GFX2D_PASS_OVER, 0);
-    textState.setTextSize(2);
+    gfxContext.setTextSize(2);
     {
       gfx2d::TextStyle st;
-      st.color = textState.textcolor;
+      st.color = gfxContext.textcolor;
       st.bgColor = st.color;
-      st.size = textState.textsize;
-      st.datum = textState.textdatum;
+      st.size = gfxContext.textsize;
+      st.datum = gfxContext.textdatum;
       String countLabel = String(jumpData.jumpCount) + "/" + String(jumpData.highscore);
       gfx2d::gfxDrawString(refTarget, countLabel.c_str(),
                            PRESSURE_BAR_X + 20, PRESSURE_BAR_Y - 14, st);
     }
-    textState.setCursor(100, 5);
-    textState.setTextSize(3);
+    gfxContext.setCursor(100, 5);
+    gfxContext.setTextSize(3);
     int32_t secondsLeft = _max(0, jumpData.msLeft / 1000);
     // print() draws at the raw cursor ignoring datum and advances it by each
     // glyph's xAdvance (write()'s GFXFF branch — not textWidth's last-char
@@ -453,7 +453,7 @@ TEST_CASE("drawTrampolineDisplay recorded frame (race game) == full-frame replay
     int32_t pieceX = 100;
     auto printPiece = [&](const char* s) {
       gfx2d::TextStyle st;
-      st.color = textState.textcolor;
+      st.color = gfxContext.textcolor;
       st.bgColor = st.color;
       st.size = 3;
       st.datum = L_BASELINE;
