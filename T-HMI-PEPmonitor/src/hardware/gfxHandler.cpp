@@ -51,27 +51,21 @@ static const uint32_t kTimeBarShatterMs = 450;
 static const float kShatterGravity = 1400.0f;  // px/s²
 
 // One glass shard: launch point along the bar's right edge (yOff), launch
-// velocity px/s (vx outward, vy up-negative), spin deg/s, radius px. Fixed
-// table: every trajectory is a pure function of elapsed time, so each frame
-// re-records identical shards.
+// velocity px/s (vx outward, vy up-negative), spin deg/s, line length px.
+// Fixed table: every trajectory is a pure function of elapsed time, so each
+// frame re-records identical shards.
 struct ShatterShard {
   int16_t yOff;
   int16_t vx;
   int16_t vy;
   int16_t spin;
-  int16_t radius;
+  int16_t len;
 };
-static const ShatterShard kShatterShards[10] = {
-  {0, 55,  -85,  620, 4},
-  {1, 70,  -40, -540, 5},
-  {2, 30,  -95,  760, 3},
-  {3, 25, -110, -680, 6},
-  {4, 65,  -65,  480, 4},
-  {5, 40,  -95, -820, 3},
-  {6, 15,  -30,  590, 5},
-  {7, 60, -120, -450, 4},
-  {8, 80,  -50,  710, 3},
-  {9, 35,  -75, -610, 5},
+static const ShatterShard kShatterShards[4] = {
+  {0, 60,  -90,  720, 7},
+  {3, 35, -115, -560, 5},
+  {6, 75,  -55,  850, 6},
+  {9, 20,  -75, -700, 4},
 };
 
 static void drawTimeBarShatter(gfx2d::Gfx2DRecorder& rec, int32_t x, int32_t y,
@@ -83,21 +77,17 @@ static void drawTimeBarShatter(gfx2d::Gfx2DRecorder& rec, int32_t x, int32_t y,
   }
   const float t = age / 1000.0f;
   const float fall = 0.5f * kShatterGravity * t * t;
-  for (int32_t i = 0; i < 10; i++) {
+  for (int32_t i = 0; i < 4; i++) {
     const ShatterShard& s = kShatterShards[i];
     const float cy = y + s.yOff + s.vy * t + fall;
     if (cy > SCREEN_HEIGHT + 8) continue;  // already below the panel
     const float cx = x + w + s.vx * t;
-    const float spin = (s.spin * t + i * 53) * 0.017453292519943295f;
-    int32_t px[3], py[3];
-    for (int32_t k = 0; k < 3; k++) {
-      const float ang = spin + k * 2.0943951f;  // 120°
-      const float rad = s.radius * (k == 0 ? 1.0f : (k == 1 ? 0.62f : 0.81f));
-      px[k] = (int32_t)(cx + cosf(ang) * rad);
-      py[k] = (int32_t)(cy + sinf(ang) * rad);
-    }
-    gfx2d::gfxRecTriangle(rec, gfx2d::GFX2D_LAYER_OVER, px[0], py[0],
-                          px[1], py[1], px[2], py[2], TFT_WHITE);
+    const float ang = (s.spin * t + i * 53) * 0.017453292519943295f;
+    const float hx = cosf(ang) * s.len * 0.5f;
+    const float hy = sinf(ang) * s.len * 0.5f;
+    gfx2d::gfxRecLine(rec, gfx2d::GFX2D_LAYER_OVER,
+                      (int32_t)(cx - hx), (int32_t)(cy - hy),
+                      (int32_t)(cx + hx), (int32_t)(cy + hy), TFT_WHITE);
   }
 }
 
