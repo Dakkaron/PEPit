@@ -94,7 +94,7 @@ Loads a static BMP sprite into the first free slot.
 |----------------|--------|---------|---------------------------------------------------------|
 | `path`         | string | —       | BMP path relative to the game folder                    |
 | `options`      | int    | `0`     | Bitmap options (see [Flag Constants](#flag-constants))  |
-| `maskingColor` | int    | `-1`    | Color treated as transparent, or `-1` for none          |
+| `maskingColor` | int    | `-1`    | Color treated as transparent; `-1` (default) uses black (`TFT_BLACK`) |
 
 **Returns:** sprite handle (int), or `-1` on failure.
 
@@ -108,13 +108,14 @@ Loads an animated (sprite-sheet) BMP sprite. The sheet is divided into frames of
 | `frameW`       | number | —       | Width of a single frame in pixels                        |
 | `frameH`       | number | —       | Height of a single frame in pixels                      |
 | `options`      | int    | `0`     | Bitmap options (see [Flag Constants](#flag-constants))  |
-| `maskingColor` | int    | `-1`    | Color treated as transparent, or `-1` for none          |
+| `maskingColor` | int    | `-1`    | Color treated as transparent; `-1` (default) uses black (`TFT_BLACK`) |
 
 **Returns:** sprite handle (int), or `-1` on failure.
 
 ### `FreeSprite(handle)`
 Frees a previously loaded sprite, making its slot available again. If the sprite is currently the
-active draw target, the draw target is reset to the main framebuffer.
+active draw target, the draw target is reset to the main framebuffer. An invalid handle (out of
+range or not created) is safely ignored.
 
 | Param    | Type | Description        |
 |----------|------|--------------------|
@@ -153,7 +154,7 @@ scaling, rotation, and opacity. This is the unified drawing function that replac
 | `scaleX`   | number | `1.0`   | Horizontal scale factor                              |
 | `scaleY`   | number | `1.0`   | Vertical scale factor                                |
 | `angle`    | number | `0.0`   | Rotation in radians                                  |
-| `frame`    | int    | `-1`    | Frame index for animated sprites (`-1` = whole sprite) |
+| `frame`    | int    | `-1`    | Frame index for animated sprites; a negative value draws the whole sprite |
 | `flags`    | int    | `0`     | Draw flags (see [Flag Constants](#flag-constants))   |
 | `alpha`    | number | `1.0`   | Opacity, `0` (transparent)–`1`                       |
 
@@ -1150,6 +1151,29 @@ Checks whether the current touch position lies inside a rectangular zone.
 | `h`   | number | Zone height              |
 
 **Returns:** boolean — `true` if the touch is inside the zone.
+
+### `IsTapInZone(x, y, w, h)`
+Like `IsTouchInZone`, but reports a **tap**: `true` only for the first check that sees a new
+touch inside the zone, and that check **consumes** the tap — `false` while the finger stays
+held, and re-armed one frame after release. One press fires at most one `IsTapInZone` action
+anywhere: once a zone has consumed the tap, every other `IsTapInZone` check returns `false`
+until release. This prevents click-through when the UI changes under a still-held finger (e.g.
+a button that opens another screen whose buttons sit at the same spot). Same screen-coordinate
+rect on the 320x240 display.
+
+| Param | Type   | Description              |
+|-------|--------|--------------------------|
+| `x`   | number | Zone top-left X          |
+| `y`   | number | Zone top-left Y          |
+| `w`   | number | Zone width               |
+| `h`   | number | Zone height              |
+
+**Returns:** boolean — `true` only for the first check of a new touch inside the zone.
+
+Use it for buttons, menu items, tabs, and toggles — one action per tap, no manual
+edge-detection latch needed. Use `IsTouchInZone` for continuous input (steering,
+drag-to-scroll, aiming, press-and-hold feedback) and for idempotent actions that must not be
+blocked by an earlier `IsTapInZone` check consuming the same press.
 
 ### `GetTouchX()`
 **Returns:** current touch X position (int).

@@ -4,8 +4,9 @@
 #include "powerHandler.h"
 #include "sdHandler.h"
 #include "autoSelection.h"
-#include "gfxHandler.hpp"
-#include "engine3d.hpp"
+#include "panel.hpp"
+#include "games/games.h"
+#include "systemStateHandler.h"
 
 static uint8_t* blockBuffer = nullptr;
 
@@ -400,8 +401,7 @@ void handleCommands(Transport& t, CommandReader& commandReader) {
       // picture comes back, the panel had lost its init state; if it stays
       // blank, the fault is electrical.
       t.println("Re-initialising TFT panel");
-      quiesceWorld3DBlit3D();
-      tft.init();
+      panelInit();
     }
 
     if (charRead == 32 || charRead == 0 || charRead == 10) { // Check for space, \n or \0
@@ -421,5 +421,9 @@ SerialTransport serialTransport;
 static CommandReader serialCommandReader;
 
 void handleSerial() {
+  // While a Lua game is running its ReadSerial() owns the USB CDC stream; the
+  // console below reads one byte per loop and would split/corrupt agent
+  // commands, so it yields for the duration of gameplay.
+  if (isLuaGame() && getSystemState() == STATE_GAME_RUNNING) return;
   handleCommands(serialTransport, serialCommandReader);
 }

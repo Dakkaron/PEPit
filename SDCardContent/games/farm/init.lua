@@ -23,10 +23,8 @@ SField_dirt = LoadAnimSprite("gfx/field/dirt.bmp", 15, 6, 0, 0xf81f)
 
 Money = PrefsGetInt("money", 0)
 Energy = 0
-Touched = false
 
 FieldJoyWas = false
-FieldTapWas = false
 FieldNavMoved = false
 FieldSel = 55
 

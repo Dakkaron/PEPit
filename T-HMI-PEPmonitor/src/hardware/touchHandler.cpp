@@ -9,10 +9,16 @@
 #include "constants.h"
 #include "hardware/gfxHandler.hpp"
 #include "hardware/powerHandler.h"
+#include "engine3d.hpp"
+#include "gfx2d.hpp"
+#include "systemStateHandler.h"
 
 
 static touch_calibration_t calibration_data[4];
 static std::vector<touch_calibration_t> raw_data;
+
+static const int32_t kTouchCalibCircleX[4] = {0, 0, 320, 320};
+static const int32_t kTouchCalibCircleY[4] = {240, 0, 0, 240};
 
 XPT2046 touch = XPT2046(SPI, TOUCHSCREEN_CS_PIN, TOUCHSCREEN_IRQ_PIN);
 
@@ -25,29 +31,42 @@ static void writeTouchCalibration() {
   applyGamePrefsNamespace();
 }
 
+// Non-static: the [gfx][calibration] parity test extern-declares and drives
+// these seams.
+void recordTouchCalibrationFrame(int32_t point, uint16_t textColor) {
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
+  gfx2d::gfxRecCircle(rec, gfx2d::GFX2D_LAYER_OVER, kTouchCalibCircleX[point],
+                      kTouchCalibCircleY[point], 10, TFT_WHITE);
+  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "Bitte den Kreis antippen", 5, 120,
+                    textColor, 2, TL_DATUM);
+}
+
+void recordTouchCalibrationDoneFrame(uint16_t textColor) {
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
+  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "Kalibrierung", 5, 120,
+                    textColor, 2, TL_DATUM);
+  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "abgeschlossen", 5, 160,
+                    textColor, 2, TL_DATUM);
+}
+
 void runTouchCalibration() {
+  // OneButton fires the long-press-stop handler before its reset(), so a
+  // re-entrant buttonUsr.tick() would re-fire this handler — and the
+  // doSystemTasks() below tick it. Detach first (power_off's pattern);
+  // calibration ends in esp_restart(), nothing needs the handler back.
+  buttonUsr.attachLongPressStop(nullptr);
+  gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+  const uint16_t textColor = gfxContext.textcolor;
+
   for (int32_t point=0;point<4;point++) {
     Serial.println(1);
-    spr.fillSprite(TFT_BLACK);
-    switch (point) {
-    case 0:
-      spr.drawCircle(0, 240, 10, TFT_WHITE);
-      break;
-    case 1:
-      spr.drawCircle(0, 0, 10, TFT_WHITE);
-      break;
-    case 2:
-      spr.drawCircle(320, 0, 10, TFT_WHITE);
-      break;
-    case 3:
-      spr.drawCircle(320, 240, 10, TFT_WHITE);
-      break;
-    }
-    Serial.println(2);
-    spr.setTextSize(2);
-    spr.drawString("Bitte den Kreis antippen", 5, 120, 2);
-    spr.pushSpriteI80(0,0);
+    recordTouchCalibrationFrame(point, textColor);
+    doSystemTasks();
+    presentRecordedFrame3D();
 
+    Serial.println(2);
     Serial.println(3);
     while (!touch.pressed()) {
       vTaskDelay(1); // watchdog
@@ -86,10 +105,9 @@ void runTouchCalibration() {
   }
   Serial.println(7);
   writeTouchCalibration();
-  spr.fillSprite(TFT_BLACK);
-  spr.drawString("Kalibrierung", 5, 120, 2);
-  spr.drawString("abgeschlossen", 5, 160, 2);
-  spr.pushSprite(0,0);
+  recordTouchCalibrationDoneFrame(textColor);
+  doSystemTasks();
+  presentRecordedFrame3D();
   Serial.println("## Calibration result");
   Serial.println(calibration_data[0].rawX);
   Serial.println(calibration_data[0].rawY);
@@ -168,4 +186,23 @@ bool isTouchInZone(int32_t x, int32_t y, int32_t w, int32_t h) {
   Serial.print("/");
   Serial.println(tz);*/
   return (tx>=x && tx<x+w && ty>=y && ty<y+h);
+}
+
+static bool tapConsumed = false;
+
+void updateTouchFrameState() {
+  if (!touch.pressed()) {
+    tapConsumed = false;
+  }
+}
+
+bool isTapInZone(int32_t x, int32_t y, int32_t w, int32_t h) {
+  if (tapConsumed) {
+    return false;
+  }
+  if (!isTouchInZone(x, y, w, h)) {
+    return false;
+  }
+  tapConsumed = true;
+  return true;
 }

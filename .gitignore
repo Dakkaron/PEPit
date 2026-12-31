@@ -54,7 +54,14 @@ __pycache__/
 TASK_INFO/
 # Monster game save data is game content — never commit (licensing)
 PEPitCompat/data/prefs_game-monsters.dat
+# The native-format monster game itself (Pokemon-derived sprites) must never
+# ship in the repo or the SDCardContent archives (see TASK_INFO 14); only the
+# IP-free skeleton in SDCardContent/lua/monster/ is repo content.
+SDCardContent/games/monster/
 
 # prefs*.dat are device/emulator runtime state (regenerated at runtime by the
 # shims) — never commit. Force-add (-f) only genuine test fixtures.
 prefs*.dat
+
+# macOS junk
+.DS_Store

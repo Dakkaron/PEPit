@@ -31,7 +31,9 @@ phase to a Lua script:
 
 The `gameconfig.ini` also supports a `[game] strictMode = true` option. In strict mode any Lua
 error (or failed sprite load) aborts the program via `checkFailWithMessage()` instead of being
-silently logged — useful while developing.
+silently logged — useful while developing. There is also `requiresJoystick = true` (optional,
+defaults to `false`): when set and no joystick is attached, the game is excluded from the
+selection screen entirely — use it for games that are unplayable without a joystick.
 
 ### Lifecycle
 

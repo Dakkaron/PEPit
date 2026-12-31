@@ -4,8 +4,10 @@
 #endif
 #include <strings.h>
 #include "gfxHandler.hpp"
+#include "joystickHandler.h"
 #include "pins.h"
 #include "prefsHandler.h"
+#include "games/monsterMigration.hpp"
 
 uint32_t numberOfWinScreens;
 static bool hiddenGamePresent = false;
@@ -193,8 +195,22 @@ void buildGameCache(String* errorMessage) {
         Serial.println(ignoreErrors);
       }
     }
+    if (entry.gameIniExists && entry.config.templateName == MONSTER_TEMPLATE_NAME) {
+      String migrateErrors;
+      if (migrateMonsterGame(gamePath, &migrateErrors)) {
+        listDirectoryPaths(gamePath, listing.gameDir, false);
+        listing.listedSubDir = "";
+        String reloadedErrors;
+        readGameConfigWithListing(gamePath, &entry.config, &reloadedErrors, &listing);
+        if (!reloadedErrors.isEmpty()) {
+          Serial.println(reloadedErrors);
+        }
+      } else {
+        Serial.println(migrateErrors);
+      }
+    }
     uint32_t gameTaskTypes = 0;
-    if (entry.config.templateName == "monster" || entry.config.templateName == "race") {
+    if (entry.config.templateName == "race") {
       gameTaskTypes = REQUIRED_TASK_TYPE_SHORTBLOWS | REQUIRED_TASK_TYPE_LONGBLOWS | REQUIRED_TASK_TYPE_EQUALBLOWS | REQUIRED_TASK_TYPE_TRAMPOLINE;
     } else {
       for (uint32_t bit = 0; bit < GAME_SCRIPT_PATH_COUNT; bit++) {
@@ -445,6 +461,9 @@ static bool entrySupportsTaskTypes(const GameCacheEntry& entry, uint32_t require
   if (!entry.gameIniExists || entry.config.isHidden) {
     return false;
   }
+  if (entry.config.requiresJoystick && !isJoystickPresent()) {
+    return false;
+  }
   return (requiredTaskTypes & ~entry.gameTaskTypes) == 0;
 }
 
@@ -546,6 +565,9 @@ static void readGameConfigWithListing(String gamePath, GameConfig* gameConfig, S
   gameConfig->isHidden = getBoolIniValueFromSection(resBuffer, "isHidden", &ignoreErrors, false);
   Serial.print(" -> ");
   Serial.println(gameConfig->isHidden);
+  gameConfig->requiresJoystick = getBoolIniValueFromSection(resBuffer, "requiresJoystick", &ignoreErrors, false);
+  Serial.print(" -> ");
+  Serial.println(gameConfig->requiresJoystick);
 
   bool winScreenScriptExists;
   if (gameDirListing != nullptr) {

@@ -33,7 +33,6 @@
 int pepit_compat_settimeofday(const struct timeval* tv, struct timezone* tz);
 void pepit_compat_resetClockOffset();  // test-only: back to unmodified time
 
-// ESP-IDF logging macros (log_e, log_v, etc.) — needed by EspLuaEngine
 #include "esp_log.h"
 
 // ============================================================
@@ -47,9 +46,9 @@ void pepit_compat_resetClockOffset();  // test-only: back to unmodified time
 #define pgm_read_ptr(addr)  (*(const void**)(addr))
 
 // ============================================================
-// Adafruit_GFX Font Types: NOT defined here — provided by the
-// library's own gfxfont.h when LOAD_GFXFF is enabled.
-// The TFT_eSPI include chain (TFT_eSPI.h → gfxfont.h) handles it.
+// Adafruit_GFX Font Types: single-sourced from the firmware's
+// gfxFontTypes.h (pulled in via gfxHandler.hpp); its include guard
+// keeps TUs that see both definitions on exactly one copy.
 // ============================================================
 
 // ============================================================
@@ -85,8 +84,28 @@ public:
     bool operator!=(const char* rhs) const { return data != std::string(rhs); }
     String operator+(const String& rhs) const { return String(data + rhs.data); }
     String operator+(char c) const { String s; s.data = data + c; return s; }
+    // Numeric appends (WString parity): int8_t/uint8_t/... promote to int and
+    // append the decimal form — without these, String + int8_t resolves to
+    // operator+(char) and appends a raw byte (firmware path-building like
+    // "car"+i+"_top.bmp" would silently corrupt).
+    String operator+(int num) const { return String(data + String(num).data); }
+    String operator+(unsigned int num) const { return String(data + String((uint32_t)num).data); }
+    String operator+(long num) const { return String(data + String(num).data); }
+    String operator+(unsigned long num) const { return String(data + String((size_t)num).data); }
+    String operator+(float num) const { return String(data + String(num).data); }
+    String operator+(double num) const { return String(data + String((float)num).data); }
+    String operator+(long long num) const { char b[32]; snprintf(b, sizeof(b), "%lld", num); return String(data + std::string(b)); }
+    String operator+(unsigned long long num) const { char b[32]; snprintf(b, sizeof(b), "%llu", num); return String(data + std::string(b)); }
     String& operator+=(const String& rhs) { data += rhs.data; return *this; }
     String& operator+=(char c) { data += c; return *this; }
+    String& operator+=(int num) { data += String(num).data; return *this; }
+    String& operator+=(unsigned int num) { data += String((uint32_t)num).data; return *this; }
+    String& operator+=(long num) { data += String(num).data; return *this; }
+    String& operator+=(unsigned long num) { data += String((size_t)num).data; return *this; }
+    String& operator+=(float num) { data += String(num).data; return *this; }
+    String& operator+=(double num) { data += String((float)num).data; return *this; }
+    String& operator+=(long long num) { char b[32]; snprintf(b, sizeof(b), "%lld", num); data += b; return *this; }
+    String& operator+=(unsigned long long num) { char b[32]; snprintf(b, sizeof(b), "%llu", num); data += b; return *this; }
     String operator+(const char* rhs) const { return String(data + std::string(rhs)); }
 
     // Modification
@@ -222,9 +241,11 @@ public:
     size_t readBytes(char* buffer, size_t length);
     size_t readBytes(uint8_t* buffer, size_t length);
     void flush();
+    void end() {} // Stub — firmware calls it before deep sleep to power down the USB console
     void setTimeout(uint32_t ms) {} // Stub — not used on Linux
     void setRxBufferSize(int size) {} // Stub
     void setTxBufferSize(int size) {} // Stub
+    void setTxTimeoutMs(uint32_t ms) {} // Stub — write backpressure cap, no real USB on Linux
 };
 
 extern HardwareSerial Serial;

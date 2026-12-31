@@ -61,14 +61,15 @@ cp T-HMI-PEPmonitor/.pio/build/lilygo-t-hmi/partitions.bin release
 
 echo 'Building SDCardContent archives'
 cd SDCardContent
-tar -cf ../release/SDCardContent.tar *
-tar -czf ../release/SDCardContent.tar.gz *
-zip -rq ../release/SDCardContent.zip *
+# games/monster (Pokemon-derived IP) must never ship — see TASK_INFO 14
+tar -cf ../release/SDCardContent.tar --exclude=games/monster *
+tar -czf ../release/SDCardContent.tar.gz --exclude=games/monster *
+zip -rq ../release/SDCardContent.zip * -x "games/monster/*"
 
 cp ../release/firmware.bin .
-tar -cf ../release/SDCardUpdate.tar --exclude=profiles.ini --exclude=systemconfig.ini *
-tar -czf ../release/SDCardUpdate.tar.gz --exclude=profiles.ini --exclude=systemconfig.ini *
-zip -rq ../release/SDCardUpdate.zip * -x profiles.ini -x systemconfig.ini
+tar -cf ../release/SDCardUpdate.tar --exclude=profiles.ini --exclude=systemconfig.ini --exclude=games/monster *
+tar -czf ../release/SDCardUpdate.tar.gz --exclude=profiles.ini --exclude=systemconfig.ini --exclude=games/monster *
+zip -rq ../release/SDCardUpdate.zip * -x profiles.ini -x systemconfig.ini -x "games/monster/*"
 rm firmware.bin
 cd ..
 

@@ -12,21 +12,27 @@
 
 void initLua();
 void initGames_lua(String gamePath, GameConfig* gameConfig, String* errorMessage);
-void drawShortBlowGame_lua(DISPLAY_T* display, BlowData* blowData, String* errorMessage);
-void drawEqualBlowGame_lua(DISPLAY_T* display, BlowData* blowData, String* errorMessage);
-void drawLongBlowGame_lua(DISPLAY_T* display, BlowData* blowData, String* errorMessage);
-void drawTrampolineGame_lua(DISPLAY_T* display, JumpData* jumpData, String* errorMessage);
-void drawInhalationGame_lua(DISPLAY_T* display, BlowData* blowData, String* errorMessage);
-void drawInhalationBlowGame_lua(DISPLAY_T* display, BlowData* blowData, String* errorMessage);
-bool displayProgressionMenu_lua(DISPLAY_T *display, String *errorMessage);
+void drawShortBlowGame_lua(GfxContext* display, BlowData* blowData, String* errorMessage);
+void drawEqualBlowGame_lua(GfxContext* display, BlowData* blowData, String* errorMessage);
+void drawLongBlowGame_lua(GfxContext* display, BlowData* blowData, String* errorMessage);
+void drawTrampolineGame_lua(GfxContext* display, JumpData* jumpData, String* errorMessage);
+void drawInhalationGame_lua(GfxContext* display, BlowData* blowData, String* errorMessage);
+void drawInhalationBlowGame_lua(GfxContext* display, BlowData* blowData, String* errorMessage);
+bool displayProgressionMenu_lua(GfxContext* display, String *errorMessage);
 void endGame_lua(String* errorMessage);
-bool displayWinScreen_lua(DISPLAY_T *display, String *errorMessage);
+bool displayWinScreen_lua(GfxContext* display, String *errorMessage);
+// Test-only: zeroes the updateBlowData/updateJumpData frame-delta statics so
+// host tests aren't order-fragile. Production never calls this.
+void luaResetBlowJumpTiming();
+// Test-only: clears the game dir initGames_lua sets, so root-relative test
+// scripts can't inherit a previous case's luaGamePath. Production never calls this.
+void luaResetLuaGamePath();
 String lua_dofile(const String path);
 String lua_dostring(const char* script, String marker);
 String lua_dostring(const char* script, String marker, bool strictMode);
 
 extern bool luaProgressionMenuRunning;
-extern DISPLAY_T* luaDisplay;
+extern GfxContext* luaDisplay;
 extern lua_State* luaState;
 
 #endif /* __GAME_LUA_H__ */

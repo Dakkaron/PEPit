@@ -11,6 +11,11 @@
   #define VERSION "0.0"
 #endif
 
+/* App build toggles live HERE, not in platformio.ini: any build_flags
+ * change invalidates every library object (full ~40 min device rebuild);
+ * editing this header only recompiles application code. The engine toggles
+ * (ENGINE3D_TEXCACHE / W3D_PERF_DEBUG) live in lib/engine3d/engine3d.hpp. */
+
 #define LAST_BLOW_SUCCEEDED 0B00000001
 #define LAST_BLOW_FAILED    0B00000010
 #define NEW_BLOW            0B00000100
@@ -97,6 +102,7 @@ struct GameConfig {
   String progressionMenuScriptPath;
   String winScreenScriptPath;
   bool isHidden = false;
+  bool requiresJoystick = false;
 };
 
 struct ProfileData {

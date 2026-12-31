@@ -47,10 +47,10 @@ FillRect(220, 200, 100, 40, 0x001F)
 DrawString("Fertig", 245, 215)
 MenuItems[#MenuItems + 1] = { x = 220, y = 200, w = 100, h = 40, act = function() CloseProgressionMenu() end }
 
-if IsTouchInZone(10, 60, 220, 35) and MenuItems[1] then
+if IsTapInZone(10, 60, 220, 35) and MenuItems[1] then
   MenuSel = 0
   MenuItems[1].act()
-elseif IsTouchInZone(220, 200, 100, 40) then
+elseif IsTapInZone(220, 200, 100, 40) then
   CloseProgressionMenu()
 end
 

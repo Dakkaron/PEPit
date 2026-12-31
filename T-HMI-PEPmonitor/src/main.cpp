@@ -9,12 +9,16 @@
 #include <SPI.h>
 #include <SD.h>
 #include <OneButton.h>
+#include <cstring>
 #include "esp_log.h"
 #include "esp_err.h"
 #include "driver/ledc.h"
 #include "esp_pm.h"
 
 #include "hardware/gfxHandler.hpp"
+#include "panel.hpp"
+#include "gfx2d.hpp"
+#include "gfx_backend.h"
 #include "hardware/pressuresensor.h"
 #include "hardware/touchHandler.h"
 #include "hardware/wifiHandler.h"
@@ -31,6 +35,10 @@
 #include "systemStateHandler.h"
 #include "hardware/joystickHandler.h"
 #include "hardware/prefsHandler.h"
+
+#ifndef PEPIT_COMPAT
+#include <esp_heap_caps.h>
+#endif
 
 #define LEDC_TIMER              LEDC_TIMER_0
 #define LEDC_MODE               LEDC_LOW_SPEED_MODE
@@ -87,6 +95,81 @@ void setBrightness(uint32_t value) {
   }*/
 }
 
+static void* splashBmpAlloc(size_t size) {
+  return heap_caps_malloc(size, MALLOC_CAP_SPIRAM);
+}
+
+static uint16_t* splashFrameBegin() {
+  const size_t bytes = (size_t)SCREEN_WIDTH * SCREEN_HEIGHT * sizeof(uint16_t);
+  uint16_t* buf = (uint16_t*)splashBmpAlloc(bytes);
+  if (buf) std::memset(buf, 0, bytes);  // TFT_BLACK == 0x0000
+  return buf;
+}
+
+static void splashFrameEnd(uint16_t* buf) {
+  gfx2d::gfxBackendOverlayRect(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, buf);
+  free(buf);
+}
+
+static void splashDrawBmp(gfx2d::Target& t, uint16_t* pixels, int16_t w, int16_t h) {
+  if (!pixels) return;
+  gfx2d::Sprite s{};
+  s.pixels = pixels;
+  s.w = w;
+  s.h = h;
+  s.key = 0x0000;
+  s.hasKey = true;
+  gfx2d::gfxBlitSprite(t, s, 0, 0, 0x0000, 1.0f, 0, 0, -1, -1, GFX2D_TRANSP_MASK);
+}
+
+// Non-static: the [gfx][splash] test extern-declares and drives these seams.
+void drawSplashGreeting() {
+  uint16_t* buf = splashFrameBegin();
+  if (!buf) return;
+  gfx2d::Target t = gfx2d::makeTarget(buf, SCREEN_WIDTH, SCREEN_HEIGHT);
+  gfx2d::TextStyle style{};
+  style.color = style.bgColor = TFT_WHITE;
+  style.size = 2;
+  style.datum = TL_DATUM;
+  gfx2d::gfxDrawString(t, "Nicht", 10, 10, style);
+  gfx2d::gfxDrawString(t, "blasen!", 10, 25, style);
+  splashFrameEnd(buf);
+}
+
+// Pixels go to PSRAM: internal RAM is too tight this early in boot. nullptr
+// on load failure; the caller draws the splash without the BMP.
+uint16_t* loadSplashBmp(int16_t* outW, int16_t* outH) {
+  uint16_t* pixels = nullptr;
+  if (!gfx2d::gfxLoadBmpPixels("/gfx/splash.bmp", 0, 0x0000, splashBmpAlloc,
+                               &pixels, outW, outH)) {
+    return nullptr;
+  }
+  return pixels;
+}
+
+void drawSplashBmpFrame(uint16_t* pixels, int16_t w, int16_t h) {
+  uint16_t* buf = splashFrameBegin();
+  if (!buf) return;
+  gfx2d::Target t = gfx2d::makeTarget(buf, SCREEN_WIDTH, SCREEN_HEIGHT);
+  splashDrawBmp(t, pixels, w, h);
+  splashFrameEnd(buf);
+}
+
+// Re-blit the BMP so it stays on screen through the version delay.
+void drawSplashVersionFrame(const String& text, uint16_t textColor,
+                            uint16_t* bmpPixels, int16_t bmpW, int16_t bmpH) {
+  uint16_t* buf = splashFrameBegin();
+  if (!buf) return;
+  gfx2d::Target t = gfx2d::makeTarget(buf, SCREEN_WIDTH, SCREEN_HEIGHT);
+  splashDrawBmp(t, bmpPixels, bmpW, bmpH);
+  gfx2d::TextStyle style{};
+  style.color = style.bgColor = textColor;
+  style.size = 2;
+  style.datum = TR_DATUM;
+  gfx2d::gfxDrawString(t, text.c_str(), SCREEN_WIDTH, 2, style);
+  splashFrameEnd(buf);
+}
+
 void setup() {
   esp_log_level_set("wifi", ESP_LOG_WARN);
   pinMode(PWR_ON_PIN, OUTPUT);
@@ -116,21 +199,25 @@ void setup() {
   Serial.setRxBufferSize(10240);
   Serial.setTxBufferSize(1024);
   Serial.begin(115200);
+  // tx_timeout_ms=1 → bounded ~20ms budget (20 retries × 1ms) when the TX ring
+  // is full, not 20×100ms (2s): a killed monitor with the cable still plugged
+  // would otherwise stall the game for seconds per write. The small wait rescues
+  // burst output; normal output fits the 1024B ring. Over-budget writes truncate
+  // — deliberate: the firmware never stalls on a slow host.
+  Serial.setTxTimeoutMs(1);
 
   pinMode(PWR_EN_PIN, OUTPUT);
   digitalWrite(PWR_EN_PIN, HIGH);
 
   getSystemUpdateAvailableStatus(); // Trigger connecting to Wifi
-  tft.init();
-  tft.setRotation(SCREEN_ROTATION);
-  tft.setSwapBytes(false);
-  tft.fillScreen(TFT_BLACK);
+  panelInit();
+  panelFillScreen(TFT_BLACK);
 
   initGfxHandler();
-  tft.setTextSize(2);
+  gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+  gfxContext.setTextSize(2);
   if (!isSkipSplashScreen()) {
-    tft.drawString("Nicht", 10, 10);
-    tft.drawString("blasen!", 10, 25);
+    drawSplashGreeting();
   }
   String errorMessage;
   initPressureSensor(&errorMessage);
@@ -146,26 +233,26 @@ void setup() {
   initSD(&errorMessage);
   checkFailWithMessage(errorMessage);
   
-  tft.fillScreen(TFT_BLACK);
-  spr.frameBuffer(0);
-  spr.fillSprite(TFT_BLACK);
-  spr.frameBuffer(1);
-  spr.fillSprite(TFT_BLACK);
+  uint16_t* bmpPixels = nullptr;
+  int16_t bmpW = 0, bmpH = 0;
   if (!isSkipSplashScreen()) {
-    loadBmp(&spr, "/gfx/splash.bmp");
-    spr.pushSpriteI80(0,0);
+    bmpPixels = loadSplashBmp(&bmpW, &bmpH);
+    if (bmpPixels) {
+      drawSplashBmpFrame(bmpPixels, bmpW, bmpH);
+    }
   }
   checkForPrefsReset();
   initSystemConfig(&errorMessage);
   checkFailWithMessage(errorMessage);
   configTime(systemConfig.timezoneOffset, 0, "pool.ntp.org", "time.nist.gov");
 
-  uint8_t defaultTextDatum = tft.getTextDatum();
-  tft.setTextColor(TFT_BLACK);
-  tft.setTextDatum(TR_DATUM);
   if (!isSkipSplashScreen()) {
-    tft.drawString("Version "+String(VERSION), 320, 2);
-    tft.setTextDatum(defaultTextDatum);
+    // Black-on-black: the version text is invisible — a pre-existing bug,
+    // kept as-is.
+    drawSplashVersionFrame("Version " + String(VERSION), TFT_BLACK, bmpPixels, bmpW, bmpH);
+    if (bmpPixels) {
+      free(bmpPixels);
+    }
     Serial.println(F("done"));
     delay(1000);
   }
@@ -174,11 +261,7 @@ void setup() {
   Serial.print(VERSION);
   Serial.println("' initialized");
 
-  tft.fillScreen(TFT_BLACK);
-  spr.frameBuffer(0);
-  spr.fillSprite(TFT_BLACK);
-  spr.frameBuffer(1);
-  spr.fillSprite(TFT_BLACK);
+  panelFillScreen(TFT_BLACK);
   checkForAndRunUpdateFromSD(&errorMessage, false);
   checkFailWithMessage(errorMessage);
 

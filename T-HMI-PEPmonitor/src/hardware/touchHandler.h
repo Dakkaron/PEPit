@@ -35,5 +35,7 @@ extern XPT2046 touch;
 void initTouch();
 void runTouchCalibration();
 bool isTouchInZone(int32_t x, int32_t y, int32_t w, int32_t h);
+void updateTouchFrameState();
+bool isTapInZone(int32_t x, int32_t y, int32_t w, int32_t h);
 
 #endif /*__TOUCH_HANDLER_H__*/

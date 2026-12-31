@@ -1,5 +1,6 @@
 #include "powerHandler.h"
 #include "gfxHandler.hpp"
+#include "panel.hpp"
 #include "serialHandler.h"
 #include "systemStateHandler.h"
 #include "pressuresensor.h"
@@ -8,6 +9,12 @@
 #include "esp_adc/adc_oneshot.h"
 #include "esp_adc/adc_cali.h"
 #include "esp_adc/adc_cali_scheme.h"
+#include "gfx2d.hpp"
+#include "engine3d.hpp"
+#ifndef PEPIT_COMPAT
+#include "soc/rtc_cntl_reg.h"
+#include "soc/rtc_io_reg.h"
+#endif
 
 #define REGISTER_BUTTON_LISTENERS_AFTER_NUMBER_OF_CHECKS 50
 
@@ -116,13 +123,48 @@ bool isSkipSplashScreen() {
     return skipSplashScreen || reason == ESP_RST_SW || reason == ESP_RST_USB;
 }
 
+static void endUsbConsoleBeforeSleep() {
+    Serial.flush();
+    Serial.end();
+}
+
+// Diagnostic: dump the RTC wake-related state right before deep sleep so the
+// bad (post-esptool) and good (post-POR) states can be diffed register by
+// register. Device-only; the host build (PEPIT_COMPAT) stubs it out.
+static void dumpRtcWakeState() {
+#ifndef PEPIT_COMPAT
+    Serial.println("[rtc-dump] === RTC wake state (pre-deep-sleep) ===");
+    Serial.printf("[rtc-dump] reset reason=%d gpio21 level=%d\n",
+                  (int)esp_reset_reason(), (int)rtc_gpio_get_level(GPIO_NUM_21));
+    Serial.printf("[rtc-dump] DIG_ISO=0x%08lx DIG_PAD_HOLD=0x%08lx\n",
+                  (unsigned long)REG_READ(RTC_CNTL_DIG_ISO_REG),
+                  (unsigned long)REG_READ(RTC_CNTL_DIG_PAD_HOLD_REG));
+    Serial.printf("[rtc-dump] EXT_WAKEUP_CONF=0x%08lx EXT_WAKEUP1=0x%08lx EXT_WAKEUP1_STATUS=0x%08lx\n",
+                  (unsigned long)REG_READ(RTC_CNTL_EXT_WAKEUP_CONF_REG),
+                  (unsigned long)REG_READ(RTC_CNTL_EXT_WAKEUP1_REG),
+                  (unsigned long)REG_READ(RTC_CNTL_EXT_WAKEUP1_STATUS_REG));
+    Serial.printf("[rtc-dump] IO_EXT_WAKEUP0=0x%08lx\n",
+                  (unsigned long)REG_READ(RTC_IO_EXT_WAKEUP0_REG));
+    Serial.printf("[rtc-dump] SLP_TIMER0=0x%08lx SLP_TIMER1=0x%08lx\n",
+                  (unsigned long)REG_READ(RTC_CNTL_SLP_TIMER0_REG),
+                  (unsigned long)REG_READ(RTC_CNTL_SLP_TIMER1_REG));
+    Serial.printf("[rtc-dump] STATE0=0x%08lx OPTION1=0x%08lx SLOW_CLK_CONF=0x%08lx\n",
+                  (unsigned long)REG_READ(RTC_CNTL_STATE0_REG),
+                  (unsigned long)REG_READ(RTC_CNTL_OPTION1_REG),
+                  (unsigned long)REG_READ(RTC_CNTL_SLOW_CLK_CONF_REG));
+    Serial.println("[rtc-dump] === end ===");
+#else
+    (void)0;
+#endif
+}
+
 void deepSleepReset() {
     if (!xSemaphoreTake(resetMutex, 0)) {
         return;
     }
     Serial.println("[power] deepSleepReset() start");
     skipSplashScreen = true;
-    tft.writecommand(0x10);
+    panelSleepIn();
     powerDownPressureSensor(true);
     digitalWrite(M5STACK_JOYSTICK2_POWER_PIN, LOW);
     SD_MMC.end();
@@ -144,6 +186,8 @@ void deepSleepReset() {
 
     esp_sleep_enable_timer_wakeup(1000); // Set wakeup timer as wakeup source
     Serial.println("[power] entering deep sleep");
+    dumpRtcWakeState();
+    endUsbConsoleBeforeSleep();
     esp_deep_sleep_start();
 }
 
@@ -180,6 +224,16 @@ static bool waitForPowerButtonRelease() {
     return false;
 }
 
+// One charging-display frame: clear to black, system chrome, strip present.
+// gfxRecBG resets the record list, so each frame is a clean slate — the
+// recorder-only replacement for fillSprite(BLACK) + doSystemTasks() +
+// pushSpriteFast().
+void presentChargingFrame() {
+    gfx2d::gfxRecBG(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
+    doSystemTasks();
+    presentRecordedFrame3D();
+}
+
 void power_off() {
     if (!xSemaphoreTake(poweroffMutex, 0)) {
         return;
@@ -190,23 +244,17 @@ void power_off() {
     buttonPwr.attachLongPressStop(nullptr);
     buttonUsr.attachClick(nullptr);
     buttonUsr.attachLongPressStop(nullptr);
-    
-    uint32_t lastMs = millis();
-    uint32_t ms = millis();
-    tft.fillScreen(TFT_BLACK);
-    spr.frameBuffer(1);
-    spr.fillSprite(TFT_GREEN);
-    spr.frameBuffer(2);
-    spr.fillSprite(TFT_BLACK);
-    spr.pushSpriteI80(0,0);
+
+    // This context owns the whole frame until deep sleep: it attaches the
+    // recorder (dormant in production outside Lua games) so drawSystemStats
+    // records instead of drawing directly.
+    gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+    gfx2d::gfxRecBG(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
+    presentRecordedFrame3D();
     int32_t numberOfChecksForButtonStable = 0;
 
     while (readBatteryVoltage()>4200) { // Charging display
-        spr.fillSprite(TFT_BLACK);
-        doSystemTasks();
-        lastMs = ms;
-        ms = millis();
-        spr.pushSpriteI80(0,0);
+        presentChargingFrame();
         handleSerial();
         vTaskDelay(1); // watchdog
         if (!buttonListenerRegistered) {
@@ -225,7 +273,7 @@ void power_off() {
     delay(50);
 
     Serial.println("Deep sleep starting");
-    tft.writecommand(0x10);
+    panelSleepIn();
     powerDownPressureSensor(true);
     digitalWrite(M5STACK_JOYSTICK2_POWER_PIN, LOW);
     SD_MMC.end();
@@ -241,5 +289,7 @@ void power_off() {
     gpio_hold_en(GPIO_NUM_14);
     gpio_deep_sleep_hold_en();
     Serial.println("[power] about to enter deep sleep");
+    dumpRtcWakeState();
+    endUsbConsoleBeforeSleep();
     esp_deep_sleep_start();
 }

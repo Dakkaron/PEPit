@@ -30,71 +30,68 @@ if GameMode == GAME_MODE_OVERVIEW then
 
     local joystickX, joystickY = GetJoystickXY()
     local overviewJoyBtn = GetJoystickButton()
-    if not Touched then
-        if (IsTouchInZone(0, 96, 111, 38) or (JoystickSelection==0 and overviewJoyBtn and not FieldJoyWas)) and Energy >= 0.2 then --Berrypicking
-            Energy = Energy - 0.2
-            ShowEarningSpriteUntil = Ms + 2000
-            ShowEarningSprite = SBerry
-            ShowEarningSpriteX = 50
-            ShowEarningSpriteY = 80
-            ShowEarningSpriteScaleX = 0.5
-            ShowEarningSpriteScaleY = 0.5
-            ShowEarningSpriteFrame = -1
-            ShowEarningsText = "+€10"
-            Money = Money + 10
-        elseif (IsTouchInZone(175, 145, 146, 35) or (JoystickSelection==1 and overviewJoyBtn and not FieldJoyWas)) and Energy >= 0.2 then --Fishing
-            Energy = Energy - 0.2
-            ShowEarningSpriteUntil = Ms + 2000
-            ShowEarningSpriteX = 175
-            ShowEarningSpriteY = 145
-            ShowEarningSpriteScaleX = 1
-            ShowEarningSpriteScaleY = 1
-            ShowEarningSprite = SFish
-            local fishResult = math.random()
-            if fishResult < 0.2 then
-                ShowEarningSpriteFrame = 0
-                ShowEarningsText = "+€0"
-            elseif fishResult < 0.5 then
-                ShowEarningSpriteFrame = 1
-                ShowEarningsText = "+€5"
-                Money = Money + 5
-            elseif fishResult < 0.75 then
-                ShowEarningSpriteFrame = 2
-                ShowEarningsText = "+€12"
-                Money = Money + 12
-            elseif fishResult < 0.95 then
-                ShowEarningSpriteFrame = 3
-                ShowEarningsText = "+€20"
-                Money = Money + 20
-            else
-                ShowEarningSpriteFrame = 4
-                ShowEarningsText = "+€30"
-                Money = Money + 30
-            end
-        elseif IsTouchInZone(0, 79, 170, 17) or IsTouchInZone(110, 79, 60, 34) or (JoystickSelection==2 and overviewJoyBtn and not FieldJoyWas) then --Field
-            GameMode = GAME_MODE_FIELD
-            fieldItemSelection = 0
+    if (IsTapInZone(0, 96, 111, 38) or (JoystickSelection==0 and overviewJoyBtn and not FieldJoyWas)) and Energy >= 0.2 then
+        Energy = Energy - 0.2
+        ShowEarningSpriteUntil = Ms + 2000
+        ShowEarningSprite = SBerry
+        ShowEarningSpriteX = 50
+        ShowEarningSpriteY = 80
+        ShowEarningSpriteScaleX = 0.5
+        ShowEarningSpriteScaleY = 0.5
+        ShowEarningSpriteFrame = -1
+        ShowEarningsText = "+€10"
+        Money = Money + 10
+    elseif (IsTapInZone(175, 145, 146, 35) or (JoystickSelection==1 and overviewJoyBtn and not FieldJoyWas)) and Energy >= 0.2 then
+        Energy = Energy - 0.2
+        ShowEarningSpriteUntil = Ms + 2000
+        ShowEarningSpriteX = 175
+        ShowEarningSpriteY = 145
+        ShowEarningSpriteScaleX = 1
+        ShowEarningSpriteScaleY = 1
+        ShowEarningSprite = SFish
+        local fishResult = math.random()
+        if fishResult < 0.2 then
+            ShowEarningSpriteFrame = 0
+            ShowEarningsText = "+€0"
+        elseif fishResult < 0.5 then
+            ShowEarningSpriteFrame = 1
+            ShowEarningsText = "+€5"
+            Money = Money + 5
+        elseif fishResult < 0.75 then
+            ShowEarningSpriteFrame = 2
+            ShowEarningsText = "+€12"
+            Money = Money + 12
+        elseif fishResult < 0.95 then
+            ShowEarningSpriteFrame = 3
+            ShowEarningsText = "+€20"
+            Money = Money + 20
+        else
+            ShowEarningSpriteFrame = 4
+            ShowEarningsText = "+€30"
+            Money = Money + 30
         end
+    elseif IsTapInZone(0, 79, 170, 17) or IsTapInZone(110, 79, 60, 34) or (JoystickSelection==2 and overviewJoyBtn and not FieldJoyWas) then
+        GameMode = GAME_MODE_FIELD
+        fieldItemSelection = 0
+    end
 
-        if not FieldNavMoved then
-            local dir = 0
-            if math.abs(joystickX) > 0.2 then
-                dir = joystickX > 0 and 1 or -1
-            elseif math.abs(joystickY) > 0.2 then
-                dir = joystickY > 0 and 1 or -1
-            end
-            if dir ~= 0 then
-                JoystickSelection = (JoystickSelection + dir) % JOYSTICK_SELECTION_OVERVIEW_LIMIT
-                FieldNavMoved = true
-            end
-        elseif math.abs(joystickX) <= 0.2 and math.abs(joystickY) <= 0.2 then
-            FieldNavMoved = false
+    if not FieldNavMoved then
+        local dir = 0
+        if math.abs(joystickX) > 0.2 then
+            dir = joystickX > 0 and 1 or -1
+        elseif math.abs(joystickY) > 0.2 then
+            dir = joystickY > 0 and 1 or -1
         end
+        if dir ~= 0 then
+            JoystickSelection = (JoystickSelection + dir) % JOYSTICK_SELECTION_OVERVIEW_LIMIT
+            FieldNavMoved = true
+        end
+    elseif math.abs(joystickX) <= 0.2 and math.abs(joystickY) <= 0.2 then
+        FieldNavMoved = false
     end
 
     FieldJoyWas = overviewJoyBtn
 
-    Touched = IsTouchInZone(0,0,320,240)
 elseif GameMode == GAME_MODE_FIELD then
     DrawSprite(SField_watered, 0, 0)
     DrawSprite(SField_tilled, 11, 20)
@@ -134,8 +131,7 @@ elseif GameMode == GAME_MODE_FIELD then
         FieldSel = (FieldSel + 1) % 59
     end
 
-    local fieldPressed = IsTouchInZone(0, 0, 320, 240)
-    if fieldPressed and not FieldTapWas then
+    if IsTapInZone(0, 0, 320, 240) then
         local tapSlot = -1
         if IsTouchInZone(287, 20, 35, 29) then
             tapSlot = 55
@@ -156,7 +152,6 @@ elseif GameMode == GAME_MODE_FIELD then
             FieldSel = tapSlot
         end
     end
-    FieldTapWas = fieldPressed
 
     local fieldJoyX, fieldJoyY = GetJoystickXY()
     if not FieldNavMoved then
@@ -207,24 +202,18 @@ elseif GameMode == GAME_MODE_FIELD then
     FieldJoyWas = fieldJoyBtn
 
     if not IsTouchInZone(0,0,320,240) then
-        Touched = false
         LastFieldGridUpdateX = -1
         LastFieldGridUpdateY = -1
     end
-    if IsTouchInZone(287, 20, 35, 29) and Touched == false then
-        Touched = true
+    if IsTouchInZone(287, 20, 35, 29) then
         fieldItemSelection = FIELD_ITEM_SELECTION_PLOW
-    elseif IsTouchInZone(287, 60, 35, 26) and Touched == false then
-        Touched = true
+    elseif IsTouchInZone(287, 60, 35, 26) then
         fieldItemSelection = FIELD_ITEM_SELECTION_WATERING_CAN
-    elseif IsTouchInZone(287, 100, 35, 26) and Touched == false then
-        Touched = true
+    elseif IsTouchInZone(287, 100, 35, 26) then
         fieldItemSelection = FIELD_ITEM_SELECTION_SEEDBAG
-    elseif IsTouchInZone(278, 190, 40, 225) and Touched == false then
-        Touched = true
+    elseif IsTouchInZone(278, 190, 40, 225) then
         GameMode = GAME_MODE_OVERVIEW
     elseif IsTouchInZone(22, 10, 274, 130) and Energy >= FIELD_ACTION_ENERGY then
-        Touched = true
         local touchX = GetTouchX()
         local touchY = GetTouchY()
         if fieldItemSelection == FIELD_ITEM_SELECTION_PLOW then

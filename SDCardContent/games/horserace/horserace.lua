@@ -16,7 +16,7 @@ if GetJoystickButton() and PlayerHorse.jumpEnd<Ms then
   PlayerHorse.jumpEnd = Ms + 750
 end
 if LeftHandedMode then
-  if IsTouchInZone(0, 0, 50, 69) and PlayerHorse.jumpEnd<Ms then
+  if IsTapInZone(0, 0, 50, 69) and PlayerHorse.jumpEnd<Ms then
     PlayerHorse.jumpEnd = Ms + 750
   elseif IsTouchInZone(0, 80, 50, 44) then
     xShift = -MsDelta * 0.07
@@ -24,7 +24,7 @@ if LeftHandedMode then
     xShift = MsDelta * 0.07
   end
 else
-  if IsTouchInZone(0, 0, 50, 69) and PlayerHorse.jumpEnd<Ms then
+  if IsTapInZone(0, 0, 50, 69) and PlayerHorse.jumpEnd<Ms then
     PlayerHorse.jumpEnd = Ms + 750
   elseif IsTouchInZone(270, 80, 50, 44) then
     xShift = -MsDelta * 0.07

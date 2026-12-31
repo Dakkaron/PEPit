@@ -6,7 +6,6 @@
  */
 
 #include "Arduino.h"
-#include "TFT_eSPI.h"
 #include "WiFi.h"
 #include "SPI.h"
 #include "SD.h"
@@ -39,36 +38,6 @@ size_t targzTotalBytesFn(FS& fs) {
 
 size_t targzFreeBytesFn(FS& fs) {
     return 999999999; // Pretend plenty of space so unpacking doesn't fail
-}
-
-// ============================================================
-// gfxHandler wrapper functions (7-arg versions for header compat)
-// The original gfxHandler.hpp declares 7-arg drawButton/drawImageButton,
-// but gfxHandler.cpp defines 8-arg versions (with textColor). These wrappers
-// bridge the gap by providing the 7-arg signatures with default textColor.
-// ============================================================
-
-extern "C++" {
-    void drawImageButton(TFT_eSprite* display, String path, int16_t x, int16_t y,
-                         int16_t w, int16_t h, uint16_t color);
-    void drawButton(TFT_eSprite* display, String text, int16_t x, int16_t y,
-                    int16_t w, int16_t h, uint16_t color);
-}
-
-void drawImageButton(TFT_eSprite* display, String path, int16_t x, int16_t y,
-                     int16_t w, int16_t h, uint16_t color) {
-    // Draw a button with an image — stubbed on Linux (no BMP loading from SD)
-    (void)display; (void)path; (void)x; (void)y; (void)w; (void)h; (void)color;
-}
-
-void drawButton(TFT_eSprite* display, String text, int16_t x, int16_t y,
-                int16_t w, int16_t h, uint16_t color) {
-    // Draw a text button — stubbed on Linux (basic rectangle + text)
-    if (!display) return;
-    display->fillRect(x, y, w, h, color);
-    display->setTextDatum(CC_DATUM);
-    display->setTextColor(TFT_WHITE);
-    display->drawString(text, x + w / 2, y + h / 2);
 }
 
 // ============================================================

@@ -1,10 +1,6 @@
 #include "gfxHandler.hpp"
-#include <SD_MMC.h>
-#include <FS.h>
-#include <SPI.h>
-#include <SD.h>
-#include <algorithm>
 #include <vector>
+#include <math.h>
 #include "hardware/touchHandler.h"
 #include "hardware/sdHandler.h"
 #include "hardware/serialHandler.h"
@@ -16,743 +12,121 @@
 #include "systemconfig.h"
 #include "autoSelection.h"
 #include "joystickHandler.h"
-#include "hardware/engine3d.hpp"
+#include "engine3d.hpp"
+#include "panel.hpp"
+#include "gfx2d.hpp"
 
-#define GFXFF 1
 #define MYFONT5x7 &Font5x7Fixed
-
-#define SWAP_BYTES(a) (((a & 0xFF) << 8) | ((a & 0xFF00) >> 8))
-#define COMPOSE_RGB565(r, g, b) ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3)
-
-#define ALPHA_BLEND_PIXEL(origP, newP, alpha, invAlpha) ((uint32_t)(invAlpha * (origP & 0xF800) + alpha * (newP & 0xF800)) & 0xF800) | \
-                                                        ((uint32_t)(invAlpha * (origP & 0x07E0) + alpha * (newP & 0x07E0)) & 0x07E0) | \
-                                                        ((uint32_t)(invAlpha * (origP & 0x001F) + alpha * (newP & 0x001F)) & 0x001F)
-
-#define BMP16_ALPHA_FLAG_OFFSET 0x43
 
 #define SELECTION_MODE_NO_SELECTION 0
 #define SELECTION_MODE_PROFILE 1
 #define SELECTION_MODE_GAME 2
 #define SELECTION_MODE_DONE 3
 
-#define swap(x, y) do \
-  { unsigned char swap_temp[sizeof(x) == sizeof(y) ? (signed)sizeof(x) : -1]; \
-    memcpy(swap_temp, &y, sizeof(x)); \
-    memcpy(&y, &x, sizeof(x)); \
-    memcpy(&x, swap_temp, sizeof(x)); \
-  } while(0)
-
-TFT_eSPI tft = TFT_eSPI();
-TFT_eSprite spr = TFT_eSprite(&tft);
+GfxContext gfxContext;
 #define SYSTEM_STATS_SPRITE_COUNT 6
-static TFT_eSprite* systemStatsSprites = nullptr;
+
+int32_t GfxContext::textWidth(const char* s) const {
+  return gfx2d::gfxTextWidth(s) * textsize;
+}
+
+int32_t GfxContext::fontHeight() const {
+  return font ? (int32_t)font->yAdvance * textsize : 0;
+}
 
 void initGfxHandler() {
-  tft.writecommand(0x11);
-  tft.fillScreen(TFT_BLACK);
-  spr.setColorDepth(16);
-  spr.createSprite(SCREEN_WIDTH, SCREEN_HEIGHT, 2);
-  spr.frameBuffer(0);
-  spr.fillSprite(TFT_BLACK);
-  spr.frameBuffer(1);
-  spr.fillSprite(TFT_BLACK);
-  spr.setTextColor(TFT_WHITE);
-
-  tft.setFreeFont(MYFONT5x7);
-  spr.setFreeFont(MYFONT5x7);
+  panelSleepOut();
+  panelFillScreen(TFT_BLACK);
+  gfxContext.setFreeFont(MYFONT5x7);
+  // gfx2d keeps its own font pointer; recorded text renders as a silent no-op
+  // without it (chrome record path).
+  gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)MYFONT5x7);
 }
 
-static uint16_t read16(fs::File &f) {
-  uint16_t result;
-  ((uint8_t *)&result)[0] = f.read(); // LSB
-  ((uint8_t *)&result)[1] = f.read(); // MSB
-  return result;
-}
+// Time-bar shatter state: non-static so the [gfx][progressbar] test can
+// extern-declare and drive these (mirroring the calibration seams).
+bool gTimeBarShatterArmed = true;
+uint32_t gTimeBarShatterStartMs = 0;
+static const uint32_t kTimeBarShatterMs = 450;
+static const float kShatterGravity = 1400.0f;
 
+// Fixed table: every trajectory is a pure function of elapsed time, so each
+// frame re-records identical shards.
+struct ShatterShard {
+  int16_t yOff;
+  int16_t vx;
+  int16_t vy;
+  int16_t spin;
+  int16_t len;
+};
+static const ShatterShard kShatterShards[4] = {
+  {0, 60,  -90,  720, 7},
+  {3, 35, -115, -560, 5},
+  {6, 75,  -55,  850, 6},
+  {9, 20,  -75, -700, 4},
+};
 
-static uint32_t read32(fs::File &f) {
-  uint32_t result;
-  ((uint8_t *)&result)[0] = f.read(); // LSB
-  ((uint8_t *)&result)[1] = f.read();
-  ((uint8_t *)&result)[2] = f.read();
-  ((uint8_t *)&result)[3] = f.read(); // MSB
-  return result;
-}
-
-static void parseBitmapLine(File* bmpFS, uint8_t* lineBuffer, uint16_t bytesPerPixel, uint16_t w, bool hasAlpha, uint16_t padding, uint16_t maskingColor, bool enableDitherTransparency, bool oddRow) {
-  uint8_t r, g, b, a;
-  // No zeroing here: the conversion loop below writes a value for every one of the
-  // w pixels, and the trailing bmp row padding is never read back.
-  bmpFS->read(lineBuffer, w * bytesPerPixel);
-  uint8_t*  bptr = lineBuffer;
-  uint16_t* tptr = (uint16_t*)lineBuffer;
-  // Convert 24 to 16 bit colours
-  for (uint16_t col = 0; col < w; col++) {
-    if (bytesPerPixel == 4) {
-      b = *bptr++;
-      g = *bptr++;
-      r = *bptr++;
-      a = *bptr++;
-      if (a == 0 || (enableDitherTransparency && (col & 0x01) == oddRow)) {
-        *tptr++ = SWAP_BYTES(maskingColor);
-      } else {
-        uint16_t res = COMPOSE_RGB565(r,g,b);
-        if (res == maskingColor) {
-          res = (res & 0xFFDF) | (~res & 0x0020); // flip lowest green bit
-        }
-        *tptr++ = SWAP_BYTES(res);
-      }
-    } else if (bytesPerPixel == 3) {
-      if (enableDitherTransparency && (col & 0x01) == oddRow) {
-        *tptr++ = SWAP_BYTES(maskingColor);
-      } else {
-        b = *bptr++;
-        g = *bptr++;
-        r = *bptr++;
-        uint16_t res = COMPOSE_RGB565(r,g,b);
-        *tptr++ = SWAP_BYTES(res);
-      }
-    } else if (bytesPerPixel == 2) {
-      if (hasAlpha) {
-        uint16_t color = (*bptr++);
-        color |= (*bptr++) << 8;
-        a = (color & 0x8000) >> 15;
-        if (a == 0 || (enableDitherTransparency && (col & 0x01) == oddRow)) {
-          *tptr++ = SWAP_BYTES(maskingColor);
-        } else {
-          r = (color & 0xFC00) >> 10;
-          g = (color & 0x03E0) >> 5;
-          b = (color & 0x001F);
-          if (color == maskingColor) {
-            g = (g & 0xFFFE) | (~g & 0x1); // flip lowest green bit
-          }
-          uint16_t res = (r << 11) | (g << 6) | b;
-          *tptr++ = SWAP_BYTES(res);
-        }
-      } else {
-        if (enableDitherTransparency && ((col & 0x01) == oddRow)) {
-          bptr++;
-          bptr++;
-          *tptr++ = SWAP_BYTES(maskingColor);
-        } else {
-          uint16_t color = (*bptr++) << 8;
-          color |= (*bptr++);
-          *tptr++ = color;
-        }
-      }
-    }
-  }
-  // Read any line padding
-  if (padding) {
-    bmpFS->read((uint8_t*)tptr, padding);
-  }
-}
-
-bool getBmpDimensions(String filename, int16_t* w, int16_t* h) {
-  File bmpFS;
-  bmpFS = SD_MMC.open(filename);
-
-  if (!bmpFS)
-  {
-    Serial.print("File not found: ");
-    Serial.println(filename);
-    Serial.println("#");
-    return false;
-  }
-  uint16_t headerBytes = read16(bmpFS);
-  if (headerBytes == 0x4D42) {
-    read32(bmpFS);
-    read32(bmpFS);
-    read32(bmpFS);
-    read32(bmpFS);
-    *w = read32(bmpFS);
-    *h = read32(bmpFS);
-  } else {
-    Serial.print("Wrong file format: ");
-    Serial.println(headerBytes);
-    bmpFS.close();
-    return false;
-  }
-  bmpFS.close();
-  return true;
-}
-
-bool loadBmp(DISPLAY_T* display, String filename) {
-  return loadBmp(display, filename, 0);
-}
-
-bool loadBmp(DISPLAY_T* display, String filename, uint8_t options) {
-  return loadBmpAnim(&display, filename, 1, options);
-}
-
-bool loadBmp(DISPLAY_T* display, String filename, uint8_t options, uint16_t maskingColor) {
-  return loadBmpAnim(&display, filename, 1, options, maskingColor);
-}
-
-bool loadBmpAnim(DISPLAY_T** display, String filename, uint8_t animFrames) {
-  return loadBmpAnim(display, filename, animFrames, 0);
-}
-
-bool loadBmpAnim(DISPLAY_T** displays, String filename, uint8_t animFrames, uint8_t options) {
-  return loadBmpAnim(displays, filename, animFrames, options, TFT_BLACK);
-}
-
-/*
- * animFrames -> number of frames to export, 1 == no animation, still image
- */
-bool loadBmpAnim(DISPLAY_T** displays, String filename, uint8_t animFrames, uint8_t options, uint16_t maskingColor) {
-  Serial.print("File: ");
-  Serial.println(filename);
-  Serial.print("Options: ");
-  Serial.println(options);
-  Serial.println("#");
-
-  File bmpFS;
-
-  // Open requested file on SD card
-  bmpFS = SD_MMC.open(filename);
-
-  if (!bmpFS) {
-    Serial.print("File not found: ");
-    Serial.print(filename);
-    Serial.println(", retrying.");
-    bmpFS = SD_MMC.open(filename);
-    if (!bmpFS) {
-      Serial.print("Retry failed, file not found: ");
-      Serial.println(filename);
-      return false;
-    }
-  }
-
-  uint32_t seekOffset;
-  uint16_t w, h, row, frameNr, frameH;
-
-  uint32_t startTime = millis();
-
-  uint16_t headerBytes = read16(bmpFS);
-  if (headerBytes == 0x4D42) {
-    read32(bmpFS);
-    read32(bmpFS);
-    seekOffset = read32(bmpFS);
-    read32(bmpFS);
-    w = read32(bmpFS);
-    h = read32(bmpFS);
-    frameH = h / animFrames;
-
-    uint16_t colorPanes = read16(bmpFS);
-    uint16_t bitDepth = read16(bmpFS);
-    uint16_t compression = read16(bmpFS);
-
-    if ((colorPanes == 1) && (((bitDepth == 16) && (compression == 3)) || ((bitDepth == 24) && (compression == 0)) || ((bitDepth == 32) && (compression == 3)))) { // BITMAPINFOHEADER
-      uint8_t bytesPerPixel = bitDepth/8;
-      bool hasAlpha = (bitDepth == 32);
-      
-      for (uint8_t i=0; i < animFrames; i++) {
-        displays[i]->setSwapBytes(false);
-        displays[i]->fillSprite(TFT_BLACK);
-      }
-      uint16_t padding = 0;
-      if (bitDepth == 16) {
-        bmpFS.seek(BMP16_ALPHA_FLAG_OFFSET);
-        hasAlpha = bmpFS.read() == 0x80;
-        padding = (4 - ((w * 2) & 0b11)) & 0b11;
-      } else if (bitDepth == 24) {
-        padding = (4 - ((w * 3) & 0b11)) & 0b11;
-      }
-      bmpFS.seek(seekOffset);
-      uint8_t lineBuffer[w * bytesPerPixel + padding];
-
-      for (frameNr = 0; frameNr < animFrames; frameNr++) {
-        if (displays[frameNr]->created() && (displays[frameNr]->width()!=w || displays[frameNr]->height()!=frameH)) {
-          displays[frameNr]->deleteSprite();
-        }
-        if (!displays[frameNr]->created()) {
-          displays[frameNr]->setSwapBytes(false);
-          displays[frameNr]->setColorDepth(16);
-          displays[frameNr]->createSprite(w, frameH);
-        }
-
-        Serial.print("Loading frame: ");
-        Serial.println(frameNr);
-        for (row = 0; row < frameH; row++) {
-          parseBitmapLine(&bmpFS, lineBuffer, bytesPerPixel, w, hasAlpha, padding, maskingColor, options & DITHER_TRANSPARENCY, row & 0x01);
-
-          if (options & FLIPPED_H) {
-            std::reverse((uint16_t*)lineBuffer, ((uint16_t*)lineBuffer)+w);
-          }
-          // Push the pixel row to screen, pushImage will crop the line if needed
-          if (options & FLIPPED_V) {
-            displays[frameNr]->pushImage(0, row, w, 1, (uint16_t*)lineBuffer);
-          } else {
-            displays[frameNr]->pushImage(0, frameH - 1 - row, w, 1, (uint16_t*)lineBuffer);
-          }
-        }
-      }
-      Serial.print("Loaded in "); Serial.print(millis() - startTime);
-      Serial.println(" ms");
-    } else {
-      Serial.print("BMP format not recognized: ");
-      Serial.print(colorPanes);
-      Serial.print(" ");
-      Serial.print(bitDepth);
-      Serial.print(" ");
-      Serial.println(compression);
-      bmpFS.close();
-      return false;
-    }
-  } else {
-    Serial.print("Wrong file format: ");
-    Serial.println(headerBytes);
-    bmpFS.close();
-    return false;
-  }
-  bmpFS.close();
-  return true;
-}
-
-static bool drawBmpSlice(String filename, int16_t x, int16_t y, int16_t maxH, bool debugLog) {
-  if (debugLog) {
-    Serial.print("File: ");
-    Serial.println(filename);
-    Serial.println("#");
-  }
-
-  File bmpFS;
-
-  // Open requested file on SD card
-  bmpFS = SD_MMC.open(filename);
-
-  if (!bmpFS) {
-    Serial.print("File not found: ");
-    Serial.print(filename);
-    Serial.println(", retrying.");
-    bmpFS = SD_MMC.open(filename);
-    if (!bmpFS) {
-      Serial.print("Retry failed, file not found: ");
-      Serial.println(filename);
-      return false;
-    }
-  }
-
-  uint32_t seekOffset;
-  uint16_t w, h, row;
-
-  uint32_t startTime = millis();
-
-  uint16_t headerBytes = read16(bmpFS);
-  if (headerBytes == 0x4D42) {
-    read32(bmpFS);
-    read32(bmpFS);
-    seekOffset = read32(bmpFS);
-    read32(bmpFS);
-    w = read32(bmpFS);
-    h = read32(bmpFS);
-
-    uint16_t colorPanes = read16(bmpFS);
-    uint16_t bitDepth = read16(bmpFS);
-    uint16_t compression = read16(bmpFS);
-
-    if ((colorPanes == 1) && (((bitDepth == 16) && (compression == 3)) || ((bitDepth == 24) && (compression == 0)) || ((bitDepth == 32) && (compression == 3)))) { // BITMAPINFOHEADER
-      uint8_t bytesPerPixel = bitDepth/8;
-      bool hasAlpha = (bitDepth == 32);
-      
-      maxH = maxH == -1 ? h : maxH;
-
-      uint16_t padding = 0;
-      if (bitDepth == 16) {
-        bmpFS.seek(BMP16_ALPHA_FLAG_OFFSET);
-        hasAlpha = bmpFS.read() == 0x80;
-        padding = (4 - ((w * 2) & 0b11)) & 0b11;
-      } else if (bitDepth == 24) {
-        padding = (4 - ((w * 3) & 0b11)) & 0b11;
-      }
-      bmpFS.seek(seekOffset);
-      uint8_t lineBuffer[w * bytesPerPixel + padding];
-
-      for (row = h-maxH; row < h; row++) {
-        parseBitmapLine(&bmpFS, lineBuffer, bytesPerPixel, w, hasAlpha, padding, TFT_BLACK, false, row & 0x01);
-
-        // Push the pixel row to screen, pushImage will crop the line if needed
-        tft.pushImage(x, y + h - 1 - row, w, 1, (uint16_t*)lineBuffer, 0x0000);
-      }
-      if (debugLog) {
-        Serial.print("Loaded in ");
-        Serial.print(millis() - startTime);
-        Serial.println(" ms");
-      }
-    } else {
-      Serial.print("BMP format not recognized: ");
-      Serial.print(colorPanes);
-      Serial.print(" ");
-      Serial.print(bitDepth);
-      Serial.print(" ");
-      Serial.println(compression);
-      bmpFS.close();
-      return false;
-    }
-  } else {
-    Serial.print("Wrong file format: ");
-    Serial.println(headerBytes);
-    bmpFS.close();
-    return false;
-  }
-  bmpFS.close();
-  return true;
-}
-
-bool drawBmp(String filename, int16_t x, int16_t y, bool debugLog) {
-  return drawBmpSlice(filename, x, y, -1, debugLog);
-}
-
-static bool drawBmp(DISPLAY_T* sprite, String filename, int16_t x, int16_t y, uint16_t transp, bool enableTransp, bool debugLog) {
-  if (debugLog) {
-    Serial.print("File: ");
-    Serial.println(filename);
-    Serial.println("#");
-  }
-
-  File bmpFS;
-  transp = SWAP_BYTES(transp);
-
-  // Open requested file on SD card
-  bmpFS = SD_MMC.open(filename);
-
-  if (!bmpFS)
-  {
-    Serial.print("File not found: ");
-    Serial.println(filename);
-    Serial.println("#");
-    return false;
-  }
-
-  uint32_t seekOffset;
-  uint16_t w, h, row;
-
-  uint32_t startTime = millis();
-
-  uint16_t headerBytes = read16(bmpFS);
-  if (headerBytes == 0x4D42) {
-    read32(bmpFS);
-    read32(bmpFS);
-    seekOffset = read32(bmpFS);
-    read32(bmpFS);
-    w = read32(bmpFS);
-    h = read32(bmpFS);
-
-    uint16_t colorPanes = read16(bmpFS);
-    uint16_t bitDepth = read16(bmpFS);
-    uint16_t compression = read16(bmpFS);
-
-    if ((colorPanes == 1) && (((bitDepth == 16) && (compression == 3)) || ((bitDepth == 24) && (compression == 0)) || ((bitDepth == 32) && (compression == 3)))) { // BITMAPINFOHEADER
-      uint8_t bytesPerPixel = bitDepth/8;
-      bool hasAlpha = (bitDepth == 32);
-      
-      sprite->setSwapBytes(false);
-      bmpFS.seek(seekOffset);
-
-      uint16_t padding = 0;
-      if (bitDepth == 16) {
-        bmpFS.seek(BMP16_ALPHA_FLAG_OFFSET);
-        hasAlpha = bmpFS.read() == 0x80;
-        padding = (4 - ((w * 2) & 0b11)) & 0b11;
-      } else if (bitDepth == 24) {
-        padding = (4 - ((w * 3) & 0b11)) & 0b11;
-      }
-      bmpFS.seek(seekOffset);
-      uint8_t lineBuffer[w * bytesPerPixel + padding];
-
-      for (row = 0; row < h; row++) {
-        parseBitmapLine(&bmpFS, lineBuffer, bytesPerPixel, w, hasAlpha, padding, transp, false, row & 0x01);
-
-        // Push the pixel row to screen, pushImage will crop the line if needed
-        if (enableTransp) {
-          uint32_t currX = 0;
-          for (uint16_t iX = 0; iX < w; iX++) {
-            uint16_t color = ((uint16_t*)lineBuffer)[iX];
-            if (color == transp) {
-              Serial.println(currX +  "->" +iX);
-              if (currX == iX-1) {
-                currX = iX + 1;
-              } else {
-                sprite->pushImage(x + currX, y + h - 1 - row, 1, 1, (uint16_t*)lineBuffer + currX, bytesPerPixel);
-                currX = iX + 1;
-              }
-            }
-          }
-          sprite->pushImage(x + currX, y + h - 1 - row, w-currX, 1, (uint16_t*)lineBuffer + currX, bytesPerPixel);
-        } else {
-          sprite->pushImage(x, y + h - 1 - row, w, 1, (uint16_t*)lineBuffer, bytesPerPixel);
-        }
-      }
-      if (debugLog) {
-        Serial.print("Loaded in "); Serial.print(millis() - startTime);
-        Serial.println(" ms");
-      }
-    } else {
-      Serial.print("BMP format not recognized: ");
-      Serial.print(colorPanes);
-      Serial.print(" ");
-      Serial.print(bitDepth);
-      Serial.print(" ");
-      Serial.println(compression);
-      bmpFS.close();
-      return false;
-    }
-  } else {
-    Serial.print("Wrong file format: ");
-    Serial.println(headerBytes);
-    bmpFS.close();
-    return false;
-  }
-  bmpFS.close();
-  return true;
-}
-
-bool drawBmp(DISPLAY_T* sprite, String filename, int16_t x, int16_t y, bool debugLog) {
-  return drawBmp(sprite, filename, x, y, TFT_BLACK, false, debugLog);
-}
-
-bool drawBmp(DISPLAY_T* sprite, String filename, int16_t x, int16_t y, uint16_t transp, bool debugLog) {
-  return drawBmp(sprite, filename, x, y, transp, true, debugLog);
-}
-
-void fillTriangle(DISPLAY_T* display, int32_t x0, int32_t y0, int32_t x1, int32_t y1, int32_t x2, int32_t y2, uint16_t color) {
-  fillQuad(display, x0, y0, x1, y1, x2, y2, x2, y2, color);
-}
-
-void fillQuad(DISPLAY_T* display, int32_t x0, int32_t y0, int32_t x1, int32_t y1, int32_t x2, int32_t y2, int32_t x3, int32_t y3, uint16_t color) {
-  if (y0 < y1) { swap(y0, y1); swap(x0, x1); }
-  if (y2 < y3) { swap(y2, y3); swap(x2, x3); }
-  if (y0 < y2) { swap(y0, y2); swap(x0, x2); }
-  if (y1 < y2) { swap(y1, y2); swap(x1, x2); }
-  int32_t x4 = x0 + (x2 - x0) * (y1 - y0) / (y2 - y0);
-  int32_t x5 = x1 + (x3 - x1) * (y2 - y1) / (y3 - y1);
-  if ((x5 > x2) == (x4 > x1)) {
-    swap(x2, x5);
-  }
-  int32_t y, a, b;
-  for (y = y0; y <= y1; y++) {
-    a = x0 + (x4 - x0) * (y - y0) / (y1 - y0);
-    b = x0 + (x1 - x0) * (y - y0) / (y1 - y0);
-    if (a > b) swap(a, b);
-    display->drawFastHLine(a, y, b-a, color);
-  }
-  for (; y <= y2; y++) {
-    a = x4 + (x2 - x4) * (y - y1) / (y2 - y1);
-    b = x1 + (x5 - x1) * (y - y1) / (y2 - y1);
-    if (a > b) swap(a, b);
-    display->drawFastHLine(a, y, b-a, color);
-  }
-  for (; y <= y3; y++) {
-    a = x2 + (x3 - x2) * (y - y2) / (y3 - y2);
-    b = x5 + (x3 - x5) * (y - y2) / (y3 - y2);
-    if (a > b) swap(a, b);
-    display->drawFastHLine(a, y, b-a, color);
-  }
-}
-
-void drawSprite(DISPLAY_T* display, TFT_eSprite* sprite, int32_t dstX, int32_t dstY, int32_t maskingColor, float alpha, int32_t srcX, int32_t srcY, int32_t frameW, int32_t frameH, int32_t flags) {
-  //Serial.printf("drawSprite(dstX=%d, dstY=%d, maskingColor=%d, alpha=%f, srcX=%d, srcY=%d, frameW=%d, frameH=%d, flags=%d)\n", dstX, dstY, maskingColor, alpha, srcX, srcY, frameW, frameH, flags);
-  int32_t srcW = sprite->width();
-  int32_t srcH = sprite->height();
-  frameW = frameW>=0 && frameW+srcX<=sprite->width()  ? frameW : sprite->width()-srcX;
-  frameH = frameH>=0 && frameH+srcY<=sprite->height() ? frameH : sprite->height()-srcY;
-  dstX += (flags & ALIGN_H_CENTER) ? -frameW / 2 : ((flags & ALIGN_H_RIGHT) ? -frameW : 0);
-  dstY += (flags & ALIGN_V_CENTER) ? -frameH / 2 : ((flags & ALIGN_V_BOTTOM) ? -frameH : 0);
-  //Serial.printf("drawSprite(dstX=%d, dstY=%d)\n", dstX, dstY);
-  if (alpha >= 1) {
-    if (maskingColor != -1) {
-      sprite->pushToSprite(display, dstX, dstY, srcX, srcY, frameW, frameH, maskingColor);
-    } else {
-      sprite->pushToSprite(display, dstX, dstY, srcX, srcY, frameW, frameH);
-    }
-    return;
-  } else if (alpha <= 0) {
+static void drawTimeBarShatter(gfx2d::Gfx2DRecorder& rec, int32_t x, int32_t y,
+                               int32_t w, uint32_t nowMs) {
+  uint32_t age = nowMs - gTimeBarShatterStartMs;
+  if (age >= kTimeBarShatterMs) {
+    gTimeBarShatterStartMs = 0;
     return;
   }
-  int32_t dstW = display->width();
-  int32_t dstH = display->height();
-  int32_t w = _min(frameW, dstW-dstX);
-  int32_t h = _min(frameH, dstH-dstY);
-  float invAlpha = 1.0f-alpha;
-  uint16_t* srcBuffer = sprite->get16BitBuffer();
-  uint16_t* dstBuffer = display->get16BitBuffer();
-  for (int32_t y = 0; y < h; y++) {
-    for (int32_t x = 0; x < w; x++) {
-      uint32_t dstAddr = (dstY+y)*dstW + (dstX+x);
-      uint32_t srcPixel = SWAP_BYTES(srcBuffer[(srcY+y)*srcW + (srcX+x)]);
-      
-      if (srcPixel != maskingColor) {
-        uint32_t origPixel = SWAP_BYTES(dstBuffer[dstAddr]);
-        dstBuffer[dstAddr] = SWAP_BYTES(ALPHA_BLEND_PIXEL(origPixel, srcPixel, alpha, invAlpha));
-      }
-    }
+  const float t = age / 1000.0f;
+  const float fall = 0.5f * kShatterGravity * t * t;
+  for (int32_t i = 0; i < 4; i++) {
+    const ShatterShard& s = kShatterShards[i];
+    const float cy = y + s.yOff + s.vy * t + fall;
+    if (cy > SCREEN_HEIGHT + 8) continue;
+    const float cx = x + w + s.vx * t;
+    const float ang = (s.spin * t + i * 53) * 0.017453292519943295f;
+    const float hx = cosf(ang) * s.len * 0.5f;
+    const float hy = sinf(ang) * s.len * 0.5f;
+    gfx2d::gfxRecLine(rec, gfx2d::GFX2D_LAYER_OVER,
+                      (int32_t)(cx - hx), (int32_t)(cy - hy),
+                      (int32_t)(cx + hx), (int32_t)(cy + hy), TFT_WHITE);
   }
 }
 
-void drawSpriteTransformed(DISPLAY_T* display, TFT_eSprite* sprite, Vector2D* pos, Matrix2D* transform, uint32_t flags, uint16_t maskColor, float alpha) {
-  drawSpriteTransformed(display, sprite, pos, transform, flags, maskColor, sprite->width(), sprite->height(), 0, alpha);
-}
-
-void drawSpriteTransformed(DISPLAY_T* display, TFT_eSprite* sprite, Vector2D* pos, Matrix2D* transform, uint32_t flags, uint16_t maskColor, int16_t frameWidth, int16_t frameHeight, int16_t frameNr) {
-  drawSpriteTransformed(display, sprite, pos, transform, flags, maskColor, frameWidth, frameHeight, frameNr, 1);
-}
-
-void drawSpriteTransformed(DISPLAY_T* display, TFT_eSprite* sprite, Vector2D* pos, Matrix2D* transform, uint32_t flags, uint16_t maskColor, int16_t frameWidth, int16_t frameHeight, int16_t frameNr, float alpha) {
-  const int32_t spriteWidth = frameWidth;
-  const int32_t spriteHeight = frameHeight;
-  int32_t frameOffset = frameNr * frameHeight * frameWidth;
-  uint16_t* screenBuffer = display->get16BitBuffer();
-  uint16_t* spriteBuffer = sprite->get16BitBuffer() + frameOffset;
-
-  maskColor = SWAP_BYTES(maskColor);
-
-  int32_t xOffset = flags & ALIGN_H_CENTER ? -spriteWidth / 2 : (flags & ALIGN_H_RIGHT ? -spriteWidth : 0);
-  int32_t yOffset = flags & ALIGN_V_CENTER ? -spriteHeight / 2 : (flags & ALIGN_V_BOTTOM ? -spriteHeight : 0);
-  int32_t xIndexOffset = xOffset - spriteWidth / 2;
-  int32_t yIndexOffset = yOffset - spriteHeight / 2;
-
-  Matrix2D inv;
-  invertM(transform, &inv);
-
-  Vector2D corners[4] = {
-    { (float)xOffset, (float)yOffset },
-    { (float)(xOffset + spriteWidth), (float)yOffset },
-    { (float)(xOffset + spriteWidth), (float)(yOffset + spriteHeight) },
-    { (float)xOffset,  (float)(yOffset + spriteHeight) }
-  };
-
-  Vector2D screenCorners[4];
-  for (int32_t i = 0; i < 4; ++i) {
-    screenCorners[i].x = transform->a * corners[i].x + transform->b * corners[i].y + pos->x;
-    screenCorners[i].y = transform->c * corners[i].x + transform->d * corners[i].y + pos->y;
-  }
-
-  float invAlpha = 1-alpha;
-
-  float minX = screenCorners[0].x;
-  float maxX = screenCorners[0].x;
-  float minY = screenCorners[0].y;
-  float maxY = screenCorners[0].y;
-  for (int32_t i = 1; i < 4; ++i) {
-    minX = fmin(minX, screenCorners[i].x);
-    maxX = fmax(maxX, screenCorners[i].x);
-    minY = fmin(minY, screenCorners[i].y);
-    maxY = fmax(maxY, screenCorners[i].y);
-  }
-
-  int32_t startX = fmax(0, (int32_t)floor(minX));
-  int32_t endX   = fmin(SCREEN_WIDTH - 1, (int32_t)ceil(maxX));
-  int32_t startY = fmax(0, (int32_t)floor(minY));
-  int32_t endY   = fmin(SCREEN_HEIGHT - 1, (int32_t)ceil(maxY));
-
-  for (int32_t y = startY; y <= endY; ++y) {
-    for (int32_t x = startX; x <= endX; ++x) {
-      float dx = x - pos->x;
-      float dy = y - pos->y;
-      float sx = inv.a * dx + inv.b * dy - xOffset;
-      float sy = inv.c * dx + inv.d * dy - yOffset;
-
-      int32_t yAddScreen = y * SCREEN_WIDTH;
-      int32_t yAddSprite = (int32_t)(sy) * spriteWidth;
-      if (sx >= 0 && sx < spriteWidth && sy >= 0 && sy < spriteHeight) {
-        uint16_t color = spriteBuffer[yAddSprite + (int32_t)sx];
-        if (!(flags & TRANSP_MASK && color == maskColor)) {
-          uint32_t origPixel = SWAP_BYTES(screenBuffer[yAddScreen + x]);
-          screenBuffer[yAddScreen + x] = SWAP_BYTES(ALPHA_BLEND_PIXEL(origPixel, SWAP_BYTES(color), alpha, invAlpha));
-        }
-      }
-    }
-  }
-}
-
-void drawSpriteScaled(DISPLAY_T* display, TFT_eSprite* sprite, Vector2D* position, Vector2D* scale, uint32_t flags, uint16_t maskColor) {
-  drawSpriteScaled(display, sprite, position, scale, flags, maskColor, sprite->width(), sprite->height(), 0, 1);
-}
-
-void drawSpriteScaled(DISPLAY_T* display, TFT_eSprite* sprite, Vector2D* position, Vector2D* scale, uint32_t flags, uint16_t maskColor, int16_t frameWidth, int16_t frameHeight, int16_t frameNr, float alpha) {
-  if (alpha <= 0.0f) {
-    return;
-  }
-  alpha = _min(alpha, 1.0f);
-  float inverseAlpha = 1.0f - alpha;
-  float spriteWScaled = fabs(frameWidth * scale->x);
-  float spriteHScaled = fabs(frameHeight * scale->y);
-  float drawPosX = position->x;
-  float drawPosY = position->y;
-  uint16_t* screenBuffer = display->get16BitBuffer();
-  uint16_t* spriteBuffer = sprite->get16BitBuffer();
-  if (flags & ALIGN_H_CENTER) {
-    drawPosX -= spriteWScaled*0.5f;
-  } else if (flags & ALIGN_H_RIGHT) {
-    drawPosX -= spriteWScaled;
-  }
-  if (flags & ALIGN_V_CENTER) {
-    drawPosY -= spriteHScaled*0.5f;
-  } else if (flags & ALIGN_V_BOTTOM) {
-    drawPosY -= spriteHScaled;
-  }
-  uint32_t displayW = display->width();
-  uint32_t displayH = display->height();
-  int32_t toX = _min(drawPosX+spriteWScaled, displayW);
-  int32_t toY = _min(drawPosY+spriteHScaled, displayH);
-  float inverseScaleX = fabs(1/scale->x);
-  float inverseScaleY = fabs(1/scale->y);
-  maskColor = SWAP_BYTES(maskColor);
-  int32_t frameOffset = frameNr * frameHeight * frameWidth;
-  for (int32_t y = _max(drawPosY, 0); y<toY; y++) {
-    int32_t addYScreen = y * displayW;
-    int32_t scaledSpriteY = constrain((int32_t)((y-drawPosY) * inverseScaleY), 0, frameHeight-1);
-    int32_t addYSprite;
-    if (scale->y >= 0) {
-      addYSprite = scaledSpriteY * frameWidth + frameOffset;
-    } else {
-      addYSprite = (frameHeight - scaledSpriteY -1) * frameWidth + frameOffset;
-    }
-    for (int32_t x = _max(drawPosX, 0); x<toX; x++) {
-      int32_t scaledSpriteX = constrain((int32_t)((x-drawPosX) * inverseScaleX), 0, frameWidth-1);
-      uint16_t color;
-      if (scale->x >= 0) {
-        color = spriteBuffer[scaledSpriteX + addYSprite];
-      } else {
-        color = spriteBuffer[frameWidth - scaledSpriteX - 1 + addYSprite];
-      }
-      if (!(flags & TRANSP_MASK && color == maskColor)) {
-        if (alpha == 1) {
-          screenBuffer[x + addYScreen] = color;
-        } else {
-          uint32_t origPixel = screenBuffer[x + addYScreen];
-          screenBuffer[x + addYScreen] = SWAP_BYTES(ALPHA_BLEND_PIXEL(SWAP_BYTES(origPixel), SWAP_BYTES(color), alpha, inverseAlpha));
-        }
-      }
-    }
-  }
-}
-
-static void drawProgressBarCommon(DISPLAY_T* display, uint16_t percent, uint16_t greenOffset, int16_t x, int16_t y, int16_t w, int16_t h) {
-  // percent may exceed 100 (overshooting target pressure, blowing past the time
-  // limit) and the fill is meant to overdraw past the frame box, so the claim
-  // must cover the fill's actual width or the gap fill would erase the overshoot.
+static void drawProgressBarCommon(GfxContext* display, uint16_t percent, uint16_t greenOffset, int16_t x, int16_t y, int16_t w, int16_t h) {
   uint16_t fillWidth = (w * percent) / 100;
-  int16_t drawnW = fillWidth > w ? (int16_t)fillWidth : w;
-  claimFramebufferRect3D(display, x - 1, y - 1, drawnW + 2, h + 2);
-  display->drawRect(x, y, w, h, TFT_WHITE);
-
   uint16_t color;
-  uint16_t percentOffset = abs(100-percent);
-  if (percentOffset < greenOffset) {
-    color = TFT_GREEN;
-  } else if (percentOffset < 25) {
-    color = TFT_YELLOW;
-  } else if (percentOffset < 45) {
-    color = TFT_ORANGE;
+  if (greenOffset == 0) {
+    // greenOffset 0 marks the time bars: red until the target is reached,
+    // green from then on (no intermediate bands). Crossing 100% shatters the
+    // right end into falling glass shards once; any below-100 call re-arms
+    // for the next task.
+    color = percent >= 100 ? TFT_GREEN : TFT_RED;
+    if (percent < 100) {
+      gTimeBarShatterArmed = true;
+      gTimeBarShatterStartMs = 0;
+    } else if (gTimeBarShatterArmed) {
+      gTimeBarShatterArmed = false;
+      gTimeBarShatterStartMs = millis();
+    }
   } else {
-    color = TFT_RED;
+    uint16_t percentOffset = abs(100-percent);
+    if (percentOffset < greenOffset) {
+      color = TFT_GREEN;
+    } else if (percentOffset < 25) {
+      color = TFT_YELLOW;
+    } else if (percentOffset < 45) {
+      color = TFT_ORANGE;
+    } else {
+      color = TFT_RED;
+    }
   }
-  display->fillRect(x+1, y+1, fillWidth-2, h-2, color);
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  gfx2d::gfxRecDrawRect(rec, gfx2d::GFX2D_LAYER_OVER, x, y, w, h, TFT_WHITE);
+  gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, x + 1, y + 1,
+                        (int32_t)fillWidth - 2, h - 2, color);
+  if (greenOffset == 0 && gTimeBarShatterStartMs != 0) {
+    drawTimeBarShatter(rec, x, y, w, millis());
+  }
 }
 
-void drawProgressBar(DISPLAY_T* display, uint16_t percent, uint16_t greenOffset, int16_t x, int16_t y, int16_t w, int16_t h) {
+void drawProgressBar(GfxContext* display, uint16_t percent, uint16_t greenOffset, int16_t x, int16_t y, int16_t w, int16_t h) {
   drawProgressBarCommon(display, percent, greenOffset, x, y, w, h);
   display->setTextSize(1);
   display->setTextColor(TFT_WHITE);
@@ -762,7 +136,7 @@ void drawProgressBar(DISPLAY_T* display, uint16_t percent, uint16_t greenOffset,
   printShaded(display, spercent);
 }
 
-void drawProgressBar(DISPLAY_T* display, uint16_t val, uint16_t maxVal, uint16_t greenOffset, int16_t x, int16_t y, int16_t w, int16_t h) {
+void drawProgressBar(GfxContext* display, uint16_t val, uint16_t maxVal, uint16_t greenOffset, int16_t x, int16_t y, int16_t w, int16_t h) {
   uint16_t percent = (val * 100) / _max(1, maxVal);
   greenOffset = (greenOffset * 100) /_max(1, maxVal);
   drawProgressBarCommon(display, percent, greenOffset, x, y, w, h);
@@ -772,32 +146,44 @@ void drawProgressBar(DISPLAY_T* display, uint16_t val, uint16_t maxVal, uint16_t
   printShaded(display, String(val) + "/" + String(maxVal));
 }
 
-void printShaded(DISPLAY_T* display, String text) {
+void printShaded(GfxContext* display, String text) {
   printShaded(display, text, 1, 0xFFFF, 0x0000);
 }
 
-void printShaded(DISPLAY_T* display, String text, uint8_t shadeStrength) {
+void printShaded(GfxContext* display, String text, uint8_t shadeStrength) {
   printShaded(display, text, shadeStrength, 0xFFFF, 0x0000);
 }
 
-void printShaded(DISPLAY_T* display, String text, uint8_t shadeStrength, uint16_t textColor) {
+void printShaded(GfxContext* display, String text, uint8_t shadeStrength, uint16_t textColor) {
   printShaded(display, text, shadeStrength, textColor, 0x0000);
 }
 
-void printShaded(DISPLAY_T* display, String text, uint8_t shadeStrength, uint16_t textColor, uint16_t shadeColor) {
+void printShaded(GfxContext* display, String text, uint8_t shadeStrength, uint16_t textColor, uint16_t shadeColor) {
   int16_t x = display->getCursorX();
   int16_t y = display->getCursorY();
-  claimTextRect3D(display, text.c_str(), x, y);
-  display->setTextColor(shadeColor);
-  for (int16_t xOffset = -(int8_t)shadeStrength; xOffset<=shadeStrength; xOffset+=2) {
-    for (int16_t yOffset = -(int8_t)shadeStrength; yOffset<=shadeStrength; yOffset+=2) {
-      display->setCursor(x+xOffset, y+yOffset);
-      display->print(text);
+  gfx2d::gfxRecTextShaded(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_OVER,
+                          text.c_str(), x, y, (int8_t)shadeStrength, textColor,
+                          shadeColor, display->textsize, L_BASELINE);
+}
+
+void recordTextLines(const String& message, int32_t x, int32_t y, uint32_t color,
+                     uint8_t size, uint8_t layer) {
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  const int32_t advance = (int32_t)size * (gfxContext.font ? gfxContext.font->yAdvance : 8);
+  const int32_t len = message.length();
+  int32_t lineStart = 0;
+  int32_t line = 0;
+  while (lineStart <= len) {
+    const int32_t nl = message.indexOf('\n', lineStart);
+    const int32_t lineEnd = (nl < 0) ? len : nl;
+    if (lineEnd > lineStart) {
+      gfx2d::gfxRecText(rec, layer, message.substring(lineStart, lineEnd).c_str(),
+                        line == 0 ? x : 0, y + line * advance, color, size, L_BASELINE);
     }
+    if (nl < 0) break;
+    lineStart = nl + 1;
+    line++;
   }
-  display->setTextColor(textColor);
-  display->setCursor(x, y);
-  display->print(text);
 }
 
 // Slots are keyed by content id, not by page position, so paging between pages
@@ -808,47 +194,49 @@ void printShaded(DISPLAY_T* display, String text, uint8_t shadeStrength, uint16_
 #define MENU_PROFILE_SPRITE_BASE 16
 #define MENU_PROFILE_SPRITE_COUNT 8
 #define MENU_ICON_SPRITE_BASE 24
-static String menuSpritePaths[MENU_SPRITE_COUNT_LIMIT];
-static TFT_eSprite* menuSprites = nullptr;
+// gfx2d mirror of the menu sprite pool: slotId-keyed gfx2d slots, lazy load on
+// path change. Recorded frames blit from these.
+static int32_t menuGfxSlot[MENU_SPRITE_COUNT_LIMIT] = {
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+    -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
+static String menuGfxPaths[MENU_SPRITE_COUNT_LIMIT];
 
-static void refreshMenuSprites() {
-  if (menuSprites == nullptr) {
-    menuSprites = (TFT_eSprite*) heap_caps_malloc(sizeof(TFT_eSprite) * MENU_SPRITE_COUNT_LIMIT, MALLOC_CAP_SPIRAM);
-    if (!menuSprites) {
-      Serial.println("Failed to allocate sprites in PSRAM!");
-      checkFailWithMessage("init: Failed to allocate sprites in PSRAM!");
-      return;
+static void refreshAndDrawMenuSprite(GfxContext* display, uint32_t slotId, String path, int32_t x, int32_t y) {
+  // The sprite loads with mask 0xf81f (key pixels baked) and blits with the
+  // same key — the load mask and blit key must match.
+  if (slotId >= MENU_SPRITE_COUNT_LIMIT) return;
+  if (!menuGfxPaths[slotId].equals(path)) {
+    if (menuGfxSlot[slotId] < 0) {
+      menuGfxSlot[slotId] = gfx2d::gfxSpriteFindFree();
     }
-
-    for (size_t i = 0; i < MENU_SPRITE_COUNT_LIMIT; ++i) {
-      new (&menuSprites[i]) TFT_eSprite(&tft);
-      menuSprites[i].setColorDepth(16);
+    bool loaded = false;
+    if (menuGfxSlot[slotId] >= 0) {
+      loaded = gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(menuGfxSlot[slotId]), path.c_str(), 0, 0xf81f);
+    }
+    // Cache the path only on success — a failed load must retry next frame.
+    if (loaded) menuGfxPaths[slotId] = path;
+    else if (menuGfxSlot[slotId] >= 0) {
+      // A failed reload must not keep showing the previous path's pixels at
+      // this cell. Release the slot and let the next frame retry; clearing
+      // the cache avoids a stale short-circuit.
+      gfx2d::gfxSpriteFree(gfx2d::gfxSpriteAt(menuGfxSlot[slotId]));
+      menuGfxSlot[slotId] = -1;
+      menuGfxPaths[slotId] = "";
     }
   }
+  if (menuGfxSlot[slotId] < 0) return;
+  const gfx2d::Sprite& sp = gfx2d::gfxSpriteAt(menuGfxSlot[slotId]);
+  gfx2d::gfxRecBlit(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, menuGfxSlot[slotId],
+                    x - sp.w / 2, y - sp.h / 2, 0xf81f, 1.0f, 0, 0, -1, -1, GFX2D_TRANSP_MASK);
 }
 
-static void refreshAndDrawMenuSprite(DISPLAY_T* display, uint32_t slotId, String path, int32_t x, int32_t y) {
-  refreshMenuSprites();
-  if (!menuSpritePaths[slotId].equals(path)) {
-    Serial.print("(Re-)loading menu sprite ");
-    Serial.print(path);
-    Serial.print(" to slot ");
-    Serial.print(slotId);
-    Serial.println(".");
-    if (menuSprites[slotId].created()) {
-      menuSprites[slotId].deleteSprite();
-    }
-    if (!loadBmp(&menuSprites[slotId], path, 0, 0xf81f)) {
-      Serial.println("Failed to load sprite " + path);
-    }
-    menuSpritePaths[slotId] = path;
-  }
-  menuSprites[slotId].pushToSprite(display, x - menuSprites[slotId].width()/2, y  - menuSprites[slotId].height()/2, 0xf81f);
-}
-
-static void drawStringWordWrapped(DISPLAY_T* display, String string, uint32_t charsPerLine, int32_t x, int32_t y) {
+static void drawStringWordWrapped(GfxContext* display, String string, uint32_t charsPerLine, int32_t x, int32_t y) {
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  const uint16_t color = display->textcolor;
+  const uint8_t size = display->textsize;
+  const uint8_t datum = display->textdatum;
   if (string.length()<=charsPerLine) {
-    display->drawString(string, x, y);
+    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, string.c_str(), x, y, color, size, datum);
   } else {
     int32_t wordCount = 0;
     int32_t spacePos = 0;
@@ -862,7 +250,9 @@ static void drawStringWordWrapped(DISPLAY_T* display, String string, uint32_t ch
       if (nextSpacePos==-1) {
         nextSpacePos = string.length();
       }
-      display->drawString(string.substring(spacePos+1, nextSpacePos), x, y + (i - wordCount)*9);
+      gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER,
+                        string.substring(spacePos+1, nextSpacePos).c_str(),
+                        x, y + (i - wordCount)*9, color, size, datum);
       spacePos = nextSpacePos;
     }
   }
@@ -873,8 +263,8 @@ static char** selectionNames;
 static uint32_t selectionNumberOfSlots = 0;
 static uint32_t selectionMode = SELECTION_MODE_NO_SELECTION;
 
-static void drawProfileSelectionPage(DISPLAY_T* display, uint16_t startNr, uint16_t nr, bool drawLeftArrow, bool drawRightArrow, uint8_t systemUpdateAvailableStatus, int32_t joystickSelection, String* errorMessage) {
-  refreshMenuSprites();
+void drawProfileSelectionPage(GfxContext* display, uint16_t startNr, uint16_t nr, bool drawLeftArrow, bool drawRightArrow, uint8_t systemUpdateAvailableStatus, int32_t joystickSelection, String* errorMessage) {
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   int32_t columns = _min(4, nr);
   int32_t rows = nr>4 ? 2 : 1;
   int32_t cWidth = (290 - 10*columns) / columns;
@@ -884,17 +274,19 @@ static void drawProfileSelectionPage(DISPLAY_T* display, uint16_t startNr, uint1
       int32_t pageSlot = c + r*columns;
       int32_t profileId = startNr + pageSlot;
       if (pageSlot < nr) {
+        const int32_t cellX = 20 + c*(cWidth + 10);
+        const int32_t cellY = 30+r*(cHeight+10);
         if (joystickSelection == profileId) {
-          display->fillRect(20 + c*(cWidth + 10), 30+r*(cHeight+10), cWidth, cHeight, TFT_YELLOW);
-          display->fillRect(23 + c*(cWidth + 10), 33+r*(cHeight+10), cWidth-6, cHeight-6, TFT_BLUE);
+          gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_UNDER, cellX, cellY, cWidth, cHeight, TFT_YELLOW);
+          gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_UNDER, cellX + 3, cellY + 3, cWidth - 6, cHeight - 6, TFT_BLUE);
         } else {
-          display->fillRect(20 + c*(cWidth + 10), 30+r*(cHeight+10), cWidth, cHeight, TFT_BLUE);
+          gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_UNDER, cellX, cellY, cWidth, cHeight, TFT_BLUE);
         }
-        refreshAndDrawMenuSprite(display, MENU_PROFILE_SPRITE_BASE + (profileId % MENU_PROFILE_SPRITE_COUNT), selectionImagePaths[profileId], 20 + c*(cWidth + 10) + cWidth/2, 30+r*(cHeight+10) + cHeight/2);
+        refreshAndDrawMenuSprite(display, MENU_PROFILE_SPRITE_BASE + (profileId % MENU_PROFILE_SPRITE_COUNT), selectionImagePaths[profileId], cellX + cWidth/2, cellY + cHeight/2);
         uint8_t textDatumBackup = display->getTextDatum();
         display->setTextDatum(BC_DATUM);
         display->setTextSize(1);
-        drawStringWordWrapped(display, selectionNames[profileId], 13, 20 + c*(cWidth + 10) + cWidth/2, 30+r*(cHeight+10) + cHeight - 3);
+        drawStringWordWrapped(display, selectionNames[profileId], 13, cellX + cWidth/2, cellY + cHeight - 3);
         display->setTextDatum(textDatumBackup);
       }
     }
@@ -904,12 +296,14 @@ static void drawProfileSelectionPage(DISPLAY_T* display, uint16_t startNr, uint1
   if (systemUpdateAvailableStatus == FIRMWARE_UPDATE_AVAILABLE) {
     display->setTextDatum(BR_DATUM);
     display->setTextSize(1);
-    display->drawString("System-Update verfügbar", SCREEN_WIDTH - 35, SCREEN_HEIGHT - 1, GFXFF);
+    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "System-Update verfügbar",
+                      SCREEN_WIDTH - 35, SCREEN_HEIGHT - 1, display->textcolor, 1, display->textdatum);
     refreshAndDrawMenuSprite(display, MENU_ICON_SPRITE_BASE + 2, "/gfx/systemupdate.bmp", SCREEN_WIDTH - 16, SCREEN_HEIGHT - 16);
   } else if (systemUpdateAvailableStatus == FIRMWARE_UPDATE_CHECK_RUNNING) {
     display->setTextDatum(BR_DATUM);
     display->setTextSize(1);
-    display->drawString("Suche System-Update...", SCREEN_WIDTH - 35, SCREEN_HEIGHT - 1, GFXFF);
+    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "Suche System-Update...",
+                      SCREEN_WIDTH - 35, SCREEN_HEIGHT - 1, display->textcolor, 1, display->textdatum);
   }
   if (drawLeftArrow) {
     refreshAndDrawMenuSprite(display, MENU_ICON_SPRITE_BASE + 3, "/gfx/arrow_left.bmp", 16, SCREEN_HEIGHT/2 + 16);
@@ -919,7 +313,7 @@ static void drawProfileSelectionPage(DISPLAY_T* display, uint16_t startNr, uint1
   }
 }
 
-static void drawGameSelectionPage(DISPLAY_T* display, uint16_t startNr, uint16_t nr, bool drawLeftArrow, bool drawRightArrow, uint32_t requiredTaskTypes, uint32_t joystickSelection, String* errorMessage) {
+void drawGameSelectionPage(GfxContext* display, uint16_t startNr, uint16_t nr, bool drawLeftArrow, bool drawRightArrow, uint32_t requiredTaskTypes, uint32_t joystickSelection, String* errorMessage) {
   int32_t columns = _min(4, nr);
   int32_t rows = nr>4 ? 2 : 1;
   int32_t cWidth = (290 - 10*columns) / columns;
@@ -931,14 +325,19 @@ static void drawGameSelectionPage(DISPLAY_T* display, uint16_t startNr, uint16_t
     for (int32_t r = 0; r<rows; r++) {
       if (c + r*columns < nr) {
         uint32_t gameId = startNr + c + r*columns;
+        const int32_t cellX = 20 + c*(cWidth + 10);
+        const int32_t cellY = 30+r*(cHeight+10);
         if (joystickSelection == gameId) {
-          display->fillRect(20 + c*(cWidth + 10), 30+r*(cHeight+10), cWidth, cHeight, TFT_YELLOW);
-          display->fillRect(23 + c*(cWidth + 10), 33+r*(cHeight+10), cWidth-6, cHeight-6, TFT_BLUE);
+          gfx2d::gfxRecFillRect(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
+                                cellX, cellY, cWidth, cHeight, TFT_YELLOW);
+          gfx2d::gfxRecFillRect(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
+                                cellX + 3, cellY + 3, cWidth - 6, cHeight - 6, TFT_BLUE);
         } else {
-          display->fillRect(20 + c*(cWidth + 10), 30+r*(cHeight+10), cWidth, cHeight, TFT_BLUE);
+          gfx2d::gfxRecFillRect(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
+                                cellX, cellY, cWidth, cHeight, TFT_BLUE);
         }
-        refreshAndDrawMenuSprite(display, MENU_GAME_SPRITE_BASE + (gameId % MENU_GAME_SPRITE_COUNT), selectionImagePaths[gameId], 20 + c*(cWidth + 10) + cWidth/2, 30+r*(cHeight+10) + cHeight/2);
-        drawStringWordWrapped(display, selectionNames[gameId], 13, 20 + c*(cWidth + 10) + cWidth/2, 30+r*(cHeight+10) + cHeight - 3);
+        refreshAndDrawMenuSprite(display, MENU_GAME_SPRITE_BASE + (gameId % MENU_GAME_SPRITE_COUNT), selectionImagePaths[gameId], cellX + cWidth/2, cellY + cHeight/2);
+        drawStringWordWrapped(display, selectionNames[gameId], 13, cellX + cWidth/2, cellY + cHeight - 3);
       }
     }
   }
@@ -956,25 +355,25 @@ static int16_t checkSelectionPageSelection(uint16_t startNr, uint16_t nr, bool d
   int32_t rows = nr>4 ? 2 : 1;
   int32_t cWidth = (290 - 10*columns) / columns;
   int32_t cHeight = rows==1 ? 200 : 95; 
-  if (progressMenuIcon && isTouchInZone(SCREEN_WIDTH - 32, 0, 32, 32)) {
+  if (progressMenuIcon && isTapInZone(SCREEN_WIDTH - 32, 0, 32, 32)) {
     return PROGRESS_MENU_SELECTION_ID;
   }
-  if (progressMenuIcon && isTouchInZone(SCREEN_WIDTH - 80, 0, 32, 32)) {
+  if (progressMenuIcon && isTapInZone(SCREEN_WIDTH - 80, 0, 32, 32)) {
     return EXECUTION_LIST_SELECTION_ID;
   }
-  if (systemupdateAvailable==FIRMWARE_UPDATE_AVAILABLE && isTouchInZone(SCREEN_WIDTH - 32, SCREEN_HEIGHT - 32, 32, 32)) {
+  if (systemupdateAvailable==FIRMWARE_UPDATE_AVAILABLE && isTapInZone(SCREEN_WIDTH - 32, SCREEN_HEIGHT - 32, 32, 32)) {
     Serial.println("System update selected");
     return SYSTEM_UPDATE_SELECTION_ID;
   }
-  if (drawLeftArrow && isTouchInZone(0, SCREEN_HEIGHT/2, 32, 32)) {
+  if (drawLeftArrow && isTapInZone(0, SCREEN_HEIGHT/2, 32, 32)) {
     return PREV_PAGE_SELECTION_ID;
   }
-  if (drawRightArrow && isTouchInZone(SCREEN_WIDTH - 32, SCREEN_HEIGHT/2, 32, 32)) {
+  if (drawRightArrow && isTapInZone(SCREEN_WIDTH - 32, SCREEN_HEIGHT/2, 32, 32)) {
     return NEXT_PAGE_SELECTION_ID;
   }
   for (uint32_t c = 0; c<columns; c++) {
     for (uint32_t r = 0; r<rows; r++) {
-      if (c + r*columns < nr && isTouchInZone(20 + c*(cWidth + 10), 30 + r*(cHeight+10), cWidth, cHeight)) {
+      if (c + r*columns < nr && isTapInZone(20 + c*(cWidth + 10), 30 + r*(cHeight+10), cWidth, cHeight)) {
         return startNr + c + r*columns;
       }
     }
@@ -1035,35 +434,16 @@ void freeSelectionMetadata() {
 }
 
 // Once the selection is final the menu is never drawn again before the reboot,
-// so the logo sprites and the metadata can be handed back to the heap.
-// The icon slots stay cached: they are reused by the progression menu screens.
-static void freeMenuSpriteSlots(uint32_t base, uint32_t count) {
-  if (menuSprites == nullptr) {
-    return;
-  }
-  for (uint32_t slot = base; slot < base + count; slot++) {
-    if (menuSprites[slot].created()) {
-      menuSprites[slot].deleteSprite();
-    }
-    menuSpritePaths[slot] = "";
-  }
-}
-
+// so the selection metadata can be handed back to the heap. The gfx2d icon
+// slots stay cached: they are reused by the progression menu screens.
 void freeGameSelectionResources() {
-  freeMenuSpriteSlots(MENU_GAME_SPRITE_BASE, MENU_GAME_SPRITE_COUNT);
-  freeMenuSpriteSlots(MENU_PROFILE_SPRITE_BASE, MENU_PROFILE_SPRITE_COUNT);
   freeSelectionMetadata();
 }
 
-int16_t displayGameSelection(DISPLAY_T* display, uint16_t nr, uint32_t requiredTaskTypes, String* errorMessage) {
-  uint16_t startNr = 0;
-  uint32_t ms = millis();
-  uint32_t lastMs = millis();
-  boolean joystickClickUnlocked = false;
-  int32_t joystickSelection = isJoystickPresent() ? 0 : -1;
-  uint32_t numberOfClicksOnBattery = 0;
-  boolean touched = false;
-
+// Selection metadata (names + logo paths) for the page renderers. Extracted
+// from displayGameSelection so the page-parity test can populate it without
+// driving the interactive loop.
+void initSelectionMetadata(uint16_t nr, uint32_t requiredTaskTypes, String* errorMessage) {
   if (selectionMode != SELECTION_MODE_GAME || selectionNames == nullptr || selectionNumberOfSlots != nr) {
     selectionMode = SELECTION_MODE_GAME;
     freeSelectionMetadata();
@@ -1081,6 +461,21 @@ int16_t displayGameSelection(DISPLAY_T* display, uint16_t nr, uint32_t requiredT
       strcpy(selectionNames[gameId], gameName.c_str());
     }
   }
+}
+
+int16_t displayGameSelection(GfxContext* display, uint16_t nr, uint32_t requiredTaskTypes, String* errorMessage) {
+  uint16_t startNr = 0;
+  uint32_t ms = millis();
+  uint32_t lastMs = millis();
+  boolean joystickClickUnlocked = false;
+  int32_t joystickSelection = isJoystickPresent() ? 0 : -1;
+  uint32_t numberOfClicksOnBattery = 0;
+
+  initSelectionMetadata(nr, requiredTaskTypes, errorMessage);
+
+  // The menu owns its whole frame (BG + page + chrome + present) — record it
+  // while the recorder attaches.
+  gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
 
   while (true) {
     lastMs = ms;
@@ -1098,35 +493,32 @@ int16_t displayGameSelection(DISPLAY_T* display, uint16_t nr, uint32_t requiredT
       joystickClickUnlocked = true;
     }
     if (joystickClickUnlocked && joystickSelected) {
-      tft.fillScreen(TFT_BLACK);
+      panelFillScreen(TFT_BLACK);
       return joystickSelection;
     }
     int16_t selection = checkSelectionPageSelection(startNr, _min(nr - startNr, 8), startNr>0, (nr-startNr)>8, false, false, false);
     if (selection != -1 && selection<nr) {
       return selection;
     }
-    display->fillSprite(TFT_BLACK);
+    gfx2d::gfxRecBG(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
     drawGameSelectionPage(display, startNr, _min(nr - startNr, 8), startNr>0, (nr-startNr)>8, requiredTaskTypes, joystickSelection, errorMessage);
     doSystemTasks();
-    display->pushSpriteI80(0,0);
+    presentRecordedFrame3D();
     if (millis()>GAME_SELECTION_POWEROFF_TIMEOUT) {
       power_off();
     }
-    if (!touched && isTouchInZone(0,0,32,20)) {
+    if (isTapInZone(0,0,32,20)) {
       Serial.printf("Clicked on battery %i times\n", numberOfClicksOnBattery);
       numberOfClicksOnBattery++;
-      touched = true;
       if (numberOfClicksOnBattery >= 5) {
         Serial.println("Starting hidden game.");
         return HIDDEN_GAME_ID;
       }
-    } else if (touched && !isTouchInZone(0,0,320,240)) {
-      touched = false;
     }
     if (selection == PREV_PAGE_SELECTION_ID) {
       startNr = _max(0, (int32_t)startNr-8);
     } else if (selection == NEXT_PAGE_SELECTION_ID) {
-      startNr = _min((int32_t)((nr-1) & 0xFFF8), (int32_t)startNr+8); //round to nearest full page
+      startNr = _min((int32_t)((nr-1) & 0xFFF8), (int32_t)startNr+8);
     }
   }
 }
@@ -1164,13 +556,13 @@ struct DescLine {
 // A char that is last in a string is measured as its glyph width instead of its
 // xAdvance, which makes a trailing space measure 0. Measuring with a sentinel
 // char keeps wrap widths equal to the advances used while drawing.
-static int32_t descriptionWidth(DISPLAY_T* display, String text) {
+static int32_t descriptionWidth(GfxContext* display, String text) {
   return display->textWidth((text + "x").c_str()) - display->textWidth("x");
 }
 
 static void addDescriptionSegment(std::vector<DescLine>* lines, DescLine* currentLine,
                                   String text, uint16_t color, int32_t* usedWidth,
-                                  DISPLAY_T* display) {
+                                  GfxContext* display) {
   if (text.isEmpty()) return;
   int32_t width = descriptionWidth(display, text);
   int32_t availableWidth = DESCRIPTION_MAX_LINE_WIDTH - currentLine->indent;
@@ -1188,7 +580,7 @@ static void addDescriptionSegment(std::vector<DescLine>* lines, DescLine* curren
   *usedWidth += width;
 }
 
-static void buildDescriptionLines(DISPLAY_T* display, char* buffer, std::vector<DescLine>* lines) {
+static void buildDescriptionLines(GfxContext* display, char* buffer, std::vector<DescLine>* lines) {
   char* p = buffer;
   while (p != nullptr && *p != '\0') {
     char* lineEnd = strchr(p, '\n');
@@ -1239,32 +631,45 @@ static void buildDescriptionLines(DISPLAY_T* display, char* buffer, std::vector<
   }
 }
 
-static void drawDescriptionButton(DISPLAY_T* display, String text, int32_t x, int32_t y, int32_t w, int32_t h, bool focused) {
-  display->fillRect(x, y, w, h, focused ? TFT_YELLOW : COLOR_BUTTON_PRIMARY_FRAME);
-  display->fillRect(x + 2, y + 2, w - 4, h - 4, COLOR_BUTTON_PRIMARY);
+static void drawDescriptionButton(GfxContext* display, String text, int32_t x, int32_t y, int32_t w, int32_t h, bool focused) {
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_UNDER, x, y, w, h, focused ? TFT_YELLOW : COLOR_BUTTON_PRIMARY_FRAME);
+  gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_UNDER, x + 2, y + 2, w - 4, h - 4, COLOR_BUTTON_PRIMARY);
   uint8_t datumBak = display->getTextDatum();
   display->setTextColor(COLOR_BUTTON_PRIMARY_TEXT);
   display->setFreeFont(MYFONT5x7);
   display->setTextSize(DESCRIPTION_BUTTON_TEXT_SIZE);
   display->setTextDatum(CC_DATUM);
   // With CC_DATUM, GFXFF glyphs hang below the datum, so lift it by half the glyph height.
-  display->drawString(text, x + w/2, y + h/2 - DESCRIPTION_BUTTON_GLYPH_HALF_HEIGHT);
+  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, text.c_str(), x + w/2,
+                    y + h/2 - DESCRIPTION_BUTTON_GLYPH_HALF_HEIGHT, display->textcolor,
+                    display->textsize, display->textdatum);
   display->setTextDatum(datumBak);
 }
 
-// Returns true when the game should be started, false when the user cancelled.
-bool displayGameDescription(DISPLAY_T* display, String gamePath) {
+// Description scene: the parsed lines + per-frame layout constants. Built once
+// (buildDescriptionScene) and drawn per frame (drawDescriptionFrame) — split
+// out so the page-parity test can drive a single frame without the loop.
+struct DescScene {
+  std::vector<DescLine> lines;
+  std::vector<int32_t> lineHeights;
+  int32_t totalHeight = 0;
+  int32_t visibleHeight = 0;
+  bool scrollable = false;
+  int32_t maxFirstLine = 0;
+};
+
+static void buildDescriptionScene(GfxContext* display, const String& gamePath, DescScene* scene) {
   String localError;
   GameConfig gameConfig;
   readGameConfig(gamePath, &gameConfig, &localError);
 
-  std::vector<DescLine> lines;
   char* buffer = readFileToNewPSBuffer((gamePath + "description.txt").c_str());
   if (buffer != nullptr) {
-    buildDescriptionLines(display, buffer, &lines);
+    buildDescriptionLines(display, buffer, &scene->lines);
     free(buffer);
   }
-  if (lines.empty()) {
+  if (scene->lines.empty()) {
     DescLine line;
     line.bullet = false;
     line.indent = 0;
@@ -1274,21 +679,63 @@ bool displayGameDescription(DISPLAY_T* display, String gamePath) {
     segment.color = TFT_WHITE;
     segment.spaceAfter = false;
     line.segments.push_back(segment);
-    lines.push_back(line);
+    scene->lines.push_back(line);
   }
 
-  std::vector<int32_t> lineHeights;
-  int32_t totalHeight = 0;
   display->setFreeFont(MYFONT5x7);
-  for (uint32_t i = 0; i < lines.size(); i++) {
-    display->setTextSize(lines[i].fontsize);
-    int32_t height = display->fontHeight(GFXFF);
-    lineHeights.push_back(height);
-    totalHeight += height;
+  scene->totalHeight = 0;
+  for (uint32_t i = 0; i < scene->lines.size(); i++) {
+    display->setTextSize(scene->lines[i].fontsize);
+    scene->lineHeights.push_back(display->fontHeight());
+    scene->totalHeight += scene->lineHeights[i];
   }
-  int32_t visibleHeight = DESCRIPTION_TEXT_BOTTOM - DESCRIPTION_TEXT_TOP;
-  bool scrollable = totalHeight > visibleHeight;
-  int32_t maxFirstLine = scrollable ? (int32_t)lines.size() - 1 : 0;
+  scene->visibleHeight = DESCRIPTION_TEXT_BOTTOM - DESCRIPTION_TEXT_TOP;
+  scene->scrollable = scene->totalHeight > scene->visibleHeight;
+  scene->maxFirstLine = scene->scrollable ? (int32_t)scene->lines.size() - 1 : 0;
+}
+
+// doSystemTasks/present stay with the caller.
+static void drawDescriptionFrame(GfxContext* display, const DescScene& scene,
+                                 int32_t firstLine, int32_t focusedButton) {
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
+  display->setTextDatum(TL_DATUM);
+
+  int32_t y = DESCRIPTION_TEXT_TOP;
+  for (int32_t i = firstLine; i < (int32_t)scene.lines.size() && y < DESCRIPTION_TEXT_BOTTOM; i++) {
+    display->setTextSize(scene.lines[i].fontsize);
+    int32_t x = DESCRIPTION_MARGIN_LEFT;
+    if (scene.lines[i].bullet) {
+      gfx2d::gfxRecFCircle(rec, gfx2d::GFX2D_LAYER_UNDER, x + 2, y + scene.lineHeights[i]/2, 2, TFT_WHITE);
+    }
+    x += scene.lines[i].indent;
+    for (const DescSegment& segment : scene.lines[i].segments) {
+      display->setTextColor(segment.color);
+      gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, segment.text.c_str(), x, y,
+                        display->textcolor, display->textsize, display->textdatum);
+      x += descriptionWidth(display, segment.text);
+      if (segment.spaceAfter) x += descriptionWidth(display, " ");
+    }
+    y += scene.lineHeights[i];
+  }
+
+  if (scene.scrollable) {
+    int32_t scrolledHeight = 0;
+    for (int32_t i = 0; i < firstLine; i++) scrolledHeight += scene.lineHeights[i];
+    int32_t thumbHeight = _max(8, scene.visibleHeight*scene.visibleHeight/scene.totalHeight);
+    int32_t thumbY = DESCRIPTION_TEXT_TOP + (scene.visibleHeight - thumbHeight)*scrolledHeight/scene.totalHeight;
+    gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_UNDER, DESCRIPTION_SCROLLBAR_X, thumbY, 5, thumbHeight, TFT_WHITE);
+  }
+
+  display->setTextSize(1);
+  display->setTextColor(TFT_WHITE);
+  drawDescriptionButton(display, "Zurück", DESCRIPTION_CANCEL_X, DESCRIPTION_BUTTON_Y, DESCRIPTION_CANCEL_WIDTH, DESCRIPTION_BUTTON_HEIGHT, focusedButton == 0);
+  drawDescriptionButton(display, "Spielen", DESCRIPTION_PLAY_X, DESCRIPTION_BUTTON_Y, DESCRIPTION_PLAY_WIDTH, DESCRIPTION_BUTTON_HEIGHT, focusedButton == 1);
+}
+
+bool displayGameDescription(GfxContext* display, String gamePath) {
+  DescScene scene;
+  buildDescriptionScene(display, gamePath, &scene);
 
   int32_t firstLine = 0;
   int32_t dragRemainder = 0;
@@ -1303,6 +750,10 @@ bool displayGameDescription(DISPLAY_T* display, String gamePath) {
   uint32_t lastScrollMs = millis();
 
   uint8_t textDatumBak = display->getTextDatum();
+
+  // The screen owns its whole frame (BG + description + chrome + present) —
+  // record it while the recorder attaches.
+  gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
 
   while (true) {
     handleSerial();
@@ -1319,9 +770,9 @@ bool displayGameDescription(DISPLAY_T* display, String gamePath) {
         focusedButton = x > 0 ? 1 : 0;
         joystickMoved = true;
       }
-      if (scrollable && fabs(y) > 0.2 && millis()-lastScrollMs > 250) {
+      if (scene.scrollable && fabs(y) > 0.2 && millis()-lastScrollMs > 250) {
         firstLine += y > 0 ? 1 : -1;
-        firstLine = _min(_max(firstLine, 0), maxFirstLine);
+        firstLine = _min(_max(firstLine, 0), scene.maxFirstLine);
         lastScrollMs = millis();
       }
       if (joystickMoved && fabs(x) <= 0.2 && fabs(y) <= 0.2) {
@@ -1339,24 +790,24 @@ bool displayGameDescription(DISPLAY_T* display, String gamePath) {
     if (touchArmed && touch.pressed()) {
       int32_t tx = touch.X();
       int32_t ty = touch.Y();
-      if (isTouchInZone(DESCRIPTION_CANCEL_X, DESCRIPTION_BUTTON_Y, DESCRIPTION_CANCEL_WIDTH, DESCRIPTION_BUTTON_HEIGHT)) {
+      if (isTapInZone(DESCRIPTION_CANCEL_X, DESCRIPTION_BUTTON_Y, DESCRIPTION_CANCEL_WIDTH, DESCRIPTION_BUTTON_HEIGHT)) {
         display->setTextDatum(textDatumBak);
         return false;
       }
-      if (isTouchInZone(DESCRIPTION_PLAY_X, DESCRIPTION_BUTTON_Y, DESCRIPTION_PLAY_WIDTH, DESCRIPTION_BUTTON_HEIGHT)) {
+      if (isTapInZone(DESCRIPTION_PLAY_X, DESCRIPTION_BUTTON_Y, DESCRIPTION_PLAY_WIDTH, DESCRIPTION_BUTTON_HEIGHT)) {
         display->setTextDatum(textDatumBak);
         return true;
       }
-      if (scrollable && ty >= DESCRIPTION_TEXT_TOP && ty < DESCRIPTION_TEXT_BOTTOM) {
+      if (scene.scrollable && ty >= DESCRIPTION_TEXT_TOP && ty < DESCRIPTION_TEXT_BOTTOM) {
         if (touchPressed && lastTouchY >= 0) {
           dragRemainder += lastTouchY - ty;
-          while (dragRemainder >= lineHeights[firstLine] && firstLine < maxFirstLine) {
-            dragRemainder -= lineHeights[firstLine];
+          while (dragRemainder >= scene.lineHeights[firstLine] && firstLine < scene.maxFirstLine) {
+            dragRemainder -= scene.lineHeights[firstLine];
             firstLine++;
           }
-          while (firstLine > 0 && dragRemainder <= -lineHeights[firstLine-1]) {
+          while (firstLine > 0 && dragRemainder <= -scene.lineHeights[firstLine-1]) {
             firstLine--;
-            dragRemainder += lineHeights[firstLine];
+            dragRemainder += scene.lineHeights[firstLine];
           }
         }
         touchPressed = true;
@@ -1368,55 +819,29 @@ bool displayGameDescription(DISPLAY_T* display, String gamePath) {
       dragRemainder = 0;
     }
 
-    display->fillSprite(TFT_BLACK);
-    display->setTextDatum(TL_DATUM);
-
-    int32_t y = DESCRIPTION_TEXT_TOP;
-    for (int32_t i = firstLine; i < (int32_t)lines.size() && y < DESCRIPTION_TEXT_BOTTOM; i++) {
-      display->setTextSize(lines[i].fontsize);
-      int32_t x = DESCRIPTION_MARGIN_LEFT;
-      if (lines[i].bullet) {
-        display->fillCircle(x + 2, y + lineHeights[i]/2, 2, TFT_WHITE);
-      }
-      x += lines[i].indent;
-      for (const DescSegment& segment : lines[i].segments) {
-        display->setTextColor(segment.color);
-        display->drawString(segment.text.c_str(), x, y);
-        x += descriptionWidth(display, segment.text);
-        if (segment.spaceAfter) x += descriptionWidth(display, " ");
-      }
-      y += lineHeights[i];
-    }
-
-    if (scrollable) {
-      int32_t scrolledHeight = 0;
-      for (int32_t i = 0; i < firstLine; i++) scrolledHeight += lineHeights[i];
-      int32_t thumbHeight = _max(8, visibleHeight*visibleHeight/totalHeight);
-      int32_t thumbY = DESCRIPTION_TEXT_TOP + (visibleHeight - thumbHeight)*scrolledHeight/totalHeight;
-      display->fillRect(DESCRIPTION_SCROLLBAR_X, thumbY, 5, thumbHeight, TFT_WHITE);
-    }
-
-    display->setTextSize(1);
-    display->setTextColor(TFT_WHITE);
-    drawDescriptionButton(display, "Zurück", DESCRIPTION_CANCEL_X, DESCRIPTION_BUTTON_Y, DESCRIPTION_CANCEL_WIDTH, DESCRIPTION_BUTTON_HEIGHT, focusedButton == 0);
-    drawDescriptionButton(display, "Spielen", DESCRIPTION_PLAY_X, DESCRIPTION_BUTTON_Y, DESCRIPTION_PLAY_WIDTH, DESCRIPTION_BUTTON_HEIGHT, focusedButton == 1);
-
+    drawDescriptionFrame(display, scene, firstLine, focusedButton);
     doSystemTasks();
-    display->pushSpriteI80(0, 0);
+    presentRecordedFrame3D();
     if (millis() > GAME_SELECTION_POWEROFF_TIMEOUT) {
       power_off();
     }
   }
 }
 
-int16_t displayProfileSelection(DISPLAY_T* display, uint16_t nr, String* errorMessage) {
-  uint16_t startNr = 0;
-  uint32_t ms = millis();
-  uint32_t lastMs = millis();
-  int32_t joystickSelection = isJoystickPresent() ? 0 : -1;
+// Test seam: build the description scene for gamePath and draw ONE frame (no
+// interactive loop), so the page-parity test can compare recorded vs golden
+// frames without driving joystick/touch. Same seam shape as the menu pages.
+void drawGameDescriptionFrameForTest(GfxContext* display, const String& gamePath,
+                                     int32_t firstLine, int32_t focusedButton) {
+  DescScene scene;
+  buildDescriptionScene(display, gamePath, &scene);
+  drawDescriptionFrame(display, scene, firstLine, focusedButton);
+}
 
-  uint8_t systemupdateAvailableStatus = getSystemUpdateAvailableStatus();
-
+// Profile selection metadata (names + image paths), split out of
+// displayProfileSelection so the page-parity test can seed it without driving
+// the interactive loop (same seam shape as initSelectionMetadata).
+void initProfileSelectionMetadata(uint16_t nr, String* errorMessage) {
   if (selectionMode != SELECTION_MODE_PROFILE || selectionNames == nullptr || selectionNumberOfSlots != nr) {
     selectionMode = SELECTION_MODE_PROFILE;
     freeSelectionMetadata();
@@ -1427,7 +852,7 @@ int16_t displayProfileSelection(DISPLAY_T* display, uint16_t nr, String* errorMe
       ProfileData profileData;
       readProfileData(profileId, &profileData, errorMessage);
       if (!errorMessage->isEmpty()) {
-        return 0;
+        return;
       }
       selectionImagePaths[profileId] = (char*)malloc((profileData.imagePath.length()+1) * sizeof(char));
       strcpy(selectionImagePaths[profileId], profileData.imagePath.c_str());
@@ -1435,6 +860,24 @@ int16_t displayProfileSelection(DISPLAY_T* display, uint16_t nr, String* errorMe
       strcpy(selectionNames[profileId], profileData.name.c_str());
     }
   }
+}
+
+int16_t displayProfileSelection(GfxContext* display, uint16_t nr, String* errorMessage) {
+  uint16_t startNr = 0;
+  uint32_t ms = millis();
+  uint32_t lastMs = millis();
+  int32_t joystickSelection = isJoystickPresent() ? 0 : -1;
+
+  uint8_t systemupdateAvailableStatus = getSystemUpdateAvailableStatus();
+
+  initProfileSelectionMetadata(nr, errorMessage);
+  if (!errorMessage->isEmpty()) {
+    return 0;
+  }
+
+  // The menu owns its whole frame (BG + page + chrome + present) — record it
+  // while the recorder attaches.
+  gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
 
   while (true) {
     lastMs = ms;
@@ -1455,10 +898,11 @@ int16_t displayProfileSelection(DISPLAY_T* display, uint16_t nr, String* errorMe
         case 3:
           throbber = "\\";break;
       }
-      display->fillRect(SCREEN_WIDTH - 15, SCREEN_HEIGHT - 19, 15, 19, TFT_BLACK);
-      display->setTextSize(2);
-      display->setTextDatum(BR_DATUM);
-      display->drawString(throbber, SCREEN_WIDTH - 2, SCREEN_HEIGHT - 2);
+      gfx2d::gfxRecFillRect(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
+                            SCREEN_WIDTH - 15, SCREEN_HEIGHT - 19, 15, 19, TFT_BLACK);
+      gfx2d::gfxRecText(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
+                        throbber.c_str(), SCREEN_WIDTH - 2, SCREEN_HEIGHT - 2,
+                        display->textcolor, 2, BR_DATUM);
 
       systemupdateAvailableStatus = getSystemUpdateAvailableStatus();
     }
@@ -1475,17 +919,17 @@ int16_t displayProfileSelection(DISPLAY_T* display, uint16_t nr, String* errorMe
     if (selection != -1 && (selection<nr || selection == PROGRESS_MENU_SELECTION_ID || selection == SYSTEM_UPDATE_SELECTION_ID || selection == EXECUTION_LIST_SELECTION_ID)) {
       return selection;
     }
-    display->fillSprite(TFT_BLACK);
+    gfx2d::gfxRecBG(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
     drawProfileSelectionPage(display, startNr, _min(nr - startNr, 8), startNr>0, (nr-startNr)>8, systemupdateAvailableStatus, joystickSelection, errorMessage);
     doSystemTasks();
-    display->pushSpriteI80(0,0);
+    presentRecordedFrame3D();
     if (millis()>GAME_SELECTION_POWEROFF_TIMEOUT) {
       power_off();
     }
     if (selection == PREV_PAGE_SELECTION_ID) {
       startNr = _max(0, (int32_t)startNr-8);
     } else if (selection == NEXT_PAGE_SELECTION_ID) {
-      startNr = _min((int32_t)((nr-1) & 0xFFF8), (int32_t)startNr+8); //round to nearest full page
+      startNr = _min((int32_t)((nr-1) & 0xFFF8), (int32_t)startNr+8);
     }
   }
 }
@@ -1498,282 +942,209 @@ static String leftPad(String s, uint16_t len, String c) {
   return s;
 }
 
-static void initSystemStatsSprites() {
-  if (systemStatsSprites == nullptr) {
-    systemStatsSprites = (TFT_eSprite*) heap_caps_malloc(sizeof(TFT_eSprite)*SYSTEM_STATS_SPRITE_COUNT, MALLOC_CAP_SPIRAM);
-    if (!systemStatsSprites) {
-      Serial.println("Failed to allocate sprites in PSRAM!");
-      checkFailWithMessage("init: Failed to allocate sprites in PSRAM!");
-      return;
-    }
-    for (uint32_t i=0; i<SYSTEM_STATS_SPRITE_COUNT; i++) {
-      new (&systemStatsSprites[i]) TFT_eSprite(&tft);
-      systemStatsSprites[i].setColorDepth(16);
-    }
+namespace {
 
-    loadBmp(&systemStatsSprites[0], "/gfx/battery_low.bmp");
-    loadBmp(&systemStatsSprites[1], "/gfx/battery_half.bmp");
-    loadBmp(&systemStatsSprites[2], "/gfx/battery_full.bmp");
-    loadBmp(&systemStatsSprites[3], "/gfx/battery_charging.bmp");
-    loadBmp(&systemStatsSprites[4], "/gfx/wifi.bmp");
-    loadBmp(&systemStatsSprites[5], "/gfx/nowifi.bmp");
-  }
-}
+// The page-string cache and battery counters are content state shared across
+// frames — a per-frame reset would diverge whenever a page change re-fetches at
+// a different wall-clock minute.
+struct SystemStatsState {
+  bool initialized = false;
+  int32_t lowBatteryCount = -1;
+  uint32_t lowBatteryWarningCount = 0;
+  uint32_t lastMs = 0;
+  String shownTimeString = "";
+  String shownIpString = "";
+  uint32_t shownPage = 0;
+};
+SystemStatsState g_statsState;
 
-// Draws battery icon, battery voltage, FPS
+}  // namespace
+
 void drawSystemStats() {
-  initSystemStatsSprites();
-  claimFramebufferRect3D(&spr, 0, 0, 120, 26); // battery/wifi icons and the stat texts
-  static int32_t lowBatteryCount = -1;
-  static uint32_t lowBatteryWarningCount = 0;
-  static uint32_t lastMs = millis();
+  static int16_t iconSlots[SYSTEM_STATS_SPRITE_COUNT];
+  static bool iconSlotsInit = false;
+  if (!iconSlotsInit) {
+    for (uint32_t i = 0; i < SYSTEM_STATS_SPRITE_COUNT; i++) iconSlots[i] = -1;
+    iconSlotsInit = true;
+  }
+  static const char* iconPaths[SYSTEM_STATS_SPRITE_COUNT] = {
+      "/gfx/battery_low.bmp", "/gfx/battery_half.bmp", "/gfx/battery_full.bmp",
+      "/gfx/battery_charging.bmp", "/gfx/wifi.bmp", "/gfx/nowifi.bmp"};
+  for (uint32_t i = 0; i < SYSTEM_STATS_SPRITE_COUNT; i++) {
+    // Latch only on success: a transient SD error must not kill an icon for
+    // the session (unlatched slots retry next frame).
+    if (iconSlots[i] < 0) {
+      int32_t slot = gfx2d::gfxSpriteFindFree();
+      if (slot >= 0 &&
+          gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(slot), iconPaths[i], 0, 0x0000)) {
+        iconSlots[i] = (int16_t)slot;
+      }
+    }
+  }
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  auto recordIcon = [&](int32_t slot, int32_t x, int32_t y, int32_t maskColor) {
+    if (slot < 0) return;
+    gfx2d::gfxRecBlit(rec, gfx2d::GFX2D_LAYER_OVER, slot, x, y, maskColor, 1.0f, 0, 0, -1, -1,
+                      TRANSP_MASK);
+  };
+  auto recordText = [&](const char* str, int32_t x, int32_t y) {
+    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, str, x, y, gfxContext.textcolor, 1, 0);
+  };
+  if (!g_statsState.initialized) {
+    g_statsState.lastMs = millis();
+    g_statsState.initialized = true;
+  }
   uint32_t ms = millis();
   uint32_t batteryVoltage = readBatteryVoltageAveraged();
   if (batteryVoltage < 3600) {
-    systemStatsSprites[0].pushToSprite(&spr, 0, 0, 0x0000);
+    recordIcon(iconSlots[0], 0, 0, 0x0000);
   } else if (batteryVoltage < 3800) {
-    systemStatsSprites[1].pushToSprite(&spr, 0, 0, 0x0000);
+    recordIcon(iconSlots[1], 0, 0, 0x0000);
   } else if (batteryVoltage < 4250) {
-    systemStatsSprites[2].pushToSprite(&spr, 0, 0, 0x0000);
+    recordIcon(iconSlots[2], 0, 0, 0x0000);
   } else {
-    systemStatsSprites[3].pushToSprite(&spr, 0, 0, 0x0000);
+    recordIcon(iconSlots[3], 0, 0, 0x0000);
   }
   if (batteryVoltage<BATTERY_LOW_WARNING_VOLTAGE ) {
-    lowBatteryWarningCount++;
+    g_statsState.lowBatteryWarningCount++;
   } else {
-    lowBatteryWarningCount = 0;
+    g_statsState.lowBatteryWarningCount = 0;
   }
-  if (lowBatteryWarningCount>100 && batteryVoltage<BATTERY_LOW_WARNING_VOLTAGE && (ms/1000)&0x01) {
-    claimFramebufferRect3D(&spr, 143, 109, 50, 50);
-    systemStatsSprites[0].pushToSprite(&spr, 144, 110, 0x0000);
+  if (g_statsState.lowBatteryWarningCount>100 && batteryVoltage<BATTERY_LOW_WARNING_VOLTAGE && (ms/1000)&0x01) {
+    recordIcon(iconSlots[0], 144, 110, 0x0000);
   }
   if (batteryVoltage<BATTERY_LOW_SHUTDOWN_VOLTAGE) {
-    lowBatteryCount++;
+    g_statsState.lowBatteryCount++;
   } else {
-    lowBatteryCount = 0;
+    g_statsState.lowBatteryCount = 0;
   }
-  if (lowBatteryCount>100) {
+  if (g_statsState.lowBatteryCount>100) {
     power_off();
   }
   if (getWifiStatus() == WIFI_CONNECTION_OK) {
-    systemStatsSprites[4].pushToSprite(&spr, 34, 0, 0xf81f);
+    recordIcon(iconSlots[4], 34, 0, 0xf81f);
   } else if (getWifiStatus() == WIFI_CONNECTION_NOWIFI) {
-    systemStatsSprites[5].pushToSprite(&spr, 34, 0, 0xf81f);
+    recordIcon(iconSlots[5], 34, 0, 0xf81f);
   } else if ((millis() >> 10) & 0x01) { // WIFI_CONNECTION_SEARCHING, blink once per second
-    systemStatsSprites[4].pushToSprite(&spr, 34, 0, 0xf81f);
+    recordIcon(iconSlots[4], 34, 0, 0xf81f);
   }
-  spr.setTextDatum(TL_DATUM);
-  spr.setTextSize(1);
-  static String shownTimeString = "";
-  static String shownIpString = "";
-  static uint32_t shownPage = 0;
+  // Side-effect: drawSystemStats pins datum/size for the NEXT
+  // frame's game draws (the menu pages leave BR/CC datums behind); the
+  // recorded frame must reproduce it or datum drifts once recording is
+  // the only mode.
+  gfxContext.setTextDatum(TL_DATUM);
+  gfxContext.setTextSize(1);
   // Pages are battery, time and (with the dev server on) the IP address. Strings are
   // fetched only on a page change: getFormattedTime churns Strings and rewrites the
   // prefs-backed datetime, so fetching per frame would tax the game frame.
   uint32_t page = systemConfig.devServer ? ((millis()>>12)%3) : ((millis()>>12)&0x01);
-  if (page != shownPage) {
-    shownPage = page;
+  if (page != g_statsState.shownPage) {
+    g_statsState.shownPage = page;
     if (page == 1) {
       String timeString;
       String dateString;
       String errorMessage;
       getFormattedTime(&dateString, &timeString, &errorMessage);
-      shownTimeString = timeString;
+      g_statsState.shownTimeString = timeString;
     } else if (page == 2) {
-      shownIpString = getWifiIpAddress();
+      g_statsState.shownIpString = getWifiIpAddress();
     }
   }
   if (page == 2) {
-    int32_t secondDot = shownIpString.indexOf(".", shownIpString.indexOf(".")+1);
+    int32_t secondDot = g_statsState.shownIpString.indexOf(".", g_statsState.shownIpString.indexOf(".")+1);
     if (secondDot < 1) {
       if (!((millis()>>9)&0x01)) { // blink 2x per second while the address is unknown
-        spr.drawString("IP", 64, 1);
-        spr.drawString("N/A", 64, 11);
+        recordText("IP", 64, 1);
+        recordText("N/A", 64, 11);
       }
     } else {
-      spr.drawString(shownIpString.substring(0, secondDot), 64, 1);
-      spr.drawString(shownIpString.substring(secondDot+1), 64, 11);
+      recordText(g_statsState.shownIpString.substring(0, secondDot).c_str(), 64, 1);
+      recordText(g_statsState.shownIpString.substring(secondDot+1).c_str(), 64, 11);
     }
-    lastMs = ms;
+    g_statsState.lastMs = ms;
     return;
   }
-  spr.drawString(String(1000L/_max(1,ms-lastMs)), 64, 11); //FPS counter
+  recordText(String(1000L/_max(1,ms-g_statsState.lastMs)).c_str(), 64, 11);
   if (page == 0) {
-    spr.drawString(String(batteryVoltage/1000) + "." + leftPad(String((batteryVoltage/10)%100), 2, "0") + "V", 64, 1); // Battery voltage
+    recordText((String(batteryVoltage/1000) + "." + leftPad(String((batteryVoltage/10)%100), 2, "0") + "V").c_str(), 64, 1);
   } else {
-    if (shownTimeString.equals("N/A")) {
+    if (g_statsState.shownTimeString.equals("N/A")) {
       if (!((millis()>>9)&0x01)) { // blink 2x per second
-        spr.drawString("00:00", 64, 1); // Clock
+        recordText("00:00", 64, 1);
       }
     } else {
-      spr.drawString(shownTimeString, 64, 1); // Clock
+      recordText(g_statsState.shownTimeString.c_str(), 64, 1);
     }
   }
-  lastMs = ms;
+  g_statsState.lastMs = ms;
 }
 
-void drawImageButton(DISPLAY_T* display, String path, int16_t x, int16_t y, int16_t w, int16_t h, uint16_t color, uint16_t textColor) {
-  display->fillRect(x, y, w, h, color);
-  int16_t bmpW, bmpH;
-  getBmpDimensions(path, &bmpW, &bmpH);
-  drawBmp(display, path, x + w/2 - bmpW/2, y + h/2 - bmpH/2);
-}
-
-void drawButton(DISPLAY_T* display, String text, int16_t x, int16_t y, int16_t w, int16_t h, uint16_t color, uint16_t textColor) {
-  display->fillRect(x, y, w, h, color);
-  uint8_t textDatumBak = display->getTextDatum();
-  display->setTextDatum(CC_DATUM);
-  uint32_t textColorBak = display->textcolor;
-  display->setTextColor(textColor);
-  display->drawString(text, x + w/2, y + h/2);
-  display->setTextDatum(textDatumBak);
-  display->setTextColor(textColorBak);
-}
-
-
-bool checkButton(int16_t x, int16_t y, int16_t w, int16_t h) {
-  return isTouchInZone(x, y, w, h);
-}
-
-
-bool drawAndCheckImageButton(DISPLAY_T* display, String path, int16_t x, int16_t y, int16_t w, int16_t h, uint16_t color) {
-  drawImageButton(display, path, x, y, w, h, color);
-  return isTouchInZone(x, y, w, h);
-}
-
-
-bool drawAndCheckButton(DISPLAY_T* display, String text, int16_t x, int16_t y, int16_t w, int16_t h, uint16_t color) {
-  drawButton(display, text, x, y, w, h, color);
-  return isTouchInZone(x, y, w, h);
-}
-
-
-
-#define KEYBOARD_PADDING 2
-#define KEYBOARD_TYPING_AREA_HEIGHT 50
-#define KEYBOARD_LAYERS 1
-#define KEYBOARD_ROWS 4
-#define KEYBOARD_COLS 13
-#define KEY_BACKSPACE 1
-#define KEY_ENTER 2
-#define KEY_SHIFT 3
-static char keyboardMatrix[KEYBOARD_LAYERS][KEYBOARD_ROWS][KEYBOARD_COLS] = {
-  { // Normal layer
-    {'1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '[', ']', KEY_BACKSPACE},
-    {'q', 'w', 'e', 'r', 't', 'z', 'u', 'i', 'o', 'p', '+', '{', '}'},
-    {'a', 's', 'd', 'f', 'g', 'h', 'i', 'j', 'k', 'l', '@', '~', KEY_ENTER},
-    {'y', 'x', 'c', 'v', 'b', 'n', 'm', ',', '.', '-', ' ', '\0', KEY_SHIFT},
-  }
-}; 
-static uint32_t currentKeyboardLayer = 0;
-void drawKeyboard(DISPLAY_T* display, uint16_t keyColor, uint16_t textColor) {
-  int16_t keyW = SCREEN_WIDTH/KEYBOARD_COLS;
-  int16_t keyH = (SCREEN_HEIGHT-KEYBOARD_TYPING_AREA_HEIGHT)/KEYBOARD_ROWS;
-  for (int16_t row=0; row<KEYBOARD_ROWS; row++) {
-    for (int16_t col=0; col<KEYBOARD_COLS; col++) {
-      char c = keyboardMatrix[currentKeyboardLayer][row][col];
-      if (c>32) {
-        String character = " ";
-        character.setCharAt(0, c);
-        drawButton(display, character, keyW*col+KEYBOARD_PADDING, KEYBOARD_TYPING_AREA_HEIGHT+keyH*row+KEYBOARD_PADDING, keyW-2*KEYBOARD_PADDING, keyH-2*KEYBOARD_PADDING, keyColor, textColor);
-      } else if (c==KEY_BACKSPACE) {
-        drawButton(display, "<-", keyW*col+KEYBOARD_PADDING, KEYBOARD_TYPING_AREA_HEIGHT+keyH*row+KEYBOARD_PADDING, keyW-2*KEYBOARD_PADDING, keyH-2*KEYBOARD_PADDING, keyColor, textColor);
-      }
-    }
-  }
-}
-
-void checkKeyboard(DISPLAY_T* display, String* output, uint32_t maxCharacters, uint16_t keyColor, uint16_t textColor) {
-  *output = "";
-  int16_t keyW = SCREEN_WIDTH/KEYBOARD_COLS;
-  int16_t keyH = (SCREEN_HEIGHT-KEYBOARD_TYPING_AREA_HEIGHT)/KEYBOARD_ROWS;
-  while (output->length()<maxCharacters) {
-    for (int16_t row=0; row<KEYBOARD_ROWS; row++) {
-      for (int16_t col=0; col<KEYBOARD_COLS; col++) {
-        if (checkButton(keyW*col, KEYBOARD_TYPING_AREA_HEIGHT+keyH*row, keyW, keyH)) {
-          display->fillSprite(TFT_BLACK);
-          drawKeyboard(display, keyColor, textColor);
-          *output = *output + keyboardMatrix[currentKeyboardLayer][row][col];
-          uint8_t textDatumBak = display->getTextDatum();
-          display->setTextDatum(TL_DATUM);
-          uint32_t textColorBak = display->textcolor;
-          display->setTextColor(textColor);
-          display->drawString(*output, 10, 10);
-          Serial.print("Drawing output: ");
-          Serial.println(*output);
-          display->setTextDatum(textDatumBak);
-          display->setTextColor(textColorBak);
-          display->pushSpriteI80(0,0);
-          while (touch.pressed()) {}
-        }
-      }
-    }
-  }
-}
 
 void checkFailWithMessage(String message) {
-  if (!message.isEmpty()) {
-    tft.fillScreen(TFT_BLACK);
-    while (true) {
-      spr.fillSprite(TFT_BLACK);
-      spr.setCursor(1, 32);
-      spr.setTextSize(1);
-      spr.println("FEHLER:");
-      spr.println(message);
-      doSystemTasks();
-      spr.pushSprite(0, 0);
-      handleSerial();
-    };
+  if (message.isEmpty()) return;
+  gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+  panelFillScreen(TFT_BLACK);
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  while (true) {
+    gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
+    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "FEHLER:", 1, 32,
+                      gfxContext.textcolor, 1, L_BASELINE);
+    recordTextLines(message, 0, 40, gfxContext.textcolor, 1, gfx2d::GFX2D_LAYER_OVER);
+    doSystemTasks();
+    presentRecordedFrame3D();
+    handleSerial();
   }
 }
 
 void checkSoftFailWithMessage(String message, uint8_t textSize) {
-  if (!message.isEmpty()) {
-    tft.fillScreen(TFT_BLACK);
-    spr.fillSprite(TFT_BLACK);
-    spr.setCursor(1, 30);
-    spr.setTextSize(textSize);
-    spr.println("FEHLER:");
-    spr.println(message);
-    spr.pushSpriteI80(0, 0);
-    delay(5000);
-  }
+  if (message.isEmpty()) return;
+  gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+  panelFillScreen(TFT_BLACK);
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
+  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "FEHLER:", 1, 30,
+                    gfxContext.textcolor, textSize, L_BASELINE);
+  recordTextLines(message, 0, 30 + (int32_t)textSize * 8, gfxContext.textcolor,
+                  textSize, gfx2d::GFX2D_LAYER_OVER);
+  presentRecordedFrame3D();
+  gfx2d::gfxRecorderReset(rec);
+  delay(5000);
 }
 
 void displayFullscreenMessage(String message, uint8_t textSize) {
-  spr.fillSprite(TFT_BLACK);
+  gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
   doSystemTasks();
-  spr.setCursor(1, 30);
-  spr.setTextSize(textSize);
-  spr.println(message);
-  spr.pushSpriteI80(0, 0);
+  recordTextLines(message, 1, 30, gfxContext.textcolor, textSize, gfx2d::GFX2D_LAYER_OVER);
+  presentRecordedFrame3D();
+  gfx2d::gfxRecorderReset(rec);
 }
 
-static bool touchPressed = false;
-static void displayDigitSelector(int32_t* digit, int32_t min, int32_t max, uint32_t digits, int32_t x, int32_t y) {
+void displayDigitSelector(int32_t* digit, int32_t min, int32_t max, uint32_t digits, int32_t x, int32_t y) {
   *digit = _max(_min(*digit, max), min);
   String digitString = String(*digit);
   digitString = leftPad(digitString, digits, "0");
-  spr.setTextDatum(CC_DATUM);
-  spr.setTextSize(2);
-  spr.setTextColor(COLOR_BUTTON_PRIMARY_TEXT);
-  spr.fillRect(x, y, 50, 50, COLOR_BUTTON_PRIMARY_FRAME);
-  spr.fillRect(x+2, y+2, 46, 46, COLOR_BUTTON_PRIMARY);
-  spr.drawString(digitString, x+25, y+17);
+  gfxContext.setTextDatum(CC_DATUM);
+  gfxContext.setTextSize(2);
+  gfxContext.setTextColor(COLOR_BUTTON_PRIMARY_TEXT);
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_UNDER, x, y, 50, 50, COLOR_BUTTON_PRIMARY_FRAME);
+  gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_UNDER, x+2, y+2, 46, 46, COLOR_BUTTON_PRIMARY);
+  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, digitString.c_str(), x+25, y+17,
+                    gfxContext.textcolor, gfxContext.textsize, gfxContext.textdatum);
   if (*digit < max) {
-    spr.fillTriangle(x, y-5, x+25, y-35, x+50, y-5, COLOR_BUTTON_PRIMARY_FRAME);
-    spr.fillTriangle(x+4, y-7, x+25, y-32, x+46, y-7, COLOR_BUTTON_PRIMARY);
-    if (!touchPressed && isTouchInZone(x, y-35, 50, 25)) {
+    gfx2d::gfxRecTriangle(rec, gfx2d::GFX2D_LAYER_UNDER, x, y-5, x+25, y-35, x+50, y-5, COLOR_BUTTON_PRIMARY_FRAME);
+    gfx2d::gfxRecTriangle(rec, gfx2d::GFX2D_LAYER_UNDER, x+4, y-7, x+25, y-32, x+46, y-7, COLOR_BUTTON_PRIMARY);
+    if (isTapInZone(x, y-35, 50, 25)) {
       (*digit)++;
-      touchPressed = true;
     }
   }
   if (*digit > min) {
-    spr.fillTriangle(x, y+55, x+25, y+80, x+50, y+55, COLOR_BUTTON_PRIMARY_FRAME);
-    spr.fillTriangle(x+4, y+57, x+25, y+78, x+46, y+57, COLOR_BUTTON_PRIMARY);
-    if (!touchPressed && isTouchInZone(x, y+55, 50, 25)) {
+    gfx2d::gfxRecTriangle(rec, gfx2d::GFX2D_LAYER_UNDER, x, y+55, x+25, y+80, x+50, y+55, COLOR_BUTTON_PRIMARY_FRAME);
+    gfx2d::gfxRecTriangle(rec, gfx2d::GFX2D_LAYER_UNDER, x+4, y+57, x+25, y+78, x+46, y+57, COLOR_BUTTON_PRIMARY);
+    if (isTapInZone(x, y+55, 50, 25)) {
       (*digit)--;
-      touchPressed = true;
     }
   }
 }
@@ -1810,8 +1181,11 @@ void displayDateTimeSelection() {
     month = timeinfo.tm_mon + 1;
     year = timeinfo.tm_year + 1900;
   }
+  // The selector owns its whole frame (BG + selectors + labels + button +
+  // chrome + present) — record it while the recorder attaches.
+  gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
   while (true) {
-    spr.fillSprite(TFT_BLACK);
+    gfx2d::gfxRecBG(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
     doSystemTasks();
     displayDigitSelector(&hour, 0, 23, 2, 10, 105);
     displayDigitSelector(&minute, 0, 59, 2, 65, 105);
@@ -1820,24 +1194,26 @@ void displayDateTimeSelection() {
     displayDigitSelector(&month, 1, 12, 2, 195, 105);
     displayDigitSelector(&year, 2026, 2100, 4, 250, 105);
 
-    spr.setTextDatum(CC_DATUM);
-    spr.setTextSize(2);
-    spr.drawString("Uhrzeit", 60, 40);
-    spr.drawString("Datum", 220, 40);
-    spr.setTextColor(COLOR_BUTTON_PRIMARY_TEXT);
-    spr.fillRect(120, 200, 80, 40, COLOR_BUTTON_PRIMARY_FRAME);
-    spr.fillRect(125, 205, 70, 30, COLOR_BUTTON_PRIMARY);
-    spr.drawString("OK", 160, 212);
+    gfxContext.setTextDatum(CC_DATUM);
+    gfxContext.setTextSize(2);
+    gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "Uhrzeit", 60, 40,
+                      gfxContext.textcolor, gfxContext.textsize, gfxContext.textdatum);
+    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "Datum", 220, 40,
+                      gfxContext.textcolor, gfxContext.textsize, gfxContext.textdatum);
+    gfxContext.setTextColor(COLOR_BUTTON_PRIMARY_TEXT);
+    gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_UNDER, 120, 200, 80, 40, COLOR_BUTTON_PRIMARY_FRAME);
+    gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_UNDER, 125, 205, 70, 30, COLOR_BUTTON_PRIMARY);
+    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "OK", 160, 212,
+                      gfxContext.textcolor, gfxContext.textsize, gfxContext.textdatum);
     
-    if (isTouchInZone(120, 200, 80, 40)) {
+    if (isTapInZone(120, 200, 80, 40)) {
       break;
-    } else if (!isTouchInZone(0, 0, 320, 240)) {
-      touchPressed = false;
     }
     
-    spr.pushSpriteI80(0, 0);
+    presentRecordedFrame3D();
   }
 
   setTime(year, month, day, hour, minute, 0);
-  spr.setTextDatum(TL_DATUM);
+  gfxContext.setTextDatum(TL_DATUM);
 }

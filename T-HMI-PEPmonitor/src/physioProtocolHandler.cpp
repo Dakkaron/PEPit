@@ -5,7 +5,9 @@
 #include "hardware/powerHandler.h"
 #include "hardware/touchHandler.h"
 #include "hardware/pressuresensor.h"
-#include "hardware/engine3d.hpp"
+#include "engine3d.hpp"
+#include "panel.hpp"
+#include "gfx2d.hpp"
 #include <esp_timer.h>
 #include "hardware/serialHandler.h"
 #include "games/games.h"
@@ -18,9 +20,6 @@
 #define INHALE_ICON_PATH "/gfx/inhale.bmp"
 #define EXHALE_ICON_PATH "/gfx/exhale.bmp"
 
-static TFT_eSprite inhaleIcon(&tft);
-static TFT_eSprite exhaleIcon(&tft);
-
 ProfileData profileData{};
 uint32_t currentTask;
 uint32_t currentCycle;
@@ -31,10 +30,7 @@ JumpData jumpData;
 uint32_t lastMs = 0;
 
 void runGameSelection(uint32_t requiredTaskTypes, bool showGameDescription) {
-  spr.fillSprite(TFT_BLACK);
-  spr.pushSpriteI80(0,0);
-  spr.fillSprite(TFT_BLACK);
-  tft.fillScreen(TFT_BLACK);
+  panelFillScreen(TFT_BLACK);
   String errorMessage;
   uint16_t numberOfGames = getNumberOfGames(&errorMessage, requiredTaskTypes);
   checkFailWithMessage(errorMessage);
@@ -45,10 +41,10 @@ void runGameSelection(uint32_t requiredTaskTypes, bool showGameDescription) {
     checkFailWithMessage("No fitting game found!");
   } else {
     while (true) {
-      int16_t gameId = displayGameSelection(&spr, numberOfGames, requiredTaskTypes, &errorMessage);
+      int16_t gameId = displayGameSelection(&gfxContext, numberOfGames, requiredTaskTypes, &errorMessage);
       gamePath = getGamePath(gameId, requiredTaskTypes, &errorMessage);
       checkFailWithMessage(errorMessage);
-      if (gameId == HIDDEN_GAME_ID || !showGameDescription || consumeAutoSelectionMatch(AUTO_STAGE_GAME) || displayGameDescription(&spr, gamePath)) {
+      if (gameId == HIDDEN_GAME_ID || !showGameDescription || consumeAutoSelectionMatch(AUTO_STAGE_GAME) || displayGameDescription(&gfxContext, gamePath)) {
         break;
       }
     }
@@ -68,60 +64,67 @@ uint32_t runProfileSelection() {
   bool profileSuccessfullyLoaded = false;
   uint32_t requiredTaskTypes = 0;
   while (!profileSuccessfullyLoaded) {
-    spr.fillSprite(TFT_BLACK);
-    spr.pushSpriteI80(0,0);
-    spr.fillSprite(TFT_BLACK);
-    tft.fillScreen(TFT_BLACK);
+    panelFillScreen(TFT_BLACK);
     uint32_t totalNumberOfProfiles = getNumberOfProfiles(&errorMessage);
     checkFailWithMessage(errorMessage);
-    int32_t selectedProfileId = displayProfileSelection(&spr, totalNumberOfProfiles, &errorMessage);
+    int32_t selectedProfileId = displayProfileSelection(&gfxContext, totalNumberOfProfiles, &errorMessage);
     profileSuccessfullyLoaded = true;
     if (selectedProfileId == PROGRESS_MENU_SELECTION_ID) {
       runGameSelection(REQUIRED_TASK_TYPE_PROGRESSION_MENU, false);
       uint32_t ms = millis();
-      spr.fillSprite(TFT_BLACK);
-      while (displayProgressionMenu(&spr, &errorMessage)) {
+      gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+      while (displayProgressionMenu(&gfxContext, &errorMessage)) {
         checkFailWithMessage(errorMessage);
         lastMs = ms;
         ms = millis();
         doSystemTasks();
-        spr.pushSpriteI80(0,0);
-        spr.fillSprite(TFT_BLACK);
+        presentRecordedFrame3D();
         handleSerial();
         vTaskDelay(1); // watchdog
       }
-      tft.fillScreen(TFT_BLACK);
+      panelFillScreen(TFT_BLACK);
       deepSleepReset(); // Todo: don't restart, just go back to profile selection, but clear running game data
       
       profileSuccessfullyLoaded = false;
       continue;
     } else if (selectedProfileId == EXECUTION_LIST_SELECTION_ID) {
-      spr.fillSprite(TFT_BLACK);
-      spr.pushSpriteI80(0,0);
-      tft.fillScreen(TFT_BLACK);
+      // The execution list owns its whole frame (content + chrome + present) —
+      // record it while the recorder attaches.
+      gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+      panelFillScreen(TFT_BLACK);
       char* executionLog;
+      static char emptyExecLog[1] = {'\0'};  // free() below must never see a literal
       if (SD_MMC.exists(EXECUTION_LOG_PATH)) {
         executionLog = readFileToNewPSBuffer(EXECUTION_LOG_PATH);
       } else {
-        executionLog = new char[1];
-        executionLog[0] = '\0';
+        executionLog = nullptr;
       }
-      while (displayExecutionList(&spr, executionLog, &errorMessage)) {
+      if (executionLog == nullptr) {
+        // readFileToNewPSBuffer hands back heap_caps_malloc memory: malloc/free
+        // on every branch (new[]/delete here mismatched the allocator). A null
+        // read (missing file or OOM) degrades to the empty-log screen.
+        executionLog = (char*)malloc(1);
+        if (executionLog != nullptr) executionLog[0] = '\0';
+        if (executionLog == nullptr) executionLog = emptyExecLog;
+      }
+      while (true) {
+        // Per-frame recorder clear: displayExecutionList records without a BG,
+        // so without this the previous context's ops leak into the first frame
+        // and ops accumulate across iterations until the budget starts dropping.
+        gfx2d::gfxRecBG(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
+        if (!displayExecutionList(&gfxContext, executionLog, &errorMessage)) break;
         uint32_t ms = millis();
         checkFailWithMessage(errorMessage);
         lastMs = ms;
         ms = millis();
         doSystemTasks();
-        spr.pushSpriteI80(0,0);
-        spr.fillSprite(TFT_BLACK);
+        presentRecordedFrame3D();
         handleSerial();
         vTaskDelay(1); // watchdog
       }
-      delete(executionLog);
+      if (executionLog != emptyExecLog) free(executionLog);
     } else if (selectedProfileId == SYSTEM_UPDATE_SELECTION_ID) {
-      spr.fillSprite(TFT_BLACK);
-      spr.pushSpriteI80(0,0);
-      tft.fillScreen(TFT_BLACK);
+      panelFillScreen(TFT_BLACK);
       downloadAndRunSystemUpdate(&errorMessage, false);
       checkFailWithMessage(errorMessage);
       profileSuccessfullyLoaded = false; // Should never happen
@@ -143,10 +146,7 @@ uint32_t runProfileSelection() {
         requiredTaskTypes |= REQUIRED_TASK_TYPE_INHALATIONPEP;
       } else if (profileData.taskType[i] == PROFILE_TASK_TYPE_TRAMPOLINE) {
         requiredTaskTypes |= REQUIRED_TASK_TYPE_TRAMPOLINE;
-        spr.fillSprite(TFT_BLACK);
-        spr.pushSpriteI80(0,0);
-        spr.fillSprite(TFT_BLACK);
-        tft.fillScreen(TFT_BLACK);
+        panelFillScreen(TFT_BLACK);
         if (!connectToTrampoline(false)) {
           displayFullscreenMessage("Verbinde mit Trampolin...\nTrampolinsensor einschalten!");
         }
@@ -221,43 +221,47 @@ float manometerDialMbar(const BlowData& b) {
   return dialMbar;
 }
 
-static void drawManometerModeDisplay() {
-  quiesceWorld3DBlit3D(); // pending 3D-frame pipeline work would race with these direct writes
-  spr.fillSprite(TFT_BLACK);
+void drawManometerModeDisplay() {
+  // Recorder-only whole frame: attach the recorder (dormant outside Lua games),
+  // record the dial/cue UNDER + chrome OVER, strip-present, then reset so the
+  // next frame starts clean.
+  gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  const uint8_t under = gfx2d::GFX2D_LAYER_UNDER;
+  gfx2d::gfxRecBG(rec, under, TFT_BLACK);
+  const uint16_t textColor = gfxContext.textcolor;
   if (isTrampolineTask()) {
     if (jumpData.msLeft > 0) {
-
-      spr.setCursor(45, 100);
-      spr.setTextSize(3);
-      spr.print("Übrige Zeit: ");
+      // One string at the cursor (L_BASELINE = raw-cursor placement) is
+      // pixel-identical to printing the pieces in turn.
       int32_t secondsLeft = _max(0, jumpData.msLeft/1000);
-      spr.print(secondsLeft / 60);
-      spr.print(":");
+      String label = "Übrige Zeit: ";
+      label += String(secondsLeft / 60);
+      label += ":";
       if ((secondsLeft % 60) < 10) {
-        spr.print("0");
+        label += "0";
       }
-      spr.print(secondsLeft % 60);
+      label += String(secondsLeft % 60);
+      gfx2d::gfxRecText(rec, under, label.c_str(), 45, 100, textColor, 3, L_BASELINE);
     }
   } else if (isInhalationTask()) {
     // Manometer practice for inhalation-only profiles: no dial, just the cue.
-    spr.setTextSize(3);
-    spr.setTextDatum(CC_DATUM);
-    spr.drawString("Bitte inhalieren.", SCREEN_WIDTH/2, SCREEN_HEIGHT/2);
+    gfx2d::gfxRecText(rec, under, "Bitte inhalieren.", SCREEN_WIDTH/2, SCREEN_HEIGHT/2, textColor, 3, CC_DATUM);
   } else {
-    spr.drawCircle(SCREEN_WIDTH/2, SCREEN_HEIGHT/2, 100, 0xffff);
-    spr.setTextDatum(CC_DATUM);
-    spr.setTextSize(2);
+    gfx2d::gfxRecCircle(rec, under, SCREEN_WIDTH/2, SCREEN_HEIGHT/2, 100, 0xffff);
     for (int32_t i=-30; i<=30; i+=1) {
       float angleInRadians = i*0.025*PI - PI*0.5;
       float cosI = cos(angleInRadians);
       float sinI = sin(angleInRadians);
+      int32_t x100 = (int32_t)(SCREEN_WIDTH/2 + cosI*100);
+      int32_t y100 = (int32_t)(SCREEN_HEIGHT/2 + sinI*100);
       if (i % 10 == 0) {
-        spr.drawString(String(i), SCREEN_WIDTH/2 + cosI*60, SCREEN_HEIGHT/2 + sinI*60);
-        spr.drawLine(SCREEN_WIDTH/2 + cosI*100, SCREEN_HEIGHT/2 + sinI*100, SCREEN_WIDTH/2 + cosI*80, SCREEN_HEIGHT/2 + sinI*80, 0xffff);
+        gfx2d::gfxRecText(rec, under, String(i).c_str(), (int32_t)(SCREEN_WIDTH/2 + cosI*60), (int32_t)(SCREEN_HEIGHT/2 + sinI*60), textColor, 2, CC_DATUM);
+        gfx2d::gfxRecLine(rec, under, x100, y100, (int32_t)(SCREEN_WIDTH/2 + cosI*80), (int32_t)(SCREEN_HEIGHT/2 + sinI*80), 0xffff);
       } else if (i % 5 == 0) {
-        spr.drawLine(SCREEN_WIDTH/2 + cosI*100, SCREEN_HEIGHT/2 + sinI*100, SCREEN_WIDTH/2 + cosI*80, SCREEN_HEIGHT/2 + sinI*80, 0xffff);
+        gfx2d::gfxRecLine(rec, under, x100, y100, (int32_t)(SCREEN_WIDTH/2 + cosI*80), (int32_t)(SCREEN_HEIGHT/2 + sinI*80), 0xffff);
       } else {
-        spr.drawLine(SCREEN_WIDTH/2 + cosI*100, SCREEN_HEIGHT/2 + sinI*100, SCREEN_WIDTH/2 + cosI*90, SCREEN_HEIGHT/2 + sinI*90, 0xffff);
+        gfx2d::gfxRecLine(rec, under, x100, y100, (int32_t)(SCREEN_WIDTH/2 + cosI*90), (int32_t)(SCREEN_HEIGHT/2 + sinI*90), 0xffff);
       }
     }
     float dialMbar = manometerDialMbar(blowData);
@@ -267,147 +271,182 @@ static void drawManometerModeDisplay() {
     if (cosI>-0.01 && cosI<0.01) {
       cosI = 0.0;
     }
-    spr.drawLine(SCREEN_WIDTH*0.5, SCREEN_HEIGHT*0.5, SCREEN_WIDTH*0.5 + cosI*60.0, SCREEN_HEIGHT*0.5 + sinI*60.0, 0xffff);
+    gfx2d::gfxRecLine(rec, under, (int32_t)(SCREEN_WIDTH*0.5), (int32_t)(SCREEN_HEIGHT*0.5), (int32_t)(SCREEN_WIDTH*0.5 + cosI*60.0), (int32_t)(SCREEN_HEIGHT*0.5 + sinI*60.0), 0xffff);
   }
   if (!isTrampolineTask()) {
-    spr.fillRect(240, 210, 80, 30, TFT_BLUE);
-    spr.setTextSize(2);
-    spr.setTextDatum(TL_DATUM);
+    gfx2d::gfxRecFillRect(rec, under, 240, 210, 80, 30, TFT_BLUE);
     if (blowData.cycleNumber >= blowData.totalCycleNumber-1 && blowData.taskNumber >= blowData.totalTaskNumber-1) {
-      spr.drawString("Fertig", 255, 220);
+      gfx2d::gfxRecText(rec, under, "Fertig", 255, 220, textColor, 2, TL_DATUM);
     } else {
-      spr.drawString("Weiter", 255, 220);
+      gfx2d::gfxRecText(rec, under, "Weiter", 255, 220, textColor, 2, TL_DATUM);
     }
   }
   doSystemTasks();
-  spr.pushSpriteI80(0, 0);
+  presentRecordedFrame3D();
+  gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
 }
 
-static void drawInhalationDisplay() {
-  quiesceWorld3DBlit3D(); // pending 3D-frame pipeline work would race with these direct writes
-  spr.fillSprite(TFT_BLACK);
+// The frame clear is the per-strip BG fill, so no separate frame
+// fill happens here.
+void drawInhalationDisplay() {
+  gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  gfx2d::gfxRecorderReset(rec);
   String errorMessage;
-  drawInhalationGame(&spr, &blowData, &errorMessage);
-  drawProgressBar(&spr, blowData.currentlyBlowing ? (100 * (blowData.ms - blowData.blowStartMs) / blowData.targetDurationMs) : 0, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y+25, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
+  drawInhalationGame(&gfxContext, &blowData, &errorMessage);
+  drawProgressBar(&gfxContext, blowData.currentlyBlowing ? (100 * (blowData.ms - blowData.blowStartMs) / blowData.targetDurationMs) : 0, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y+25, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
   checkFailWithMessage(errorMessage);
-  
-  drawProgressBar(&spr, blowData.pressure, 10, PRESSURE_BAR_X, PRESSURE_BAR_Y, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
-  spr.setTextSize(2);
-  spr.setCursor(PRESSURE_BAR_X + 40, PRESSURE_BAR_Y - 14);
-  printShaded(&spr, String(blowData.blowCount));
-  
-  spr.setCursor(PRESSURE_BAR_X + 80, PRESSURE_BAR_Y - 14);
+
+  drawProgressBar(&gfxContext, blowData.pressure, 10, PRESSURE_BAR_X, PRESSURE_BAR_Y, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
+  gfxContext.setTextSize(2);
+  gfxContext.setCursor(PRESSURE_BAR_X + 40, PRESSURE_BAR_Y - 14);
+  printShaded(&gfxContext, String(blowData.blowCount));
+
+  gfxContext.setCursor(PRESSURE_BAR_X + 80, PRESSURE_BAR_Y - 14);
   if (blowData.totalTaskNumber>1 && blowData.totalCycleNumber>1) {
-    printShaded(&spr, String(blowData.taskNumber) + "/" + String(blowData.cycleNumber));
+    printShaded(&gfxContext, String(blowData.taskNumber) + "/" + String(blowData.cycleNumber));
   } else if (blowData.totalTaskNumber>1) {
-    printShaded(&spr, String(blowData.taskNumber));
+    printShaded(&gfxContext, String(blowData.taskNumber));
   } else if (blowData.totalCycleNumber>1) {
-    printShaded(&spr, String(blowData.cycleNumber));
+    printShaded(&gfxContext, String(blowData.cycleNumber));
   }
-  
+
   if (blowData.blowCount >= blowData.totalBlowCount) {
-    spr.fillRect(240, 210, 80, 30, TFT_BLUE);
-    spr.drawString("Fertig", 255, 220);
+    gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 240, 210, 80, 30, TFT_BLUE);
+    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "Fertig", 255, 220, gfxContext.textcolor, gfxContext.textsize, gfxContext.textdatum);
   }
 
   doSystemTasks();
-  spr.pushSpriteI80(0, 0);
+  blitWorld3DFrame3D();
+  gfx2d::gfxRecorderReset(rec);
 }
 
-static void drawInhaleExhaleIcons(BlowData* blowData) {
-  if (!inhaleIcon.created()) {
-    loadBmp(&inhaleIcon, INHALE_ICON_PATH);
-    loadBmp(&exhaleIcon, EXHALE_ICON_PATH);
+// gfx2d sprite mirror of the inhale/exhale icon overlay: loaded with options
+// 0 and mask 0x0000, the 0xf81f transparency key applied at blit time.
+// The claim is skipped — the coverage mask is inert in strip mode.
+static void drawInhaleExhaleIconsRecorded(BlowData* blowData) {
+  static int32_t inhaleSlot = -1;
+  static int32_t exhaleSlot = -1;
+  // Latch per icon only once its pixels exist: a failed load leaves the slot
+  // free (pixels still null), so retry next frame — a transient SD error must
+  // not kill the cue for the whole session.
+  if (inhaleSlot < 0) {
+    int32_t slot = gfx2d::gfxSpriteFindFree();
+    if (slot >= 0 && gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(slot), INHALE_ICON_PATH, 0, 0x0000)) {
+      inhaleSlot = slot;
+    }
   }
-  if (blowData->negativePressure) {
-    claimFramebufferRect3D(&spr, PRESSURE_BAR_X + PRESSURE_BAR_WIDTH - 33, PRESSURE_BAR_Y - 33, 34, 34);
-    inhaleIcon.pushToSprite(&spr, PRESSURE_BAR_X + PRESSURE_BAR_WIDTH - 32, PRESSURE_BAR_Y - 32, 0xf81f);
-  } else {
-    claimFramebufferRect3D(&spr, PRESSURE_BAR_X + PRESSURE_BAR_WIDTH - 33, PRESSURE_BAR_Y - 33, 34, 34);
-    exhaleIcon.pushToSprite(&spr, PRESSURE_BAR_X + PRESSURE_BAR_WIDTH - 32, PRESSURE_BAR_Y - 32, 0xf81f);
+  if (exhaleSlot < 0) {
+    int32_t slot = gfx2d::gfxSpriteFindFree();
+    if (slot >= 0 && gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(slot), EXHALE_ICON_PATH, 0, 0x0000)) {
+      exhaleSlot = slot;
+    }
   }
+  const int32_t slot = blowData->negativePressure ? inhaleSlot : exhaleSlot;
+  if (slot < 0) return;
+  gfx2d::gfxRecBlit(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_OVER, slot,
+                    PRESSURE_BAR_X + PRESSURE_BAR_WIDTH - 32, PRESSURE_BAR_Y - 32,
+                    0xf81f, 1.0f, 0, 0, -1, -1, TRANSP_MASK);
 }
 
-static void drawPEPDisplay() {
-  beginWorld3DFill3D(&spr);
+// Whole-frame recorder path — see drawInhalationDisplay for the contract. The
+// HUD text ops snapshot the live text state (size/color/datum): the
+// display code's own setTextSize/setCursor/setTextColor calls run in both
+// paths, and printShaded's recorded variant mutates no state, so the
+// snapshots equal the live text state at op-record time.
+void drawPEPDisplay() {
+  gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  gfx2d::gfxRecorderReset(rec);
   String errorMessage;
   switch (blowData.taskType) {
     case PROFILE_TASK_TYPE_LONGBLOWS:
-      drawLongBlowGame(&spr, &blowData, &errorMessage);break;
+      drawLongBlowGame(&gfxContext, &blowData, &errorMessage);break;
     case PROFILE_TASK_TYPE_EQUALBLOWS:
-      drawEqualBlowGame(&spr, &blowData, &errorMessage);break;
+      drawEqualBlowGame(&gfxContext, &blowData, &errorMessage);break;
     case PROFILE_TASK_TYPE_SHORTBLOWS:
-      drawShortBlowGame(&spr, &blowData, &errorMessage);break;
+      drawShortBlowGame(&gfxContext, &blowData, &errorMessage);break;
     case PROFILE_TASK_TYPE_INHALATIONPEP:
-      drawInhalationBlowGame(&spr, &blowData, &errorMessage);break;
+      drawInhalationBlowGame(&gfxContext, &blowData, &errorMessage);break;
   }
-  barrierWorld3DFill3D(); // HUD writes below target the same buffer
-  drawProgressBar(&spr, blowData.currentlyBlowing ? (100 * (blowData.ms - blowData.blowStartMs) / blowData.targetDurationMs) : 0, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y+25, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
+  int64_t hudT0 = esp_timer_get_time();
+  drawProgressBar(&gfxContext, blowData.currentlyBlowing ? (100 * (blowData.ms - blowData.blowStartMs) / blowData.targetDurationMs) : 0, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y+25, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
   checkFailWithMessage(errorMessage);
-  
-  drawProgressBar(&spr, blowData.pressure, 10, PRESSURE_BAR_X, PRESSURE_BAR_Y, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
-  spr.setTextSize(2);
-  spr.setCursor(PRESSURE_BAR_X + 40, PRESSURE_BAR_Y - 14);
-  printShaded(&spr, String(blowData.blowCount));
-  
-  spr.setCursor(PRESSURE_BAR_X + 80, PRESSURE_BAR_Y - 14);
+
+  drawProgressBar(&gfxContext, blowData.pressure, 10, PRESSURE_BAR_X, PRESSURE_BAR_Y, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
+  gfxContext.setTextSize(2);
+  gfxContext.setCursor(PRESSURE_BAR_X + 40, PRESSURE_BAR_Y - 14);
+  printShaded(&gfxContext, String(blowData.blowCount));
+
+  gfxContext.setCursor(PRESSURE_BAR_X + 80, PRESSURE_BAR_Y - 14);
   if (blowData.totalTaskNumber>1 && blowData.totalCycleNumber>1) {
-    printShaded(&spr, String(blowData.taskNumber) + "/" + String(blowData.cycleNumber));
+    printShaded(&gfxContext, String(blowData.taskNumber) + "/" + String(blowData.cycleNumber));
   } else if (blowData.totalTaskNumber>1) {
-    printShaded(&spr, String(blowData.taskNumber));
+    printShaded(&gfxContext, String(blowData.taskNumber));
   } else if (blowData.totalCycleNumber>1) {
-    printShaded(&spr, String(blowData.cycleNumber));
+    printShaded(&gfxContext, String(blowData.cycleNumber));
   }
-  
+
   if (blowData.taskType == PROFILE_TASK_TYPE_INHALATIONPEP) {
-    drawInhaleExhaleIcons(&blowData);
+    drawInhaleExhaleIconsRecorded(&blowData);
     if (blowData.blowCount >= blowData.totalBlowCount) {
-      claimFramebufferRect3D(&spr, 239, 209, 82, 32);
-      spr.fillRect(240, 210, 80, 30, TFT_BLUE);
-      spr.drawString("Fertig", 255, 220);
+      gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 240, 210, 80, 30, TFT_BLUE);
+      gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "Fertig", 255, 220, gfxContext.textcolor, gfxContext.textsize, gfxContext.textdatum);
     }
   }
 
+  addWorld3DPartUs3D(W3D_PART_HUD, (int32_t)(esp_timer_get_time() - hudT0));
+  int64_t sysT0 = esp_timer_get_time();
   doSystemTasks();
-  blitWorld3DFrame3D(&spr);
+  addWorld3DPartUs3D(W3D_PART_SYS, (int32_t)(esp_timer_get_time() - sysT0));
+  blitWorld3DFrame3D();
+  gfx2d::gfxRecorderReset(rec);
 }
 
-static void drawTrampolineDisplay() {
-  beginWorld3DFill3D(&spr);
+// Whole-frame recorder path — see drawInhalationDisplay. The mm:ss
+// timer's sequential print() pieces collapse to one string at the raw cursor
+// (L_BASELINE placement, proven pixel-identical by the manometer migration).
+void drawTrampolineDisplay() {
+  gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  gfx2d::gfxRecorderReset(rec);
   String errorMessage;
-  drawTrampolineGame(&spr, &jumpData, &errorMessage);
+  drawTrampolineGame(&gfxContext, &jumpData, &errorMessage);
   checkFailWithMessage(errorMessage);
-  barrierWorld3DFill3D(); // HUD writes below target the same buffer
   if (jumpData.msLeft > 0) {
-    claimFramebufferRect3D(&spr, PRESSURE_BAR_X - 1, PRESSURE_BAR_Y - 15, PRESSURE_BAR_WIDTH + 2, 15); // count text above the bar
-    drawProgressBar(&spr, (100L*(jumpData.totalTime-jumpData.msLeft))/jumpData.totalTime, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
-    spr.setTextSize(2);
-    spr.drawString(String(jumpData.jumpCount) + "/" + String(jumpData.highscore), PRESSURE_BAR_X + 20, PRESSURE_BAR_Y - 14);
-    spr.setCursor(100, 5);
-    spr.setTextSize(3);
+    drawProgressBar(&gfxContext, (100L*(jumpData.totalTime-jumpData.msLeft))/jumpData.totalTime, 0, PRESSURE_BAR_X, PRESSURE_BAR_Y, PRESSURE_BAR_WIDTH, PRESSURE_BAR_HEIGHT);
+    gfxContext.setTextSize(2);
+    String countLabel = String(jumpData.jumpCount) + "/" + String(jumpData.highscore);
+    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, countLabel.c_str(), PRESSURE_BAR_X + 20, PRESSURE_BAR_Y - 14, gfxContext.textcolor, gfxContext.textsize, gfxContext.textdatum);
+    gfxContext.setCursor(100, 5);
+    gfxContext.setTextSize(3);
     int32_t secondsLeft = _max(0, jumpData.msLeft/1000);
-    claimFramebufferRect3D(&spr, 99, 4, 102, 26); // mm:ss timer at top center
-    spr.print(secondsLeft / 60);
-    spr.print(":");
+    String timer = String(secondsLeft / 60);
+    timer += ":";
     if ((secondsLeft % 60) < 10) {
-      spr.print("0");
+      timer += "0";
     }
-    spr.print(secondsLeft % 60);
+    timer += String(secondsLeft % 60);
+    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, timer.c_str(), 100, 5, gfxContext.textcolor, 3, L_BASELINE);
   }
   doSystemTasks();
-  blitWorld3DFrame3D(&spr);
+  blitWorld3DFrame3D();
+  gfx2d::gfxRecorderReset(rec);
 }
 
 static void handleLogExecutions() {
-  uint32_t textDatumBak = tft.getTextDatum();
+  uint32_t textDatumBak = gfxContext.getTextDatum();
 
-  spr.fillSprite(TFT_BLACK);
-  spr.setTextSize(2);
-  spr.setTextDatum(TL_DATUM);
-  spr.drawString("Datum und Uhrzeit", 20, 100);
-  spr.drawString("werden abgerufen.", 20, 120);
-  spr.drawString("Bitte warten...", 20, 140);
-  spr.pushSpriteI80(0,0);
+  gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  gfx2d::gfxRecorderReset(rec);
+  gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
+  gfxContext.setTextSize(2);
+  gfxContext.setTextDatum(TL_DATUM);
+  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "Datum und Uhrzeit", 20, 100, gfxContext.textcolor, gfxContext.textsize, gfxContext.textdatum);
+  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "werden abgerufen.", 20, 120, gfxContext.textcolor, gfxContext.textsize, gfxContext.textdatum);
+  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "Bitte warten...", 20, 140, gfxContext.textcolor, gfxContext.textsize, gfxContext.textdatum);
+  presentRecordedFrame3D();
 
   String errorMessage = "";
   String ntpDateString, ntpTimeString;
@@ -425,20 +464,20 @@ static void handleLogExecutions() {
   }
   Serial.println("NTP Time: " + ntpDateString + " " + ntpTimeString);
 
-  spr.fillSprite(TFT_BLACK);
-  spr.setTextDatum(TC_DATUM);
-  spr.setTextSize(2);
-  spr.drawString("Schreibe Log auf SD-Karte", 160, 120);
-  spr.drawString("NICHT AUSSCHALTEN!", 160, 140);
-  spr.setTextDatum(textDatumBak);
-  spr.pushSpriteI80(0,0);
+  gfx2d::gfxRecorderReset(rec);
+  gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
+  gfxContext.setTextDatum(TC_DATUM);
+  gfxContext.setTextSize(2);
+  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "Schreibe Log auf SD-Karte", 160, 120, gfxContext.textcolor, gfxContext.textsize, gfxContext.textdatum);
+  gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "NICHT AUSSCHALTEN!", 160, 140, gfxContext.textcolor, gfxContext.textsize, gfxContext.textdatum);
+  presentRecordedFrame3D();
+  gfxContext.setTextDatum(textDatumBak);
 
   logExecutionToSD(&profileData, ntpDateString, ntpTimeString, blowData.successes, blowData.fails, blowData.totalTimeSpentBreathing, &errorMessage);
   checkFailWithMessage(errorMessage);
 }
 
 static void drawFinished() {
-  quiesceWorld3DBlit3D(); // menu paths below write the TFT directly
   static uint32_t winscreenTimeout = 0;
   static String winScreenPath = "";
   if (winscreenTimeout == 0) { // Only runs on first execution
@@ -455,27 +494,22 @@ static void drawFinished() {
     endGame(&errorMessage);
     checkFailWithMessage(errorMessage);
     winscreenTimeout = millis() + WIN_SCREEN_TIMEOUT;
-    spr.frameBuffer(1); // Clearing both frame buffers to get rid of old content
-    spr.fillSprite(TFT_GREEN);
-    spr.frameBuffer(2);
-    spr.fillSprite(TFT_GREEN);
-    spr.frameBuffer(1);
-    spr.fillSprite(TFT_BLACK);
-    spr.frameBuffer(2);
-    spr.fillSprite(TFT_BLACK);
-    spr.pushSpriteI80(0,0);
-    tft.fillScreen(TFT_BLACK);
+    panelFillScreen(TFT_BLACK);
     Serial.print("##### start displaying win screen: ");
     Serial.println(millis());
-    while (displayWinScreen(&spr, &errorMessage) && millis() < winscreenTimeout) {
-      checkFailWithMessage(errorMessage);
-      spr.pushSpriteI80(0,0);
-      spr.fillSprite(TFT_BLACK);
-      handleSerial();
-      doSystemTasks();
-      vTaskDelay(1); // watchdog
-      if (isTouchInZone(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT)) {
-        winscreenTimeout = millis() + WIN_SCREEN_TIMEOUT;
+    {
+      // Chrome is drawn before the present (the original presented it a frame
+      // late; the static frame is unchanged).
+      gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+      while (displayWinScreen(&gfxContext, &errorMessage) && millis() < winscreenTimeout) {
+        checkFailWithMessage(errorMessage);
+        doSystemTasks();
+        presentRecordedFrame3D();
+        handleSerial();
+        vTaskDelay(1); // watchdog
+        if (isTouchInZone(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT)) {
+          winscreenTimeout = millis() + WIN_SCREEN_TIMEOUT;
+        }
       }
     }
     Serial.print("##### Display winscreen done: ");
@@ -487,143 +521,169 @@ static void drawFinished() {
       Serial.println("Win screen path: "+winScreenPath);
       checkFailWithMessage(errorMessage);
     }
-    spr.frameBuffer(1);
-    spr.fillSprite(TFT_BLACK);
-    spr.frameBuffer(2);
-    spr.fillSprite(TFT_BLACK);
-    tft.fillScreen(TFT_BLACK);
-    drawBmp(winScreenPath, 0, 0);
-    if (getSystemUpdateAvailableStatus() == FIRMWARE_UPDATE_AVAILABLE) {
-      uint32_t beforeShowUpdateTimeout = millis() + SHOW_SYSTEM_UPDATE_ON_WINSCREEN_TIMEOUT;
-      Serial.print("Starting update timeout: ");
-      Serial.print(beforeShowUpdateTimeout);
-      Serial.print(" . ");
-      Serial.println(millis());
-      while (millis() < beforeShowUpdateTimeout) {
-        spr.fillRect(32,0,66,20,TFT_BLACK);
-        doSystemTasks();
-        spr.pushSpriteI80(0,0);
-        vTaskDelay(1); // watchdog
+    static int winImageSlot = -1;
+    static int updateIconSlot = -1;
+    // One-shot at this site: drawFinished runs once per boot and the loads
+    // sit outside the display loop, so a failed load degrades for the whole
+    // win screen. The per-frame icon sites retry instead.
+    if (winImageSlot < 0) {
+      int slot = gfx2d::gfxSpriteFindFree();
+      if (slot >= 0 &&
+          gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(slot), winScreenPath.c_str(), 0, 0x0000)) {
+        winImageSlot = slot;
       }
-      Serial.println("Ending update timeout.");
+    }
+    if (updateIconSlot < 0) {
+      int slot = gfx2d::gfxSpriteFindFree();
+      if (slot >= 0 &&
+          gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(slot), "/gfx/systemupdate.bmp", 0, 0x0000)) {
+        updateIconSlot = slot;
+      }
+    }
 
-      tft.fillRect(25, 25, 270, 190, 0x001F);
-      tft.fillRect(30, 30, 260, 180, 0x94b2);
-      drawBmp("/gfx/systemupdate.bmp", 144, 35, false);
-      // TODO: Add joystick controls for the update/reboot buttons
-      tft.setTextColor(0xFFFF);
-      tft.setTextSize(2);
-      tft.setTextDatum(1);
-      tft.drawString("Update verfügbar", 160, 80);
-      tft.fillRect(60, 110, 200, 45, COLOR_BUTTON_PRIMARY);
-      tft.drawString("Update jetzt starten", 160, 125);
-      tft.fillRect(60, 160, 200, 45, COLOR_BUTTON_PRIMARY);
-      tft.drawString("Neustart", 160, 175);
-      bool isUpdateStarted = false;
-      winscreenTimeout = millis() + WIN_SCREEN_TIMEOUT;
-      Serial.print("Starting winscreen timeout: ");
-      Serial.print(winscreenTimeout);
-      Serial.print(" . ");
-      Serial.println(millis());
-      while (millis() < winscreenTimeout && !isUpdateStarted) {
-        isUpdateStarted = isTouchInZone(60, 110, 200, 45);
-        if (isTouchInZone(60, 160, 200, 45)) {
-          tft.fillScreen(TFT_BLACK);
+    gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+
+    const bool updateAvailable = (getSystemUpdateAvailableStatus() == FIRMWARE_UPDATE_AVAILABLE);
+    const uint32_t modalShowMs = updateAvailable ? (millis() + SHOW_SYSTEM_UPDATE_ON_WINSCREEN_TIMEOUT) : 0;
+    winscreenTimeout = millis() + WIN_SCREEN_TIMEOUT;
+    bool isUpdateStarted = false;
+    while (!isUpdateStarted && millis() < winscreenTimeout) {
+      const bool showModal = updateAvailable && ((int32_t)(millis() - modalShowMs) >= 0);
+      gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+      gfx2d::gfxRecorderReset(rec);
+      if (winImageSlot >= 0) {
+        gfx2d::gfxRecBlit(rec, gfx2d::GFX2D_LAYER_UNDER, winImageSlot, 0, 0, 0x0000, 1.0f, 0, 0, -1, -1, GFX2D_TRANSP_MASK);
+      }
+      if (showModal) {
+        gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 25, 25, 270, 190, 0x001F);
+        gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 30, 30, 260, 180, 0x94b2);
+        if (updateIconSlot >= 0) {
+          gfx2d::gfxRecBlit(rec, gfx2d::GFX2D_LAYER_OVER, updateIconSlot, 144, 35, 0x0000, 1.0f, 0, 0, -1, -1, GFX2D_TRANSP_MASK);
+        }
+        gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "Update verfügbar", 160, 80, 0xFFFF, 2, 1);
+        gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 60, 110, 200, 45, COLOR_BUTTON_PRIMARY);
+        gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "Update jetzt starten", 160, 125, 0xFFFF, 2, 1);
+        gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 60, 160, 200, 45, COLOR_BUTTON_PRIMARY);
+        gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "Neustart", 160, 175, 0xFFFF, 2, 1);
+      } else if (!updateAvailable) {
+        if (isJoystickPresent()) {
+          gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 55, 175, 210, 55, TFT_YELLOW);
+          gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 58, 178, 204, 49, COLOR_BUTTON_PRIMARY);
+        } else {
+          gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 55, 175, 210, 55, COLOR_BUTTON_PRIMARY_FRAME);
+          gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 60, 180, 200, 45, COLOR_BUTTON_PRIMARY);
+        }
+        gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "Neustart", 160, 195, COLOR_BUTTON_PRIMARY_TEXT, 2, 1);
+      }
+      doSystemTasks();
+      presentRecordedFrame3D();
+      if (showModal) {
+        isUpdateStarted = isTapInZone(60, 110, 200, 45);
+        if (isTapInZone(60, 160, 200, 45)) {
+          panelFillScreen(TFT_BLACK);
           deepSleepReset();
         }
-        Serial.print(winscreenTimeout);
-        Serial.print(" . ");
-        Serial.print(millis());
-        Serial.print(" - ");
-        Serial.println(isUpdateStarted);
-        spr.fillRect(32,0,66,20,TFT_BLACK);
-        doSystemTasks();
-        spr.pushSpriteI80(0,0);
-        vTaskDelay(1); // watchdog
+      } else if (!updateAvailable) {
+        if (isTapInZone(60, 160, 200, 45) || getJoystickButton()) {
+          panelFillScreen(TFT_BLACK);
+          deepSleepReset();
+        }
       }
-      Serial.print("Ending winscreen timeout: ");
-      Serial.println(isUpdateStarted);
-      if (isUpdateStarted) {
-        Serial.println("Starting update.");
-        String errorMessage;
-        tft.fillScreen(TFT_BLACK);
-        downloadAndRunSystemUpdate(&errorMessage, false);
-        checkFailWithMessage(errorMessage);
-      } else {
-        Serial.println("Power off.");
-        power_off();
-      }
+      handleSerial();
+      vTaskDelay(1); // watchdog
+    }
+    if (isUpdateStarted) {
+      Serial.println("Starting update.");
+      String updateErrorMessage;
+      panelFillScreen(TFT_BLACK);
+      downloadAndRunSystemUpdate(&updateErrorMessage, false);
+      checkFailWithMessage(updateErrorMessage);
     } else {
-      tft.setTextDatum(1);
-      tft.setTextColor(COLOR_BUTTON_PRIMARY_TEXT);
-      if (isJoystickPresent()) {
-        tft.fillRect(55, 175, 210, 55, TFT_YELLOW);
-        tft.fillRect(58, 178, 204, 49, COLOR_BUTTON_PRIMARY);
-      } else {
-        tft.fillRect(55, 175, 210, 55, COLOR_BUTTON_PRIMARY_FRAME);
-        tft.fillRect(60, 180, 200, 45, COLOR_BUTTON_PRIMARY);
-      }
-      tft.drawString("Neustart", 160, 195);
+      Serial.println("Power off.");
+      power_off();
     }
   } else if (millis() > winscreenTimeout) {
     power_off();
   }
-  if (getSystemUpdateAvailableStatus() != FIRMWARE_UPDATE_AVAILABLE && (isTouchInZone(60, 160, 200, 45) || getJoystickButton())) {
-    tft.fillScreen(TFT_BLACK);
-    deepSleepReset();
+}
+
+// Non-static: the [gfx][rotate][content] test drives this seam (extern-declared
+// there). The OK-button deadline latches inside: the recorder wipes the frame
+// list on every gfxRecorderReset, so a button recorded in one frame is gone the
+// next — okButtonVisible stays true and every frame re-records it.
+void recordRotateScreenFrame(uint32_t& displayOkButtonMs, bool& okButtonVisible, uint32_t nowMs,
+                             int imageSlot, bool imageReady, const String& changeMessage,
+                             uint16_t textColor) {
+  if (displayOkButtonMs != 0 && nowMs > displayOkButtonMs) {
+    displayOkButtonMs = 0;
+    okButtonVisible = true;
   }
-  spr.fillRect(32,0,66,20,TFT_BLACK);
-  doSystemTasks();
-  spr.pushSpriteI80(0,0);
+  gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+  gfx2d::gfxRecorderReset(rec);
+  if (imageReady) {
+    gfx2d::gfxRecBlit(rec, gfx2d::GFX2D_LAYER_UNDER, imageSlot, 0, 0, 0x0000, 1.0f, 0, 0, -1, -1, GFX2D_TRANSP_MASK);
+  }
+  if (!changeMessage.isEmpty()) {
+    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, changeMessage.c_str(), 5, 5, textColor, 4, TL_DATUM);
+  }
+  if (okButtonVisible) {
+    if (isJoystickPresent()) {
+      gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 230, 170, 80, 60, TFT_YELLOW);
+      gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 233, 173, 74, 54, 0x18db);
+    } else {
+      gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, 230, 170, 80, 60, 0x18db);
+    }
+    gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_OVER, "OK", 245, 185, textColor, 4, TL_DATUM);
+  }
 }
 
 void displayPhysioRotateScreen() {
-  quiesceWorld3DBlit3D(); // direct TFT writes below must not race with a pipelined push
   if (profileData.taskChangeImagePath[currentTask].isEmpty() && profileData.taskChangeMessage[currentTask].isEmpty()) {
     return;
   }
-  spr.fillSprite(TFT_BLACK);
-  spr.pushSpriteI80(0, 0);
-  spr.fillSprite(TFT_BLACK);
-  spr.setTextSize(4);
-  drawBmp(profileData.taskChangeImagePath[currentTask], 0, 0);
-  spr.setTextDatum(TL_DATUM);
-  spr.drawString(profileData.taskChangeMessage[currentTask], 5, 5);
-  spr.pushSpriteI80(0, 0);
+  const String& imagePath = profileData.taskChangeImagePath[currentTask];
+  const String& changeMessage = profileData.taskChangeMessage[currentTask];
+  // Recorder-driven task-change screen (mirrors drawFinished's tail): the
+  // image is a gfx2d sprite with a 0x0000 transparency key, part of every
+  // recorded frame; freed at the end because the screen shows once per task
+  // change and the next task usually loads a different image.
+  static int rotateImageSlot = -1;
+  bool imageReady = false;
+  if (!imagePath.isEmpty()) {
+    if (rotateImageSlot < 0) rotateImageSlot = gfx2d::gfxSpriteFindFree();
+    if (rotateImageSlot >= 0) {
+      imageReady = gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(rotateImageSlot), imagePath.c_str(), 0, 0x0000);
+    }
+  }
+
+  gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+
   uint32_t displayOkButtonMs = millis() + 5000;
   boolean joystickLocked = getJoystickButton();
-
-  while (!isTouchInZone(230, 170, 80, 60) && (joystickLocked || !getJoystickButton())) {
+  bool okButtonVisible = false;
+  const uint16_t textColor = gfxContext.textcolor;
+  // Present the first frame before the wait: a touch already in the OK zone
+  // at entry still sees the task-change frame (the loop body may never run).
+  recordRotateScreenFrame(displayOkButtonMs, okButtonVisible, millis(), rotateImageSlot, imageReady, changeMessage, textColor);
+  presentRecordedFrame3D();
+  while (!isTapInZone(230, 170, 80, 60) && (joystickLocked || !getJoystickButton())) {
     if (joystickLocked && !getJoystickButton()) {
       joystickLocked = false;
     }
-    if (displayOkButtonMs!=0 && millis() > displayOkButtonMs) {
-      spr.fillSprite(TFT_BLACK);
-      spr.pushSpriteI80(0, 0);
-      spr.fillSprite(TFT_BLACK);
-      spr.setTextSize(4);
-      drawBmp(profileData.taskChangeImagePath[currentTask], 0, 0);
-      spr.setTextDatum(TL_DATUM);
-      spr.drawString(profileData.taskChangeMessage[currentTask], 5, 5);
-      if (isJoystickPresent()) {
-        spr.fillRect(230, 170, 80, 60, TFT_YELLOW);
-        spr.fillRect(233, 173, 74, 54, 0x18db);
-      } else {
-        spr.fillRect(230, 170, 80, 60, 0x18db);
-      }
-      spr.drawString("OK", 245, 185);
-      spr.pushSpriteI80(0, 0);
-      displayOkButtonMs = 0;
-    }
-    handleSerial();
+    recordRotateScreenFrame(displayOkButtonMs, okButtonVisible, millis(), rotateImageSlot, imageReady, changeMessage, textColor);
     doSystemTasks();
+    presentRecordedFrame3D();
+    handleSerial();
     vTaskDelay(1); // watchdog
   }
-  
-  tft.fillScreen(TFT_BLACK);
-  spr.fillScreen(TFT_BLACK);
-  spr.pushSpriteI80(0, 0);
+
+  gfx2d::gfxRecBG(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
+  presentRecordedFrame3D();
   delay(200);
+  if (rotateImageSlot >= 0) {
+    gfx2d::gfxSpriteFree(gfx2d::gfxSpriteAt(rotateImageSlot));
+    rotateImageSlot = -1;
+  }
 }
 
 inline static unsigned long getLastBlowEvent() {
@@ -643,7 +703,7 @@ inline static bool isPepTask() {
 
 void handlePhysioTask() {
   static uint32_t taskFinishedTimeout = 0;
-  static bool touchBlocked = false;
+  int64_t taskT0 = esp_timer_get_time();
   lastMs = blowData.ms;
   blowData.ms = millis();
   jumpData.ms = blowData.ms;
@@ -697,7 +757,7 @@ void handlePhysioTask() {
       blowData.minPressure = 100*profileData.taskMinStrength[currentTask]/profileData.taskTargetStrength[currentTask];
       blowData.negativePressure = profileData.taskNegativeStrength[currentTask];
       blowData.targetDurationMs = profileData.taskTime[currentTask];
-    } else { // InhalationPEP task acting in PEP mode
+    } else {
       blowData.targetPressure = profileData.taskTargetStrength2[currentTask];
       blowData.minPressure = 100*profileData.taskMinStrength2[currentTask]/profileData.taskTargetStrength2[currentTask];
       blowData.negativePressure = profileData.taskNegativeStrength2[currentTask];
@@ -737,7 +797,6 @@ void handlePhysioTask() {
         Serial.println(blowData.blowEndMs);
         Serial.print(F(" Target Duration: "));
         Serial.println(blowData.targetDurationMs);
-        // Check for task end on PEP tasks
         if (!systemConfig.manometerMode && isPepTask() && taskFinishedTimeout==0 && blowData.blowCount >= blowData.totalBlowCount) {
           taskFinishedTimeout = blowData.ms + 2000;
         }
@@ -746,25 +805,22 @@ void handlePhysioTask() {
         blowData.lastBlowStatus = LAST_BLOW_FAILED;
       }
     }
-    // Check for task end on inhalation tasks
     if (blowData.blowCount >= blowData.totalBlowCount) {
-      if (isTouchInZone(240, 210, 80, 30)) {
+      if (isTapInZone(240, 210, 80, 30)) {
         taskFinishedTimeout = blowData.ms;
-        tft.invertDisplay(0);
+        panelInvert(0);
       } else if ((isInhalationTask() || isInhalationPEPTask()) && !blowData.currentlyBlowing && blowData.ms-getLastBlowEvent() > INHALATION_TASK_END_TIMEOUT && taskFinishedTimeout==0) {
         taskFinishedTimeout = blowData.ms;
-        tft.invertDisplay(0);
+        panelInvert(0);
       } else if ((isInhalationTask() || isInhalationPEPTask()) && !blowData.currentlyBlowing && blowData.ms-getLastBlowEvent() > INHALATION_TASK_WARN_TIMEOUT) {
-        tft.invertDisplay((blowData.ms/500) % 2);
+        panelInvert((blowData.ms/500) % 2);
       } else {
-        tft.invertDisplay(0);
+        panelInvert(0);
       }
     }
-    if (systemConfig.manometerMode && !touchBlocked && isTouchInZone(240, 210, 80, 30)) {
-      if (isTouchInZone(240, 210, 80, 30)) {
-        taskFinishedTimeout = blowData.ms;
-        tft.invertDisplay(0);
-      }
+    if (systemConfig.manometerMode && isTapInZone(240, 210, 80, 30)) {
+      taskFinishedTimeout = blowData.ms;
+      panelInvert(0);
     }
     blowData.peakPressure = _max(blowData.peakPressure, blowData.pressure);
     if (taskFinishedTimeout!=0 && blowData.ms > taskFinishedTimeout) {
@@ -801,6 +857,7 @@ void handlePhysioTask() {
     }
   }
 
+  addWorld3DPartUs3D(W3D_PART_TASK, (int32_t)(esp_timer_get_time() - taskT0));
   if (systemConfig.manometerMode) {
     drawManometerModeDisplay();
   } else if (isPepTask() || isInhalationPEPTask()) {
@@ -809,8 +866,5 @@ void handlePhysioTask() {
     drawInhalationDisplay();
   } else if (isTrampolineTask()) {
     drawTrampolineDisplay();
-  }
-  if (!isTouchInZone(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT)) {
-    touchBlocked = false;
   }
 }

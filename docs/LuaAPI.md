@@ -41,6 +41,11 @@ SetMeshEmissive(meshHandle, r, g, b)  -- additive self-light, default 0,0,0; an 
                                        -- mesh never renders dark, capped at its base color
 SetMeshTexture(meshHandle, textureHandle)  -- textureHandle -1 disables texture
 SetMeshFlipped(meshHandle, flipped)        -- flip winding for mirrored models
+SetMeshNormalTexture(meshHandle, textureHandle)  -- normal map, must be the same
+                                   -- size as the mesh's diffuse texture (mismatch ignored); -1 removes it.
+                                   -- Texels are 16-bit BMP RGB565 holding the normal
+                                   -- biased by (15, 31, 31) with unit length 16/32/16,
+                                   -- so a flat surface is the texel (15, 31, 31)
 
 -- Textures (16-bit BMP files, same loader as 2D sprites; up to 64 loaded)
 LoadTexture(path)                  -- texture handle
@@ -60,6 +65,8 @@ CreatePivot()                      -- entity handle, an invisible transform node
 CreatePlane(textureHandle, keyColor, lit, verts)  -- entity handle; textureHandle -1
                                     -- = flat entity color, keyColor -1 = no keying,
                                     -- lit defaults to 1, verts defaults to 48
+SetPlaneNormalTexture(planeHandle, textureHandle)  -- normal map, same size as the
+                                    -- plane's diffuse texture (mismatch ignored); -1 removes it
 FreeEntity(entityHandle)
 MoveEntity(entityHandle, x, y, z)  -- translate along the entity's own rotated axes
 PositionEntity(entityHandle, x, y, z)
@@ -103,6 +110,19 @@ SetLightDirection(lightHandle, dx, dy, dz)   -- aim the entity at a direction ve
 SetLightCone(lightHandle, innerAngle, outerAngle) -- spot cone in degrees
 SetLightColor(lightHandle, r, g, b)     -- change a light's colour after creation
 SetLightRange(lightHandle, range)       -- change reach; range 0 = infinite
+
+-- Shading: how light is sampled on a surface. VERTEXSHADING (default)
+-- evaluates every light per vertex/quad centre — lighting detail follows
+-- tessellation. PERPIXELSHADING evaluates distance, attenuation, cone and
+-- normal per pixel, so detail follows screen area and meshes can be
+-- simplified without losing light gradients; it applies to textured mesh
+-- entities and lit textured planes, everything else stays on the vertex
+-- pipeline. Normal maps are applied per pixel under PERPIXELSHADING (see
+-- SetMeshNormalTexture) and skipped by VERTEXSHADING.
+SetShadingMode(mode)                    -- world default: VERTEXSHADING (default)
+                                        -- or PERPIXELSHADING
+GetShadingMode()                        -- the world default
+SetEntityShadingMode(entityHandle, mode) -- per-entity override; -1 inherits the world default
 
 -- Billboards: camera-facing quads for particles and effects, 64 slots. Their
 -- normal always faces the camera, so Rotate/Turn spin the image in the screen
@@ -148,4 +168,58 @@ end
 ```
 
 See the in-development 3ddemo game (`WIPSDCardContent/games/3ddemo`, not committed) for a complete runnable example.
+
+## Limits & Performance Notes
+
+Object caps are live totals until freed; the drawing budget and the
+texture-cache notes are per frame. Creation calls that hit a cap return -1.
+
+### 2D drawing budget
+
+Every 2D call a game makes (rects, circles, text, sprite blits, mode7) is
+recorded into the frame's command stream and presented at frame end:
+
+- **4096 draw commands per frame.** Commands beyond the cap are dropped —
+  the frame just loses the draws; the firmware logs the per-frame drop count
+  to serial. The system HUD chrome records into the same budget as the game.
+- The command stream also carries a byte pool (96 KB in current builds) and
+  a separate **16 KB string pool**: every DrawString copies its text, so a
+  text-heavy HUD can exhaust the string pool before the command count.
+- **200 sprite slots** back LoadBmp/LoadAnimSprite, and the system UI
+  (battery/WiFi icons) draws from the same registry. A failed load returns
+  -1 — and in strict mode it raises the FEHLER modal and halts the game, so
+  free sprites you no longer need.
+
+### 3D object caps
+
+- 32 meshes, 64 textures, 64 billboards.
+- 128 entities — pivots, cameras, lights and planes share this space; within
+  it, cameras cap at 4, lights at 8, planes at 16.
+- Per mesh: 24576 vertices (a model above that fails to load) and 8192 faces
+  (a model above that loads truncated, with a serial warning).
+- The visible world caps at **8192 triangles per frame**; faces beyond the
+  cap are not drawn.
+
+### 3D texture cache
+
+Raster reads textures through a small internal-RAM cache:
+
+- **12 slots**, each holding one texture up to **8 KB** (16-bit BMP: pixels
+  × 2 bytes — 64×64 is the ceiling). The slot map is rebuilt once per frame;
+  eviction follows decayed per-frame usage.
+- Larger textures **bypass the cache**: raster reads them straight from
+  PSRAM, which costs tens of cycles per fetch instead of one or two. Keep
+  texture-heavy meshes small or accept the slowdown.
+- More than 12 hot textures means cache misses every frame.
+- **Every 3D texture load flushes the cache** (LoadTexture, and the material
+  map LoadMesh applies automatically). Load all assets during game init; a
+  load mid-play costs that frame's cache hits.
+
+### Shading cost
+
+- VERTEXSHADING evaluates every light per vertex/quad centre — cheapest;
+  detail follows tessellation. **PERPIXELSHADING evaluates every light per
+  pixel** — the expensive mode, scaling with light count × screen area.
+- A normal map adds a second texture fetch per pixel under PERPIXELSHADING;
+  a map sized differently from its diffuse texture is ignored.
 

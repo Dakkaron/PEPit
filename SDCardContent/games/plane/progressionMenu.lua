@@ -16,7 +16,7 @@ SetTextSize(2)
 FillRect(240, 200, 90, 40, 0x001F)
 DrawString("Fertig", 255, 215)
 MenuItems[#MenuItems + 1] = { x = 240, y = 200, w = 90, h = 40, act = function() CloseProgressionMenu() end }
-if (IsTouchInZone(240, 200, 80, 40)) then
+if (IsTapInZone(240, 200, 80, 40)) then
   CloseProgressionMenu()
 end
 

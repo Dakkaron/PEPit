@@ -24,9 +24,21 @@ add_executable(pepit_tests
     test_time_handling.cpp
     test_matrix.cpp
     test_engine3d.cpp
+    test_engine3d_shading.cpp
     test_engine3d_perf.cpp
-    test_groundtruth.cpp
+    test_engine3d_fillbench.cpp
+    test_engine3d_overdraw.cpp
+    test_engine3d_strip.cpp
+    test_gfx2d.cpp
+    test_race_road_ref.cpp
+    test_system_stats.cpp
     test_engine3d_clipstress.cpp
+    test_lua_recorder.cpp
+    test_lua_game_frame.cpp
+    test_dragon_lua_frame.cpp
+    test_cpp_game_frame.cpp
+    test_menu_page.cpp
+    test_monster_migration.cpp
     ${CMAKE_SOURCE_DIR}/third_party/Catch2/catch_amalgamated.cpp
 )
 
@@ -35,7 +47,17 @@ target_include_directories(pepit_tests PRIVATE
     ${CMAKE_SOURCE_DIR}/third_party/Catch2
 )
 
+target_compile_definitions(pepit_tests PRIVATE
+    GFX2D_GOLDEN_DIR="${CMAKE_SOURCE_DIR}/tests/golden"
+    GFX2D_FIXTURE_DIR="${CMAKE_SOURCE_DIR}/../SDCardContent/games/dragon/gfx"
+    MONSTER_SKELETON_SRC="${CMAKE_SOURCE_DIR}/../SDCardContent/lua/monster"
+)
+
 target_link_libraries(pepit_tests PRIVATE pepit_core)
+
+# Non-PIE: the dragon-Lua profiler dumps raw signal PCs for offline
+# addr2line; PIE load bases under proot proved unreliable.
+target_link_options(pepit_tests PRIVATE -no-pie)
 
 # CTest integration (enable_testing() is called in the top-level CMakeLists)
 

@@ -283,28 +283,22 @@ function GetValidUpgrades()
 end
 
 UpgradeMenuOffset = 0
-TouchBlocked = false
 function DisplayValidUpgrades()
-  if TouchBlocked and not IsTouchInZone(0, 0, 320, 240) then
-    TouchBlocked = false
-  end
   local upgrades = GetValidUpgrades()
   if #upgrades >= 3 and UpgradeMenuOffset>#upgrades-3 then
     UpgradeMenuOffset = #upgrades-3
   end
   if UpgradeMenuOffset>0 then
     DrawSprite(SButtonUp, 275, 35)
-    if IsTouchInZone(275, 35, 32, 32) and not TouchBlocked then
+    if IsTapInZone(275, 35, 32, 32) then
       UpgradeMenuOffset = UpgradeMenuOffset - 1
-      TouchBlocked = true
     end
     MenuItems[#MenuItems + 1] = { x = 275, y = 35, w = 32, h = 32, act = function() UpgradeMenuOffset = UpgradeMenuOffset - 1 end }
   end
   if UpgradeMenuOffset<#upgrades-3 then
     DrawSprite(SButtonDown, 275, 150)
-    if IsTouchInZone(275, 150, 32, 32) and not TouchBlocked then
+    if IsTapInZone(275, 150, 32, 32) then
       UpgradeMenuOffset = UpgradeMenuOffset + 1
-      TouchBlocked = true
     end
     MenuItems[#MenuItems + 1] = { x = 275, y = 150, w = 32, h = 32, act = function() UpgradeMenuOffset = UpgradeMenuOffset + 1 end }
   end
@@ -324,8 +318,7 @@ function DisplayValidUpgrades()
         CachedValidUpdates = nil
       end
       MenuItems[#MenuItems + 1] = { x = 10, y = yPos, w = 220, h = 60, act = buy }
-      if IsTouchInZone(10, yPos, 220, 60) and not TouchBlocked then
-        TouchBlocked = true
+      if IsTapInZone(10, yPos, 220, 60) then
         buy()
       end
     end

@@ -3,6 +3,7 @@
 #include "hardware/wifiHandler.h"
 #include "hardware/sdHandler.h"
 #include "hardware/gfxHandler.hpp"
+#include "panel.hpp"
 #include "SD_MMC.h"
 #include "systemStateHandler.h"
 #include "hardware/powerHandler.h"
@@ -218,7 +219,7 @@ void checkForAndRunUpdateFromSD(String* errorMessage, bool writeProfilesAndSyste
     return;
   }
   Serial.println("Starting update from SD card.");
-  tft.fillScreen(TFT_BLACK);
+  panelFillScreen(TFT_BLACK);
   displayFullscreenMessage("Firmware-Update auf\nSD-Karte gefunden.\nUpdate wird ausgeführt.");
 
 

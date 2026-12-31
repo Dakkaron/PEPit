@@ -146,6 +146,7 @@ The keys the firmware reads ([`sdHandler.cpp` `readGameConfig()`](../T-HMI-PEPmo
 | `progressionMenuScriptPath` | Shown via the "Progression" entry on the profile page; loops until `CloseProgressionMenu()`. |
 | `winScreenScriptPath` | Optional — run when the exercise finishes; loops until `CloseWinScreen()`. Without it the firmware shows its stock win image (soccer relies on that). |
 | `isHidden` | `true` removes the game from the selection page (there is a hidden self-test game that uses this). |
+| `requiresJoystick` | Optional, defaults to `false`. If `true` and no joystick is attached, the game is excluded from the selection page entirely (not counted, not reachable) — use it for games that are unplayable or unusable without a joystick, unlike `isHidden` which hides the game unconditionally. |
 | `strictMode` | Read by the Lua engine: any Lua error / failed sprite load stops the device on a frozen `FEHLER: …` screen instead of being silently logged. Keep it on while developing. |
 
 **Visibility rule:** a game appears on a profile's game page only if it
@@ -248,7 +249,8 @@ Structure (soccer):
 
 Input APIs used: `GetJoystickXY()` (normalized axes; soccer applies a
 0.12 dead zone), `IsTouchInZone(x,y,w,h)` / `GetTouchX()` / `GetTouchY()`
-(drag-aim), `Constrain(val,min,max)`. Full list in
+(drag-aim), `IsTapInZone(x,y,w,h)` (buttons/menu taps — fires once per
+touch), `Constrain(val,min,max)`. Full list in
 [lua/functions.md](lua/functions.md).
 
 Persistence: `PrefsSetInt/GetInt/SetString/...` are namespaced by the
@@ -258,9 +260,11 @@ writes `goals`/`saves` in `end.lua`.
 ### `progressionMenu.lua` and `end.lua`
 
 - `progressionMenu.lua` runs every frame while the menu is open (`Ms` is
-  injected, blow variables are **not**). Soccer shows the score recap and a
-  "Fertig" button (`IsTouchInZone` → `CloseProgressionMenu()`), the same
-  pattern as the plane game.
+  injected, blow variables are **not**). Games with a progression menu (e.g.
+  plane, miner) show their recap/shop plus a "Fertig" button (`IsTapInZone`
+  → `CloseProgressionMenu()` — true only on the first frame of a touch, so
+  the action fires exactly once per tap; `IsTouchInZone` stays for
+  continuous input like drag-aim). Soccer has no progression menu.
 - `end.lua` runs once when the game ends. Just save state here; **do not**
   free sprites or clean up — the whole Lua engine is torn down afterwards.
 

@@ -133,16 +133,6 @@ HIT_CHEST1 = 30
 CHEST_TOP = 20
 CHEST_YAW = 180
 CHEST_SY = 0.75
-RUBBLE_CELL = 44
-RUBBLE_P = 0.60
-RUBBLE_POOL = 12
-RUBBLE_SCAN = 4
-RUBBLE_PRUNE = 350
-RUBBLE_ENTER = 8
-RUBBLE_KEEP = 100
-RUBBLE_SEED_MUL = 1664525
-RUBBLE_SEED_ADD = 1013904223
-RUBBLE_SEED_WRAP = 16777216
 GOLD_Y = 0
 REWARD_TORCH = 2
 REWARD_CHEST = 15
@@ -170,6 +160,14 @@ texFail = 0
 function rgb(r, g, b)
   return ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3)
 end
+
+HUD_BG = rgb(16, 22, 34)
+HUD_LINE = rgb(112, 92, 40)
+HUD_MONEY = rgb(255, 226, 142)
+COIN_FILL = rgb(214, 170, 62)
+COIN_RIM = rgb(128, 96, 34)
+COIN_HI = rgb(246, 216, 126)
+TIP_TXT = rgb(210, 210, 210)
 
 function mul6(a0, a1, a2, a3, b0, b1, b2, b3)
   local p = a0 * b0
@@ -295,7 +293,7 @@ function makeCell(cx, cz)
   if recCount > recMax then
     recMax = recCount
   end
-  if kind > 0 then
+  if kind > 0 and DEBUG then
     SerialPrintln(string.format("dragon cell: cx=%d cz=%d kind=%d x=%.2f z=%.2f", cx, cz, kind, x, z))
   end
   return rec
@@ -304,6 +302,9 @@ end
 function updateCells()
   local c0x = math.floor(px / CELL)
   local c0z = math.floor(pz / CELL)
+  if c0x == lastCCX and c0z == lastCCZ then return end
+  lastCCX = c0x
+  lastCCZ = c0z
   local ar2 = ACTIVATE_R * ACTIVATE_R
   for cz = c0z - CELL_SCAN, c0z + CELL_SCAN do
     for cx = c0x - CELL_SCAN, c0x + CELL_SCAN do
@@ -403,15 +404,15 @@ torchMesh = loadModel("torch", 1)
 chestClosedMesh = loadModel("chest_closed", 1)
 chestOpenMesh = loadModel("chest_open", 1)
 goldMesh = loadModel("gold_pile", 3)
-rubbleAMesh = loadModel("rubble_a", 3)
-rubbleBMesh = loadModel("rubble_b", 3)
-rubbleCMesh = loadModel("rubble_c", 3)
-rubbleDMesh = loadModel("rubble_d", 3)
 
 texSkin = loadTex("gfx/skin.bmp")
 texWood = loadTex("gfx/wood.bmp")
 texFlameSprite = loadTex("gfx/flame_sprite.bmp")
 texGround = loadTex("gfx/ground.bmp")
+texGroundNormal = -1
+if SetPlaneNormalTexture then
+  texGroundNormal = loadTex("gfx/ground_normal.bmp")
+end
 
 if texSkin >= 0 then
   SetMeshTexture(bodyMesh, texSkin)
@@ -557,12 +558,16 @@ if texFlameSprite >= 0 then
 end
 
 groundEnt = -1
+groundFallbackMesh = -1
 if CreatePlane then
   groundEnt = CreatePlane(texGround, -1, 1, 400)
 end
 if groundEnt >= 0 then
   entityCount = entityCount + 1
   ScaleEntity(groundEnt, GROUND_SNAP, 1, GROUND_SNAP)
+  if texGroundNormal >= 0 and SetPlaneNormalTexture then
+    SetPlaneNormalTexture(groundEnt, texGroundNormal)
+  end
 else
   SerialPrintln("dragon: CreatePlane FAILED, ground falls back to mesh tile")
   local gm = LoadMesh("models/ground_tile.obj")
@@ -570,6 +575,46 @@ else
     gm = CreateQuad(128, 128)
   end
   groundEnt = newEnt(gm)
+  groundFallbackMesh = gm
+end
+
+nmMeshList = {bodyMesh, tailMesh, headMesh, armMesh, legMesh, wingLMesh, wingRMesh,
+  torchMesh, chestClosedMesh, chestOpenMesh, goldMesh}
+if groundFallbackMesh >= 0 then
+  nmMeshList[#nmMeshList + 1] = groundFallbackMesh
+end
+
+function setNmState(state)
+  local tex = -1
+  if state > 0 and texGroundNormal >= 0 then
+    tex = texGroundNormal
+  end
+  if SetMeshNormalTexture then
+    for i = 1, #nmMeshList do
+      SetMeshNormalTexture(nmMeshList[i], tex)
+    end
+  end
+  if groundEnt >= 0 and SetPlaneNormalTexture then
+    SetPlaneNormalTexture(groundEnt, tex)
+  end
+  if SetWorld3DNormalFilter then
+    SetWorld3DNormalFilter(state == 2)
+  end
+end
+
+-- Fixed render mode: px nm nearest.
+if SetShadingMode then
+  SetShadingMode(0)
+end
+if SetEntityShadingMode and groundEnt >= 0 then
+  SetEntityShadingMode(groundEnt, 2)
+end
+setNmState(2)
+if SetLightBlockMode then
+  SetLightBlockMode(4, 4, true, false, true)
+end
+if SetZBufferEnabled then
+  SetZBufferEnabled(false)
 end
 
 function snapGrid()
@@ -621,28 +666,6 @@ for s = 1, TORCH_POOL do
     entityCount = entityCount + 1
     HideEntity(torchLight[s], 1)
   end
-end
-RUBBLE_VAR_MESH = {rubbleAMesh, rubbleBMesh, rubbleCMesh, rubbleDMesh}
-RUBBLE_COL = {
-  {90, 120, 215},
-  {245, 190, 120},
-  {105, 225, 240},
-  {252, 245, 225},
-}
-RUBBLE_SLOT_VAR = {1, 1, 1, 1, 1, 2, 2, 2, 2, 3, 4, 4}
-
-rubbleEnt = {}
-rubbleShown = {}
-rubbleVariant = {}
-rubbleSeed = 0
-for s = 1, RUBBLE_POOL do
-  local v = RUBBLE_SLOT_VAR[s]
-  rubbleVariant[s] = v
-  rubbleEnt[s] = newEnt(RUBBLE_VAR_MESH[v])
-  HideEntity(rubbleEnt[s], 1)
-  local col = RUBBLE_COL[v]
-  EntityColor(rubbleEnt[s], col[1], col[2], col[3])
-  rubbleShown[s] = 0
 end
 chestClosedEnt = newEnt(chestClosedMesh)
 chestOpenEnt = newEnt(chestOpenMesh)
@@ -918,107 +941,6 @@ function updateChest()
         HideEntity(chestClosedEnt, 0)
         HideEntity(chestOpenEnt, 1)
         HideEntity(goldEnt, 1)
-      end
-    end
-  end
-end
-
-rubbleRecs = {}
-rubbleCount = 0
-rubbleCand = {}
-
-function makeRubble(cx, cz)
-  local rec = {cx = cx, cz = cz, x = 0, z = 0, kind = 0, sc = 1, shown = 0, slot = 0}
-  if rand01(cx, cz, 5) < RUBBLE_P then
-    rec.x = (cx + 0.15 + 0.7 * rand01(cx, cz, 6)) * RUBBLE_CELL
-    rec.z = (cz + 0.15 + 0.7 * rand01(cx, cz, 7)) * RUBBLE_CELL
-    local r8 = rand01(cx, cz, 8)
-    if r8 < 0.50 then
-      rec.kind = 1
-    elseif r8 < 0.80 then
-      rec.kind = 2
-    elseif r8 < 0.87 then
-      rec.kind = 3
-    else
-      rec.kind = 4
-    end
-    rec.sc = 0.85 + 0.4 * rand01(cx, cz, 9)
-    local near = recs[cellKey(math.floor(rec.x / CELL), math.floor(rec.z / CELL))]
-    if near and near.kind > 0 then
-      local dx = near.x - rec.x
-      local dz = near.z - rec.z
-      if dx * dx + dz * dz < 961 then
-        rec.kind = 0
-      end
-    end
-  end
-  rubbleRecs[cellKey(cx, cz)] = rec
-  rubbleCount = rubbleCount + 1
-  return rec
-end
-
-function updateRubble()
-  local c0x = math.floor(px / RUBBLE_CELL)
-  local c0z = math.floor(pz / RUBBLE_CELL)
-  for cz = c0z - RUBBLE_SCAN, c0z + RUBBLE_SCAN do
-    for cx = c0x - RUBBLE_SCAN, c0x + RUBBLE_SCAN do
-      local k = cellKey(cx, cz)
-      if not rubbleRecs[k] then
-        makeRubble(cx, cz)
-      end
-    end
-  end
-  local pr2 = RUBBLE_PRUNE * RUBBLE_PRUNE
-  for key, rec in pairs(rubbleRecs) do
-    local dx = (rec.cx + 0.5) * RUBBLE_CELL - px
-    local dz = (rec.cz + 0.5) * RUBBLE_CELL - pz
-    if dx * dx + dz * dz > pr2 then
-      rubbleRecs[key] = nil
-    end
-  end
-  local n = 0
-  for _, rec in pairs(rubbleRecs) do
-    if rec.kind > 0 and rec.shown == 0 and inFrustum(rec.x, 3, rec.z, -RUBBLE_ENTER) then
-      local dz = rec.z - pz
-      rec.d2 = (rec.x - px) * (rec.x - px) + dz * dz
-      n = n + 1
-      rubbleCand[n] = rec
-    end
-  end
-  if n > 1 then
-    table.sort(rubbleCand, byD2, 1, n)
-  end
-  for i = 1, RUBBLE_POOL do
-    local rec = rubbleShown[i]
-    if rec ~= 0 and not inFrustum(rec.x, 3, rec.z, RUBBLE_KEEP) then
-      rec.shown = 0
-      rec.slot = 0
-      rubbleShown[i] = 0
-      HideEntity(rubbleEnt[i], 1)
-    end
-  end
-  for i = 1, n do
-    local rec = rubbleCand[i]
-    if rec.shown == 0 then
-      local slot = 0
-      for s = 1, RUBBLE_POOL do
-        if rubbleShown[s] == 0 and rubbleVariant[s] == rec.kind then
-          slot = s
-          break
-        end
-      end
-      if slot > 0 then
-        rubbleShown[slot] = rec
-        rec.slot = slot
-        rec.shown = 1
-        rubbleSeed = (rubbleSeed * RUBBLE_SEED_MUL + RUBBLE_SEED_ADD + math.floor(Ms or 0)) % RUBBLE_SEED_WRAP
-        local yaw = (rubbleSeed % 3600) * 0.1
-        local jitter = 0.9 + 0.2 * (math.floor(rubbleSeed / 4096) % 101) / 100
-        local scl = rec.sc * jitter
-        PositionEntity(rubbleEnt[slot], rec.x, 0, rec.z)
-        RotateEntity(rubbleEnt[slot], 0, yaw, 0)
-        ScaleEntity(rubbleEnt[slot], scl, scl, scl)
-        HideEntity(rubbleEnt[slot], 0)
       end
     end
   end

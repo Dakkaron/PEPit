@@ -284,7 +284,7 @@ void SD_MMC_Class::seedFactoryData() {
         "imagePath=gfx/attacks/catch_ball.bmp\n"
         "attackFunction=catch\n"
         "\n"
-        "[attack_rareCandy]\n"
+        "[attack_rare_candy]\n"
         "animFrames=1\n"
         "imagePath=gfx/attacks/rareCandy.bmp\n"
         "attackFunction=rareCandy\n");

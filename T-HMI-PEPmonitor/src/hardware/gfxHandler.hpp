@@ -1,13 +1,54 @@
 #ifndef __GFXHANDLER_H__
 #define __GFXHANDLER_H__
 #include <Arduino.h>
-#include <TFT_eSPI.h>
-#include "matrix.h"
 
-#define DISPLAY_T TFT_eSprite
+#include "gfxFontTypes.h"
 
-extern TFT_eSPI tft;
-extern TFT_eSprite spr;
+#define TFT_BLACK  0x0000
+#define TFT_BLUE   0x001F
+#define TFT_GREEN  0x07E0
+#define TFT_RED    0xF800
+#define TFT_ORANGE 0xFDA0
+#define TFT_YELLOW 0xFFE0
+#define TFT_WHITE  0xFFFF
+
+// Text datum codes — gfx2d's datum argument takes these values.
+#define TL_DATUM 0 // Top left (default)
+#define TC_DATUM 1 // Top centre
+#define TR_DATUM 2 // Top right
+#define ML_DATUM 3 // Middle left
+#define CL_DATUM 3 // Centre left, same as above
+#define MC_DATUM 4 // Middle centre
+#define CC_DATUM 4 // Centre centre, same as above
+#define MR_DATUM 5 // Middle right
+#define CR_DATUM 5 // Centre right, same as above
+#define BL_DATUM 6 // Bottom left
+#define BC_DATUM 7 // Bottom centre
+#define BR_DATUM 8 // Bottom right
+#define L_BASELINE  9 // Left character baseline (Line the 'A' character would sit on)
+#define C_BASELINE 10 // Centre character baseline
+#define R_BASELINE 11 // Right character baseline
+
+struct GfxContext {
+  uint16_t textcolor = 0xFFFF;
+  uint8_t textsize = 1;
+  uint8_t textdatum = 0;
+  int16_t cursorX = 0;
+  int16_t cursorY = 0;
+  const GFXfont* font = nullptr;
+
+  void setTextSize(uint8_t s) { textsize = (s > 7) ? 7 : ((s > 0) ? s : 1); }
+  void setTextColor(uint16_t c) { textcolor = c; }
+  void setTextDatum(uint8_t d) { textdatum = d; }
+  uint8_t getTextDatum() const { return textdatum; }
+  void setCursor(int16_t x, int16_t y) { cursorX = x; cursorY = y; }
+  int16_t getCursorX() const { return cursorX; }
+  int16_t getCursorY() const { return cursorY; }
+  void setFreeFont(const GFXfont* f) { font = f; }
+  int32_t textWidth(const char* s) const;
+  int32_t fontHeight() const;
+};
+extern GfxContext gfxContext;
 
 #define FLIPPED_H 0x01
 #define FLIPPED_V 0x02
@@ -26,41 +67,31 @@ extern TFT_eSprite spr;
 #define HIDDEN_GAME_ID -2
 
 void initGfxHandler();
-bool getBmpDimensions(String filename, int16_t* w, int16_t* h);
-bool drawBmp(String filename, int16_t x, int16_t y, bool debugLog = true);
-bool drawBmp(DISPLAY_T* sprite, String filename, int16_t x, int16_t y, bool debugLog = true);
-bool loadBmp(DISPLAY_T* display, String filename);
-bool loadBmp(DISPLAY_T* display, String filename, uint8_t options);
-bool loadBmp(DISPLAY_T* display, String filename, uint8_t options, uint16_t maskingColor);
-bool loadBmpAnim(DISPLAY_T** display, String filename, uint8_t animFrames);
-bool loadBmpAnim(DISPLAY_T** display, String filename, uint8_t animFrames, uint8_t options);
-bool loadBmpAnim(DISPLAY_T** displays, String filename, uint8_t animFrames, uint8_t options, uint16_t maskingColor);
-void fillTriangle(DISPLAY_T* display, int32_t x0, int32_t y0, int32_t x1, int32_t y1, int32_t x2, int32_t y2, uint16_t color);
-void fillQuad(DISPLAY_T* display, int32_t x0, int32_t y0, int32_t x1, int32_t y1, int32_t x2, int32_t y2, int32_t x3, int32_t y3, uint16_t color);
-void drawSprite(DISPLAY_T* display, TFT_eSprite* sprite, int32_t dstX, int32_t dstY, int32_t maskingColor, float alpha, int32_t srcX=0, int32_t srcY=0, int32_t srcW=-1, int32_t srcH=-1, int32_t flags=0);
-void drawSpriteScaled(DISPLAY_T* display, TFT_eSprite* sprite, Vector2D* position, Vector2D* scale, uint32_t flags, uint16_t maskColor, int16_t frameWidth, int16_t frameHeight, int16_t frameNr, float alpha);
-void drawSpriteScaled(DISPLAY_T* display, TFT_eSprite* sprite, Vector2D* position, Vector2D* scale, uint32_t flags, uint16_t maskColor);
-void drawSpriteTransformed(DISPLAY_T* display, TFT_eSprite* sprite, Vector2D* pos, Matrix2D* transform, uint32_t flags, uint16_t maskColor, int16_t frameWidth, int16_t frameHeight, int16_t frameNr, float alpha);
-void drawSpriteTransformed(DISPLAY_T* display, TFT_eSprite* sprite, Vector2D* pos, Matrix2D* transform, uint32_t flags, uint16_t maskColor, int16_t frameWidth, int16_t frameHeight, int16_t frameNr);
-void drawSpriteTransformed(DISPLAY_T* display, TFT_eSprite* sprite, Vector2D* pos, Matrix2D* transform, uint32_t flags, uint16_t maskColor, float alpha);
-void drawProgressBar(DISPLAY_T* display, uint16_t progress, uint16_t greenOffset, int16_t x, int16_t y, int16_t w, int16_t h);
-void drawProgressBar(DISPLAY_T* display, uint16_t val, uint16_t maxVal, uint16_t greenOffset, int16_t x, int16_t y, int16_t w, int16_t h);
-void printShaded(DISPLAY_T* display, String text, uint8_t shadeStrength, uint16_t textColor, uint16_t shadeColor);
-void printShaded(DISPLAY_T* display, String text, uint8_t shadeStrength, uint16_t textColor);
-void printShaded(DISPLAY_T* display, String text, uint8_t shadeStrength);
-void printShaded(DISPLAY_T* display, String text);
+void drawProgressBar(GfxContext* display, uint16_t progress, uint16_t greenOffset, int16_t x, int16_t y, int16_t w, int16_t h);
+void drawProgressBar(GfxContext* display, uint16_t val, uint16_t maxVal, uint16_t greenOffset, int16_t x, int16_t y, int16_t w, int16_t h);
+void printShaded(GfxContext* display, String text, uint8_t shadeStrength, uint16_t textColor, uint16_t shadeColor);
+void printShaded(GfxContext* display, String text, uint8_t shadeStrength, uint16_t textColor);
+void printShaded(GfxContext* display, String text, uint8_t shadeStrength);
+void printShaded(GfxContext* display, String text);
+void recordTextLines(const String& message, int32_t x, int32_t y, uint32_t color,
+                     uint8_t size, uint8_t layer);
 void drawSystemStats();
-void drawImageButton(DISPLAY_T* display, String path, int16_t x, int16_t y, int16_t w, int16_t h, uint16_t color);
-void drawButton(DISPLAY_T* display, String text, int16_t x, int16_t y, int16_t w, int16_t h, uint16_t color);
-bool checkButton(int16_t x, int16_t y, int16_t w, int16_t h);
-bool drawAndCheckImageButton(DISPLAY_T* display, String path, int16_t x, int16_t y, int16_t w, int16_t h, uint16_t color);
-bool drawAndCheckButton(DISPLAY_T* display, String text, int16_t x, int16_t y, int16_t w, int16_t h, uint16_t color);
-int16_t displayProfileSelection(DISPLAY_T* display, uint16_t nr, String* errorMessage);
-int16_t displayGameSelection(DISPLAY_T* display, uint16_t nr, uint32_t requiredTaskTypes, String* errorMessage);
-bool displayGameDescription(DISPLAY_T* display, String gamePath);
+int16_t displayProfileSelection(GfxContext* display, uint16_t nr, String* errorMessage);
+int16_t displayGameSelection(GfxContext* display, uint16_t nr, uint32_t requiredTaskTypes, String* errorMessage);
+bool displayGameDescription(GfxContext* display, String gamePath);
+// Test seam: build the description scene + draw one frame (no interactive loop).
+void drawGameDescriptionFrameForTest(GfxContext* display, const String& gamePath,
+                                     int32_t firstLine, int32_t focusedButton);
+// Selection-metadata population, split out of displayGameSelection so the
+// page-parity test can seed names/logos without driving the interactive loop.
+void initSelectionMetadata(uint16_t nr, uint32_t requiredTaskTypes, String* errorMessage);
+void drawGameSelectionPage(GfxContext* display, uint16_t startNr, uint16_t nr, bool drawLeftArrow, bool drawRightArrow, uint32_t requiredTaskTypes, uint32_t joystickSelection, String* errorMessage);
+void initProfileSelectionMetadata(uint16_t nr, String* errorMessage);
+void drawProfileSelectionPage(GfxContext* display, uint16_t startNr, uint16_t nr, bool drawLeftArrow, bool drawRightArrow, uint8_t systemUpdateAvailableStatus, int32_t joystickSelection, String* errorMessage);
+// DateTime-selection digit selector, exposed for the page-parity test (the
+// selection loop itself is interactive/touch-driven).
+void displayDigitSelector(int32_t* digit, int32_t min, int32_t max, uint32_t digits, int32_t x, int32_t y);
 void freeGameSelectionResources();
-void drawKeyboard(DISPLAY_T* display, uint16_t keyColor, uint16_t textColor);
-void checkKeyboard(DISPLAY_T* display, String* output, uint32_t maxCharacters, uint16_t keyColor, uint16_t textColor);
 void checkFailWithMessage(String message);
 void checkSoftFailWithMessage(String message, uint8_t textSize = 2);
 void displayFullscreenMessage(String message, uint8_t textSize = 2);

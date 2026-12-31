@@ -16,14 +16,12 @@
 #define DRAW_ENEMY_DODGE      0b00100000
 
 void initGames_racing(String gamePath, GameConfig* gameConfig, String* errorMessage);
-void drawShortBlowGame_racing(DISPLAY_T* display, BlowData* blowData, String* errorMessage);
-void drawEqualBlowGame_racing(DISPLAY_T* display, BlowData* blowData, String* errorMessage);
-void drawLongBlowGame_racing(DISPLAY_T* display, BlowData* blowData, String* errorMessage);
-void drawTrampolineGame_racing(DISPLAY_T* display, JumpData* jumpData, String* errorMessage);
-void drawInhalationGame_racing(DISPLAY_T* display, BlowData* blowData, String* errorMessage);
-void drawInhalationBlowGame_racing(DISPLAY_T* display, BlowData* blowData, String* errorMessage);
-bool displayProgressionMenu_racing(DISPLAY_T *display, String *errorMessage);
-
-#define TRAINER_ANIM_PATH "gfx/trainer/brendan.bmp"
+void drawShortBlowGame_racing(GfxContext* display, BlowData* blowData, String* errorMessage);
+void drawEqualBlowGame_racing(GfxContext* display, BlowData* blowData, String* errorMessage);
+void drawLongBlowGame_racing(GfxContext* display, BlowData* blowData, String* errorMessage);
+void drawTrampolineGame_racing(GfxContext* display, JumpData* jumpData, String* errorMessage);
+void drawInhalationGame_racing(GfxContext* display, BlowData* blowData, String* errorMessage);
+void drawInhalationBlowGame_racing(GfxContext* display, BlowData* blowData, String* errorMessage);
+bool displayProgressionMenu_racing(GfxContext* display, String *errorMessage);
 
 #endif /* __GAME_RACING_H__*/

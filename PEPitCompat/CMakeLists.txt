@@ -26,17 +26,7 @@ set(SHIM_LIB_SOURCES
     shim/thread.cpp
     shim/instances.cpp
     shim/appinit.cpp
-)
-
-# ============================================================
-# Real TFT_eSPI library sources (with our custom SDL2 processor)
-# ============================================================
-
-# TFT_eSPI.cpp #include-s its own extensions (Sprite.cpp, Button.cpp, Touch.cpp, etc.)
-# so they must NOT be listed here — only the main .cpp and our custom processor.
-set(TFT_ESPI_SOURCES
-    third_party/TFT_eSPI/TFT_eSPI.cpp
-    third_party/TFT_eSPI/Processors/TFT_eSDL.cpp
+    shim/sdl_panel.cpp
 )
 
 # ============================================================
@@ -59,6 +49,8 @@ set(ORIGINAL_SOURCES
     src/updateHandler.h
     src/hardware/gfxHandler.cpp
     src/hardware/gfxHandler.hpp
+    third_party/panel/panel.cpp
+    third_party/panel/panel.hpp
     src/hardware/higherLevelGfxHandler.cpp
     src/hardware/higherLevelGfxHandler.hpp
     src/hardware/MyFont.h
@@ -80,22 +72,20 @@ set(ORIGINAL_SOURCES
     src/hardware/powerHandler.h
     src/hardware/joystickHandler.cpp
     src/hardware/joystickHandler.h
-    src/hardware/matrix.cpp
-    src/hardware/matrix.h
-    src/hardware/engine3d.cpp
-    src/hardware/engine3d.hpp
+    third_party/matrix/matrix.cpp
+    third_party/matrix/matrix.h
+    third_party/engine3d/engine3d.cpp
+    third_party/engine3d/engine3d.hpp
     # NOTE: xpt2046.cpp is EXCLUDED — replaced by shim/touch.cpp
     src/hardware/xpt2046.h
     src/games/games.cpp
     src/games/games.h
     src/games/gameLua.cpp
     src/games/gameLua.h
-    src/games/gameMonsterCatcher.cpp
-    src/games/gameMonsterCatcher.h
     src/games/gameRacing.cpp
     src/games/gameRacing.h
-    src/games/monsterDetails.cpp
-    src/games/monsterDetails.h
+    src/games/monsterMigration.cpp
+    src/games/monsterMigration.hpp
 )
 
 # ============================================================
@@ -115,14 +105,25 @@ set(ESPLUA_SOURCES
 )
 
 # ============================================================
-# Shared core library: shims + real TFT_eSPI + original sources + Lua
+# gfx2d — unified 2D engine (strip-streaming Phase 1; symlinked
+# from T-HMI-PEPmonitor/lib/gfx2d so device and host share one source)
+# ============================================================
+
+set(GFX2D_SOURCES
+    third_party/gfx2d/gfx2d.cpp
+    third_party/gfx2d/gfx2d_record.cpp
+    third_party/gfx2d/gfx_backend.cpp
+)
+
+# ============================================================
+# Shared core library: shims + original sources + Lua
 #
 # Linked by both the app executable and the test executable.
 # ============================================================
 
 add_library(pepit_core STATIC
     ${SHIM_LIB_SOURCES}
-    ${TFT_ESPI_SOURCES}
+    ${GFX2D_SOURCES}
     ${ORIGINAL_SOURCES}
     ${LUA_SOURCES}
     ${ESPLUA_SOURCES}
@@ -131,7 +132,10 @@ add_library(pepit_core STATIC
 target_include_directories(pepit_core PUBLIC
     ${CMAKE_SOURCE_DIR}/compat                                    # 1. Shims (highest priority — intercept ESP32 headers)
     ${CMAKE_SOURCE_DIR}/shim                                      # 2. Shim implementation headers (internal)
-    ${CMAKE_SOURCE_DIR}/third_party/TFT_eSPI                     # 3. Real TFT_eSPI lib root (User_Setup_Select.h, Processors/, etc.)
+    ${CMAKE_SOURCE_DIR}/third_party/gfx2d                        # 3. gfx2d unified 2D engine
+    ${CMAKE_SOURCE_DIR}/third_party/engine3d                      # 3a. engine3d (device lib/engine3d, shared source)
+    ${CMAKE_SOURCE_DIR}/third_party/panel                          # 3b. panel driver (device lib/panel)
+    ${CMAKE_SOURCE_DIR}/third_party/matrix                          # 3c. vector/matrix math (device lib/matrix)
     ${CMAKE_SOURCE_DIR}/third_party/ArduinoJson                   # 4. ArduinoJson root (provides <ArduinoJson.h>)
     ${CMAKE_SOURCE_DIR}/third_party/ArduinoJson/src               # 5. ArduinoJson internals (<ArduinoJson/Array/...>)
     ${CMAKE_SOURCE_DIR}/third_party/EspLuaEngine/src             # 6. EspLuaEngine + Lua (provides lua-5.4.7/src/lua.hpp)
@@ -146,8 +150,9 @@ target_compile_definitions(pepit_core PUBLIC
     PEPIT_COMPAT                         # We are the Linux compat build (gates compat-only firmware code)
     LUA_USE_C89                          # Required by EspLuaEngine for C89-compatible Lua
     VERBOSE                              # Enable log_v (used by EspLuaEngine)
-    PROCESSOR_INCLUDE="Processors/TFT_eSDL.h"  # Tell TFT_eSPI to use our SDL2 processor
     DISABLE_ALL_LIBRARY_WARNINGS         # Suppress hardware-specific warnings
+    ENGINE3D_OVERDRAW_STATS=1           # Host measurement build: raster write-count histogram (strip-streaming Phase 0 gate)
+    GFX_BACKEND_SDL=1                   # gfx2d strip backend: sdl_tft_buffer + dirty-rect SDL present
 )
 
 target_link_libraries(pepit_core PUBLIC

@@ -1,22 +1,66 @@
 #include "gameLua.h"
 #include "constants.h"
+#include <esp_timer.h>
 #include "hardware/sdHandler.h"
 #include "hardware/gfxHandler.hpp"
 #include "hardware/higherLevelGfxHandler.hpp"
-#include "hardware/engine3d.hpp"
+#include "engine3d.hpp"
+#include "gfx2d.hpp"
 #include "hardware/prefsHandler.h"
 #include "hardware/joystickHandler.h"
 
 static String luaGamePath;
 lua_State* luaState;
 
-DISPLAY_T* luaFramebuffer = nullptr;
-DISPLAY_T* luaDisplay = nullptr;
+GfxContext* luaFramebuffer = nullptr;
+GfxContext* luaDisplay = nullptr;
 bool luaProgressionMenuRunning;
 bool luaWinScreenRunning;
 bool luaStrictMode = false;
 bool luaCacheGameCode = false;
 static GameConfig gameConfig;
+
+/* Frame-order layer mapping (spec 4.6): the Lua API has no layer argument,
+ * so 2D recorded before RenderWorld() is UNDER (below the 3D world), after
+ * it is OVER (HUD over the world). */
+static bool gLuaWorld3DRendered = false;
+
+static uint8_t luaGfxLayer() {
+  return gLuaWorld3DRendered ? gfx2d::GFX2D_LAYER_OVER : gfx2d::GFX2D_LAYER_UNDER;
+}
+
+/* Offscreen draw target (SetDrawTargetSprite): gfx2d sprite pixels drawn
+ * immediately (pre-render — never recorded into the frame stream). Screen
+ * draws always record, so the immediate path only ever targets the offscreen
+ * sprite. */
+static bool gLuaOffscreen = false;
+static gfx2d::Target gLuaOffscreenTarget;
+static int16_t gLuaOffscreenSprite = -1;
+
+static gfx2d::Target luaCurrentTarget() {
+  return gLuaOffscreenTarget;
+}
+
+static void luaFrameStart() {
+  gLuaWorld3DRendered = false;
+  gLuaOffscreen = false;
+  gLuaOffscreenSprite = -1;
+  // Spec 4.6: 4096-command budget; pools >2 KB land in PSRAM on device
+  // (CONFIG_SPIRAM_USE_MALLOC, ALWAYSINTERNAL=2048). The pool stays attached
+  // across frames — freeing + reallocating 112 KB per frame is pure churn;
+  // the reset below clears the list each frame.
+  gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
+  gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
+}
+
+// Times the per-frame game-script run for the engine3d "other" breakdown
+// (W3D_PART_SCRIPT). The script is compile-cached, so this is pure VM time and
+// includes the RenderWorld call.
+static void runTimedGameScript(const String& path) {
+  int64_t t0 = esp_timer_get_time();
+  lua_dofile(path);
+  addWorld3DPartUs3D(W3D_PART_SCRIPT, (int32_t)(esp_timer_get_time() - t0));
+}
 
 RoadColors roadColors;
 RoadDrawFlags roadDrawFlags;
@@ -32,8 +76,34 @@ struct SpriteMetadata {
 
 static SpriteMetadata spriteMetadata[SPRITE_COUNT_LIMIT];
 
-// Block of SPRITE_COUNT_LIMIT sprites to be used within Lua games
-static TFT_eSprite* sprites = nullptr;
+
+/* Firmware road structs -> gfx2d mirrors (field-for-field; gfx2d stays
+ * firmware-free). */
+static void luaRoadColorsCopy(gfx2d::Gfx2DRoadColors& g) {
+  g.pavementA = roadColors.pavementA; g.pavementB = roadColors.pavementB;
+  g.embankmentA = roadColors.embankmentA; g.embankmentB = roadColors.embankmentB;
+  g.grassA = roadColors.grassA; g.grassB = roadColors.grassB;
+  g.wallA = roadColors.wallA; g.wallB = roadColors.wallB;
+  g.railA = roadColors.railA; g.railB = roadColors.railB;
+  g.lamp = roadColors.lamp; g.mountain = roadColors.mountain;
+  g.centerLine = roadColors.centerLine; g.sky = roadColors.sky;
+}
+static void luaRoadFlagsCopy(gfx2d::Gfx2DRoadDrawFlags& g) {
+  g.drawMountain = roadDrawFlags.drawMountain;
+  g.drawLamps = roadDrawFlags.drawLamps;
+  g.drawRails = roadDrawFlags.drawRails;
+  g.drawCenterLine = roadDrawFlags.drawCenterLine;
+  g.drawTunnelDoors = roadDrawFlags.drawTunnelDoors;
+}
+static void luaRoadDimsCopy(gfx2d::Gfx2DRoadDimensions& g) {
+  g.roadWidth = roadDimensions.roadWidth;
+  g.embankmentWidth = roadDimensions.embankmentWidth;
+  g.centerlineWidth = roadDimensions.centerlineWidth;
+  g.railingDistance = roadDimensions.railingDistance;
+  g.railingHeight = roadDimensions.railingHeight;
+  g.railingThickness = roadDimensions.railingThickness;
+  g.lampHeight = roadDimensions.lampHeight;
+}
 
 
 static String findScriptRedirectPath(char* input) {
@@ -59,6 +129,8 @@ String lua_dofile(const String path, bool dontCache) {
   static int compiledRef[10] = {LUA_NOREF, LUA_NOREF, LUA_NOREF, LUA_NOREF, LUA_NOREF,
                                 LUA_NOREF, LUA_NOREF, LUA_NOREF, LUA_NOREF, LUA_NOREF};
   String result;
+  gLuaOffscreen = false;       // each script run starts on the screen target
+  gLuaOffscreenSprite = -1;
   int cacheSlot = -1;
   if (luaCacheGameCode && !dontCache) {
     //Serial.println("Caching enalbed");
@@ -250,6 +322,33 @@ static int lua_wrapper_serialPrintln(lua_State* luaState) {
   return 0;
 }
 
+// Non-blocking serial command channel for agent/test control: drains the USB
+// CDC rx buffer and returns the next complete line (without the newline), or
+// nil when none is pending. Partial lines are kept across calls.
+// File-scope so initGames_lua can drop a partial line between games.
+static char luaSerialLine[192];
+static uint32_t luaSerialLineLen = 0;
+
+static int lua_wrapper_readSerial(lua_State* luaState) {
+  while (Serial.available() > 0) {
+    char c = (char)Serial.read();
+    if (c == '\n' || c == '\r' || luaSerialLineLen >= sizeof(luaSerialLine) - 1) {
+      if (luaSerialLineLen == 0) continue; // skip stray/empty lines
+      luaSerialLine[luaSerialLineLen] = 0;
+      lua_pushstring(luaState, luaSerialLine);
+      luaSerialLineLen = 0;
+      // Buffer-full flush: the trigger char starts the fresh line instead of
+      // being dropped along with the overlong one.
+      if (c != '\n' && c != '\r') {
+        luaSerialLine[luaSerialLineLen++] = c;
+      }
+      return 1;
+    }
+    luaSerialLine[luaSerialLineLen++] = c;
+  }
+  return 0;
+}
+
 static int lua_wrapper_runScript(lua_State* luaState) {
   String path = luaGamePath + luaL_checkstring(luaState, 1);
   lua_dofile(path);
@@ -278,36 +377,34 @@ static int lua_wrapper_loadSprite(lua_State* luaState) {
   Serial.print("Free RAM after: ");
   Serial.println(ESP.getFreeHeap());
 
-  for (int32_t i=0;i<SPRITE_COUNT_LIMIT;i++) {
-    if (!sprites[i].created()) {
-      bool loadSpriteResult;
-      if (maskingColor != -1) {
-        loadSpriteResult = loadBmp(&sprites[i], path, options, maskingColor);
-      } else {
-        loadSpriteResult = loadBmp(&sprites[i], path, options);
-      }
-      if (!loadSpriteResult) {
-        Serial.println("Failed to load sprite "+path);
-        if (luaStrictMode) {
-          checkFailWithMessage("Failed to load sprite "+path);
-        }
-        lua_pushinteger(luaState, -1);
-        return 1;
-      }
-      spriteMetadata[i].frameW = sprites[i].width();
-      spriteMetadata[i].frameH = sprites[i].height();
-      spriteMetadata[i].maskingColor = maskingColor;
-      Serial.print("Found sprite slot: ");
-      Serial.println(i);
-      lua_pushinteger(luaState, i);
-      return 1;
+  int32_t slot = gfx2d::gfxSpriteFindFree();
+  if (slot < 0) {
+    Serial.println("Failed to find sprite slot for sprite "+path);
+    if (luaStrictMode) {
+      checkFailWithMessage("Failed to find sprite slot for sprite "+path);
     }
+    lua_pushinteger(luaState, -1);
+    return 1;
   }
-  Serial.println("Failed to find sprite slot for sprite "+path);
-  if (luaStrictMode) {
-    checkFailWithMessage("Failed to find sprite slot for sprite "+path);
+  // gfx2d owns the pixels now. With no caller-supplied mask, pass 0x0000 —
+  // not 0xFFFF — as the key, which keeps alpha/dither BMPs loading with the
+  // expected pixels.
+  uint16_t gfxMask = (maskingColor != -1) ? (uint16_t)maskingColor : 0x0000;
+  gfx2d::Sprite& sp = gfx2d::gfxSpriteAt(slot);
+  if (!gfx2d::gfxSpriteLoadBmp(sp, path.c_str(), (uint8_t)options, gfxMask)) {
+    Serial.println("Failed to load sprite "+path);
+    if (luaStrictMode) {
+      checkFailWithMessage("Failed to load sprite "+path);
+    }
+    lua_pushinteger(luaState, -1);
+    return 1;
   }
-  lua_pushinteger(luaState, -1);
+  spriteMetadata[slot].frameW = sp.w;
+  spriteMetadata[slot].frameH = sp.h;
+  spriteMetadata[slot].maskingColor = maskingColor;
+  Serial.print("Found sprite slot: ");
+  Serial.println(slot);
+  lua_pushinteger(luaState, slot);
   return 1;
 }
 
@@ -315,11 +412,12 @@ static int lua_wrapper_freeSprite(lua_State* luaState) {
   Serial.print("Free BMP sprite ");
   int16_t handle = luaL_checkinteger(luaState, 1);
   Serial.println(handle);
-  if (handle>=0 && handle<SPRITE_COUNT_LIMIT && sprites[handle].created()) {
-    if (luaDisplay == &sprites[handle]) {
-      luaDisplay = luaFramebuffer;
+  if (handle>=0 && handle<SPRITE_COUNT_LIMIT && gfx2d::gfxSpriteCreated(handle)) {
+    if (gLuaOffscreen && gLuaOffscreenSprite == handle) {
+      gLuaOffscreen = false;
+      gLuaOffscreenSprite = -1;
     }
-    sprites[handle].deleteSprite();
+    gfx2d::gfxSpriteFree(gfx2d::gfxSpriteAt(handle));
   }
   return 0;
 }
@@ -337,50 +435,49 @@ static int lua_wrapper_loadAnimSprite(lua_State* luaState) {
   //Serial.print("Free RAM after: ");
   Serial.println(ESP.getFreeHeap());
 
-  for (int32_t i=0;i<SPRITE_COUNT_LIMIT;i++) {
-    if (!sprites[i].created()) {
-      bool loadSpriteResult;
-      if (maskingColor != -1) {
-        loadSpriteResult = loadBmp(&sprites[i], path, options, maskingColor);
-      } else {
-        loadSpriteResult = loadBmp(&sprites[i], path, options);
-      }
-      if (!loadSpriteResult) {
-        Serial.println("Failed to load sprite "+path);
-        if (luaStrictMode) {
-          checkFailWithMessage("Failed to load sprite "+path);
-        }
-        lua_pushinteger(luaState, -1);
-        return 1;
-      }
-      Serial.print("Found sprite slot: ");
-      Serial.println(i);
-      spriteMetadata[i].frameW = luaL_checknumber(luaState, 2);
-      spriteMetadata[i].frameH = luaL_checknumber(luaState, 3);
-      if (spriteMetadata[i].frameW > sprites[i].width()) {
-        Serial.printf("ERROR: Frame width (%d) is larger than sprite width (%d)!", spriteMetadata[i].frameW, sprites[i].width());
-        sprites[i].deleteSprite();
-        lua_pushinteger(luaState, -1);
-        return 1;
-      }
-      if (spriteMetadata[i].frameH > sprites[i].height()) {
-        Serial.printf("ERROR: Frame height (%d) is larger than sprite height (%d)!", spriteMetadata[i].frameH, sprites[i].height());
-        sprites[i].deleteSprite();
-        lua_pushinteger(luaState, -1);
-        return 1;
-      }
-      spriteMetadata[i].maskingColor = maskingColor;
-      lua_pushinteger(luaState, i);
-      return 1;
-    }
+  int32_t slot = gfx2d::gfxSpriteFindFree();
+  if (slot < 0) {
+    Serial.println("Failed to find sprite slot");
+    lua_pushinteger(luaState, -1);
+    return 1;
   }
-  Serial.println("Failed to find sprite slot");
-  lua_pushinteger(luaState, -1);
+  uint16_t gfxMask = (maskingColor != -1) ? (uint16_t)maskingColor : 0x0000;
+  gfx2d::Sprite& sp = gfx2d::gfxSpriteAt(slot);
+  if (!gfx2d::gfxSpriteLoadBmp(sp, path.c_str(), (uint8_t)options, gfxMask)) {
+    Serial.println("Failed to load sprite "+path);
+    if (luaStrictMode) {
+      checkFailWithMessage("Failed to load sprite "+path);
+    }
+    lua_pushinteger(luaState, -1);
+    return 1;
+  }
+  spriteMetadata[slot].frameW = luaL_checknumber(luaState, 2);
+  spriteMetadata[slot].frameH = luaL_checknumber(luaState, 3);
+  if (spriteMetadata[slot].frameW > sp.w) {
+    Serial.printf("ERROR: Frame width (%d) is larger than sprite width (%d)!", (int)spriteMetadata[slot].frameW, sp.w);
+    gfx2d::gfxSpriteFree(sp);
+    lua_pushinteger(luaState, -1);
+    return 1;
+  }
+  if (spriteMetadata[slot].frameH > sp.h) {
+    Serial.printf("ERROR: Frame height (%d) is larger than sprite height (%d)!", (int)spriteMetadata[slot].frameH, sp.h);
+    gfx2d::gfxSpriteFree(sp);
+    lua_pushinteger(luaState, -1);
+    return 1;
+  }
+  spriteMetadata[slot].maskingColor = maskingColor;
+  sp.frameW = (int16_t)spriteMetadata[slot].frameW;
+  sp.frameH = (int16_t)spriteMetadata[slot].frameH;
+  sp.frameCols = sp.frameW > 0 ? sp.w / sp.frameW : 0;
+  sp.frameCount = sp.frameH > 0 && sp.frameCols > 0 ? (sp.h / sp.frameH) * sp.frameCols : 0;
+  Serial.print("Found sprite slot: ");
+  Serial.println(slot);
+  lua_pushinteger(luaState, slot);
   return 1;
 }
 
 static bool isHandleValid(int32_t handle) {
-  if ((handle<0) || (handle>=SPRITE_COUNT_LIMIT) || (!sprites[handle].created())) {
+  if ((handle<0) || (handle>=SPRITE_COUNT_LIMIT) || (!gfx2d::gfxSpriteCreated(handle))) {
     Serial.println("ERROR: invalid sprite handle!");
     if (luaStrictMode) {
       checkFailWithMessage("ERROR: invalid sprite handle!");
@@ -391,7 +488,6 @@ static bool isHandleValid(int32_t handle) {
 }
 
 static int lua_wrapper_drawSprite(lua_State* luaState) {
-  barrierWorld3DFill3D();
   //Serial.print("Draw sprite ");
   int16_t handle = luaL_checkinteger(luaState, 1);
   //Serial.println(handle);
@@ -415,86 +511,110 @@ static int lua_wrapper_drawSprite(lua_State* luaState) {
   if (!isHandleValid(handle)) {
     return 0;
   }
-  { // Claim the screen box this draw can paint so the gap fill leaves it alone.
-    float sw, sh;
-    if (frame < 0) { sw = sprites[handle].width(); sh = sprites[handle].height(); }
-    else { sw = spriteMetadata[handle].frameW; sh = spriteMetadata[handle].frameH; }
-    float fx0, fy0, fx1, fy1;
-    if (angle == 0.0f) {
-      fx0 = tPos.x; fy0 = tPos.y;
-      fx1 = tPos.x + sw * fabsf(scale.x); fy1 = tPos.y + sh * fabsf(scale.y);
-    } else { // matches the Matrix2D used by drawSpriteTransformed
-      float c = cosf(angle), s = sinf(angle);
-      float us[4] = {0, sw * scale.x, sw * scale.x, 0};
-      float vs[4] = {0, 0, sh * scale.y, sh * scale.y};
-      fx0 = fy0 = fx1 = fy1 = 0;
-      for (int i = 0; i < 4; i++) {
-        float rx = us[i] * c - vs[i] * s + tPos.x;
-        float ry = us[i] * s + vs[i] * c + tPos.y;
-        if (i == 0 || rx < fx0) fx0 = rx;
-        if (i == 0 || rx > fx1) fx1 = rx;
-        if (i == 0 || ry < fy0) fy0 = ry;
-        if (i == 0 || ry > fy1) fy1 = ry;
-      }
-    }
-    claimFramebufferRect3D(luaDisplay, (int16_t)floorf(fx0) - 1, (int16_t)floorf(fy0) - 1,
-                           (int16_t)ceilf(fx1 - fx0) + 2, (int16_t)ceilf(fy1 - fy0) + 2);
-  }
   int32_t maskingColor = spriteMetadata[handle].maskingColor;
   flags |= TRANSP_MASK;
-  //Serial.printf("handle=%d, scaleX=%f, scaleY=%f, angle=%f, frame=%d, flags=%d, alpha=%f\n", handle, scale.x, scale.y, angle, frame, flags, alpha);
+  if (!gLuaOffscreen) {
+    gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
+    uint8_t layer = luaGfxLayer();
+    if (frame < 0) {
+      if (scale.x == 1.0f && scale.y == 1.0f && angle == 0.0f) {
+        gfx2d::gfxRecBlit(rec, layer, handle, (int32_t)tPos.x, (int32_t)tPos.y,
+                          maskingColor, alpha, 0, 0, -1, -1, flags);
+      } else if (angle == 0.0f) {
+        gfx2d::gfxRecBlitScaled(rec, layer, handle, tPos.x, tPos.y, scale.x, scale.y,
+                                 flags, maskingColor, gfx2d::gfxSpriteAt(handle).w,
+                                 gfx2d::gfxSpriteAt(handle).h, 0, 1.0f);
+      } else {
+        float s = sin(angle);
+        float c = cos(angle);
+        gfx2d::Gfx2DMatrix2D m = {c * scale.x, -s, s, c * scale.y};
+        gfx2d::gfxRecBlitXform(rec, layer, handle, tPos.x, tPos.y, m, flags,
+                               maskingColor, gfx2d::gfxSpriteAt(handle).w,
+                               gfx2d::gfxSpriteAt(handle).h, 0, alpha);
+      }
+    } else {
+      int32_t sw = spriteMetadata[handle].frameW;
+      int32_t sh = spriteMetadata[handle].frameH;
+      if (sw <= 0 || sh <= 0) return 0;
+      int32_t cols = gfx2d::gfxSpriteAt(handle).w / sw;
+      if (cols <= 0) return 0;
+      int32_t col = frame % cols;
+      int32_t row = frame / cols;
+      if (scale.x == 1.0f && scale.y == 1.0f && angle == 0.0f && frame == 0) {
+        gfx2d::gfxRecBlit(rec, layer, handle, (int32_t)tPos.x, (int32_t)tPos.y,
+                          maskingColor, alpha, sw * col, sh * row, sw, sh, flags);
+      } else if (angle == 0.0f) {
+        gfx2d::gfxRecBlitScaled(rec, layer, handle, tPos.x, tPos.y, scale.x, scale.y,
+                                flags, maskingColor, (int16_t)sw, (int16_t)sh,
+                                (int16_t)frame, alpha);
+      } else {
+        float s = sin(angle);
+        float c = cos(angle);
+        gfx2d::Gfx2DMatrix2D m = {c * scale.x, -s, s, c * scale.y};
+        gfx2d::gfxRecBlitXform(rec, layer, handle, tPos.x, tPos.y, m, flags,
+                               maskingColor, (int16_t)sw, (int16_t)sh, (int16_t)frame,
+                               1.0f);
+      }
+    }
+    return 0;
+  }
+  // Immediate path (offscreen sprite target only), mirroring the record
+  // branch above.
+  gfx2d::Target t = luaCurrentTarget();
+  const gfx2d::Sprite& spr = gfx2d::gfxSpriteAt(handle);
   if (frame<0) {
     if (scale.x==1.0f && scale.y==1.0f && angle==0.0f) {
-      drawSprite(luaDisplay, &(sprites[handle]), tPos.x, tPos.y, spriteMetadata[handle].maskingColor, alpha, 0, 0, -1, -1, flags);
+      gfx2d::gfxBlitSprite(t, spr, (int32_t)tPos.x, (int32_t)tPos.y, maskingColor, alpha, 0, 0, -1, -1, flags);
     } else if (angle==0.0f) {
-      drawSpriteScaled(luaDisplay, &sprites[handle], &tPos, &scale, flags, spriteMetadata[handle].maskingColor);
+      gfx2d::Gfx2DVector2D pos = {tPos.x, tPos.y}, sc = {scale.x, scale.y};
+      gfx2d::gfxBlitSpriteScaled(t, spr, &pos, &sc, flags, maskingColor, spr.w, spr.h, 0, 1.0f);
     } else {
-      float s = sin(angle);
-      float c = cos(angle);
-      Matrix2D transform = {
-        c * scale.x, -s,
-        s, c * scale.y
-      };
-      drawSpriteTransformed(luaDisplay, &sprites[handle], &tPos, &transform, flags, spriteMetadata[handle].maskingColor, alpha);
+      float s = sin(angle), c = cos(angle);
+      gfx2d::Gfx2DMatrix2D m = {c * scale.x, -s, s, c * scale.y};
+      gfx2d::Gfx2DVector2D pos = {tPos.x, tPos.y};
+      gfx2d::gfxBlitSpriteTransformed(t, spr, &pos, &m, flags, (int16_t)maskingColor, spr.w, spr.h, 0, alpha);
     }
   } else {
     int32_t sw = spriteMetadata[handle].frameW;
     int32_t sh = spriteMetadata[handle].frameH;
-
-    int32_t cols = sprites[handle].width() / sw;
-
+    if (sw <= 0 || sh <= 0) return 0;
+    int32_t cols = spr.w / sw;
+    if (cols <= 0) return 0;
     int32_t col = frame % cols;
     int32_t row = frame / cols;
     if (scale.x==1.0f && scale.y==1.0f && angle==0.0f && frame==0) {
-      drawSprite(luaDisplay, &(sprites[handle]), tPos.x, tPos.y, spriteMetadata[handle].maskingColor, alpha, sw*col, sh*row, sw, sh, flags);
+      gfx2d::gfxBlitSprite(t, spr, (int32_t)tPos.x, (int32_t)tPos.y, maskingColor, alpha, sw*col, sh*row, sw, sh, flags);
     } else if (angle==0.0f) {
-      drawSpriteScaled(luaDisplay, &sprites[handle], &tPos, &scale, flags, spriteMetadata[handle].maskingColor, sw, sh, frame, alpha);
+      gfx2d::Gfx2DVector2D pos = {tPos.x, tPos.y}, sc = {scale.x, scale.y};
+      gfx2d::gfxBlitSpriteScaled(t, spr, &pos, &sc, flags, maskingColor, (int16_t)sw, (int16_t)sh, (int16_t)frame, alpha);
     } else {
-      float s = sin(angle);
-      float c = cos(angle);
-      Matrix2D transform = {
-        c * scale.x, -s,
-        s, c * scale.y
-      };
-      drawSpriteTransformed(luaDisplay, &sprites[handle], &tPos, &transform, flags, spriteMetadata[handle].maskingColor, sw, sh, frame);
+      float s = sin(angle), c = cos(angle);
+      gfx2d::Gfx2DMatrix2D m = {c * scale.x, -s, s, c * scale.y};
+      gfx2d::Gfx2DVector2D pos = {tPos.x, tPos.y};
+      gfx2d::gfxBlitSpriteTransformed(t, spr, &pos, &m, flags, (int16_t)maskingColor, (int16_t)sw, (int16_t)sh, (int16_t)frame, 1.0f);
     }
   }
-  //Serial.println("Draw sprite done");
   return 0;
 }
 
 static int lua_wrapper_setDrawTargetSprite(lua_State* luaState) {
   int16_t handle = luaL_checkinteger(luaState, 1);
   if (!isHandleValid(handle)) {
-    luaDisplay = luaFramebuffer;
+    gLuaOffscreen = false;
+    gLuaOffscreenSprite = -1;
     return 0;
   }
-  luaDisplay = &sprites[handle];
+  gfx2d::Sprite& sp = gfx2d::gfxSpriteAt(handle);
+  gLuaOffscreenTarget = gfx2d::makeTarget(sp.pixels, sp.w, sp.h);
+  gLuaOffscreen = true;
+  gLuaOffscreenSprite = handle;
   return 0;
 }
 
 static int lua_wrapper_setDrawTargetFramebuffer(lua_State* luaState) {
   luaDisplay = luaFramebuffer;
+  gLuaOffscreen = false;
+  gLuaOffscreenSprite = -1;
   return 0;
 }
 
@@ -518,7 +638,7 @@ static int lua_wrapper_spriteWidth(lua_State* luaState) {
 
 static int lua_wrapper_drawMode7(lua_State* luaState) {
   int16_t textureHandle = luaL_checkinteger(luaState, 1);
-  if ((textureHandle<0) || (textureHandle>=SPRITE_COUNT_LIMIT) || (!sprites[textureHandle].created())) {
+  if ((textureHandle<0) || (textureHandle>=SPRITE_COUNT_LIMIT) || (!gfx2d::gfxSpriteCreated(textureHandle))) {
     Serial.println("ERROR: Could not draw mode7: invalid sprite handle!");
     if (luaStrictMode) {
       checkFailWithMessage("ERROR: Could not draw mode7: invalid sprite handle!");
@@ -534,12 +654,15 @@ static int lua_wrapper_drawMode7(lua_State* luaState) {
   float horizonHeight = luaL_checknumber(luaState, 7);
   float startY = luaL_checknumber(luaState, 8);
   float endY = luaL_checknumber(luaState, 9);
-  barrierWorld3DFill3D();
-  float minY = startY < endY ? startY : endY;
-  float maxY = startY < endY ? endY : startY;
-  claimFramebufferRect3D(luaDisplay, 0, (int16_t)floorf(minY) - 1, luaDisplay->width(),
-                         (int16_t)ceilf(maxY - minY) + 3);
-  drawMode7(luaDisplay, &sprites[textureHandle], &cameraPos, cameraHeight, yawAngle, zoom, horizonHeight, startY, endY);
+  if (!gLuaOffscreen) {
+    gfx2d::gfxRecMode7(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), textureHandle,
+                       cameraPos.x, cameraPos.y, cameraHeight, yawAngle, zoom,
+                       horizonHeight, (int32_t)startY, (int32_t)endY);
+    return 0;
+  }
+  gfx2d::gfxDrawMode7(luaCurrentTarget(), textureHandle, cameraPos.x, cameraPos.y,
+                      cameraHeight, yawAngle, zoom, horizonHeight,
+                      (int32_t)startY, (int32_t)endY);
   return 0;
 }
 
@@ -565,7 +688,6 @@ static int lua_wrapper_mode7WorldToScreen(lua_State* luaState) {
 }
 
 static int lua_wrapper_drawString(lua_State* luaState) {
-  barrierWorld3DFill3D();
   String str = luaL_checkstring(luaState, 1);
   str.replace("€", "¶"); // Substitute € for ¶, because the € sign is very far down the
                          // unicode table, so ¶ is used as a stand-in for € to save space.
@@ -576,8 +698,18 @@ static int lua_wrapper_drawString(lua_State* luaState) {
   char* token = strtok(s, "\n");
   int32_t fontHeight = luaDisplay->fontHeight();
   while (token != NULL) {
-    claimTextRect3D(luaDisplay, token, x, y);
-    luaDisplay->drawString(token, x, y);
+    if (gLuaOffscreen) {
+      gfx2d::TextStyle style;
+      style.color = luaDisplay->textcolor;
+      // bgColor = textcolor: opaque text, no box.
+      style.bgColor = luaDisplay->textcolor;
+      style.size = luaDisplay->textsize;
+      style.datum = luaDisplay->textdatum;
+      gfx2d::gfxDrawString(gLuaOffscreenTarget, token, x, y, style);
+    } else {
+      gfx2d::gfxRecText(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), token, x, y,
+                        luaDisplay->textcolor, luaDisplay->textsize, luaDisplay->textdatum);
+    }
     y += fontHeight;
     token = strtok(NULL, "\n");
   }
@@ -586,56 +718,60 @@ static int lua_wrapper_drawString(lua_State* luaState) {
 }
 
 static int lua_wrapper_drawRect(lua_State* luaState) {
-  barrierWorld3DFill3D();
   int16_t x = luaL_checknumber(luaState, 1);
   int16_t y = luaL_checknumber(luaState, 2);
   int16_t w = luaL_checknumber(luaState, 3);
   int16_t h = luaL_checknumber(luaState, 4);
   uint16_t color = luaL_checknumber(luaState, 5);
-  claimFramebufferRect3D(luaDisplay, x - 1, y - 1, w + 2, 3);
-  claimFramebufferRect3D(luaDisplay, x - 1, y + h - 2, w + 2, 3);
-  claimFramebufferRect3D(luaDisplay, x - 1, y - 1, 3, h + 2);
-  claimFramebufferRect3D(luaDisplay, x + w - 2, y - 1, 3, h + 2);
-  luaDisplay->drawRect(x, y, w, h, color);
+  if (gLuaOffscreen) {
+    gfx2d::drawRect(gLuaOffscreenTarget, x, y, w, h, color);
+    return 0;
+  }
+  gfx2d::gfxRecDrawRect(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), x, y, w, h, color);
   return 0;
 }
 
 static int lua_wrapper_fillRect(lua_State* luaState) {
-  barrierWorld3DFill3D();
   int16_t x = luaL_checknumber(luaState, 1);
   int16_t y = luaL_checknumber(luaState, 2);
   int16_t w = luaL_checknumber(luaState, 3);
   int16_t h = luaL_checknumber(luaState, 4);
   uint16_t color = luaL_checknumber(luaState, 5);
-  claimFramebufferRect3D(luaDisplay, x, y, w, h);
-  luaDisplay->fillRect(x, y, w, h, color);
+  if (gLuaOffscreen) {
+    gfx2d::fillRect(gLuaOffscreenTarget, x, y, w, h, color);
+    return 0;
+  }
+  gfx2d::gfxRecFillRect(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), x, y, w, h, color);
   return 0;
 }
 
 static int lua_wrapper_drawCircle(lua_State* luaState) {
-  barrierWorld3DFill3D();
   int16_t x = luaL_checknumber(luaState, 1);
   int16_t y = luaL_checknumber(luaState, 2);
   int16_t r = luaL_checknumber(luaState, 3);
   uint16_t color = luaL_checknumber(luaState, 4);
-  claimFramebufferRect3D(luaDisplay, x - r - 1, y - r - 1, 2 * r + 3, 2 * r + 3);
-  luaDisplay->drawCircle(x, y, r, color);
+  if (gLuaOffscreen) {
+    gfx2d::drawCircle(gLuaOffscreenTarget, x, y, r, color);
+    return 0;
+  }
+  gfx2d::gfxRecCircle(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), x, y, r, color);
   return 0;
 }
 
 static int lua_wrapper_fillCircle(lua_State* luaState) {
-  barrierWorld3DFill3D();
   int16_t x = luaL_checknumber(luaState, 1);
   int16_t y = luaL_checknumber(luaState, 2);
   int16_t r = luaL_checknumber(luaState, 3);
   uint16_t color = luaL_checknumber(luaState, 4);
-  claimFramebufferRect3D(luaDisplay, x - r - 1, y - r - 1, 2 * r + 3, 2 * r + 3);
-  luaDisplay->fillCircle(x, y, r, color);
+  if (gLuaOffscreen) {
+    gfx2d::fillCircle(gLuaOffscreenTarget, x, y, r, color);
+    return 0;
+  }
+  gfx2d::gfxRecFCircle(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), x, y, r, color);
   return 0;
 }
 
 static int lua_wrapper_drawLine(lua_State* luaState) {
-  barrierWorld3DFill3D();
   int16_t x0 = luaL_checknumber(luaState, 1);
   int16_t y0 = luaL_checknumber(luaState, 2);
   int16_t x1 = luaL_checknumber(luaState, 3);
@@ -643,37 +779,47 @@ static int lua_wrapper_drawLine(lua_State* luaState) {
   uint16_t color = luaL_checknumber(luaState, 5);
   int16_t rx0 = x0 < x1 ? x0 : x1, rx1 = x0 < x1 ? x1 : x0;
   int16_t ry0 = y0 < y1 ? y0 : y1, ry1 = y0 < y1 ? y1 : y0;
-  claimFramebufferRect3D(luaDisplay, rx0 - 1, ry0 - 1, rx1 - rx0 + 2, ry1 - ry0 + 2);
-  luaDisplay->drawLine(x0, y0, x1, y1, color);
+  if (gLuaOffscreen) {
+    gfx2d::drawLine(gLuaOffscreenTarget, x0, y0, x1, y1, color);
+    return 0;
+  }
+  gfx2d::gfxRecLine(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), x0, y0, x1, y1, color);
   return 0;
 }
 
 static int lua_wrapper_drawFastHLine(lua_State* luaState) {
-  barrierWorld3DFill3D();
   int16_t x = luaL_checknumber(luaState, 1);
   int16_t y = luaL_checknumber(luaState, 2);
   int16_t w = luaL_checknumber(luaState, 3);
   uint16_t color = luaL_checknumber(luaState, 4);
-  claimFramebufferRect3D(luaDisplay, x - 1, y - 1, w + 2, 3);
-  luaDisplay->drawFastHLine(x, y, w, color);
+  if (gLuaOffscreen) {
+    gfx2d::drawFastHLine(gLuaOffscreenTarget, x, y, w, color);
+    return 0;
+  }
+  gfx2d::gfxRecHLine(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), x, y, w, color);
   return 0;
 }
 
 static int lua_wrapper_drawFastVLine(lua_State* luaState) {
-  barrierWorld3DFill3D();
   int16_t x = luaL_checknumber(luaState, 1);
   int16_t y = luaL_checknumber(luaState, 2);
   int16_t h = luaL_checknumber(luaState, 3);
   uint16_t color = luaL_checknumber(luaState, 4);
-  claimFramebufferRect3D(luaDisplay, x - 1, y - 1, 3, h + 2);
-  luaDisplay->drawFastVLine(x, y, h, color);
+  if (gLuaOffscreen) {
+    gfx2d::drawFastVLine(gLuaOffscreenTarget, x, y, h, color);
+    return 0;
+  }
+  gfx2d::gfxRecVLine(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), x, y, h, color);
   return 0;
 }
 
 static int lua_wrapper_fillSprite(lua_State* luaState) {
-  barrierWorld3DFill3D();
   uint16_t color = luaL_checknumber(luaState, 1);
-  if (!fillFramebufferMasked3D(luaDisplay, color)) luaDisplay->fillScreen(color);
+  if (gLuaOffscreen) {
+    gfx2d::fillScreen(gLuaOffscreenTarget, color);
+    return 0;
+  }
+  gfx2d::gfxRecBG(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), color);
   return 0;
 }
 
@@ -702,35 +848,89 @@ static int lua_wrapper_setCursor(lua_State* luaState) {
   return 0;
 }
 
-static void claimPrintRect(DISPLAY_T* d, const String& s) {
-  if (!world3DMaskMode3D(d)) return;
-  int16_t x = d->getCursorX();
-  int16_t y = d->getCursorY();
-  claimTextRect3D(d, s.c_str(), x, y);
-  int32_t tw = d->textWidth(s.c_str());
-  if (tw <= 0) tw = (int32_t)s.length() * (d->textsize * 6 + 1);
-  if (x + tw > d->width()) { // wrapped remainder paints the next line
-    claimFramebufferRect3D(d, 0, y, d->width(), d->fontHeight() * 2 + 2);
+// Cursor walk: '\n' resets x to 0 and advances y by fontHeight; the final x
+// approximates the per-glyph xAdvance sum with textWidth of the last line
+// (last-char measure).
+static void walkPrintCursor(const String& s, int32_t* cx, int32_t* cy) {
+  *cx = luaDisplay->getCursorX();
+  *cy = luaDisplay->getCursorY();
+  int32_t lastLineStart = 0;
+  const char* p = s.c_str();
+  for (int32_t i = 0; p[i]; i++) {
+    if (p[i] == '\n') {
+      *cx = 0;
+      *cy += luaDisplay->fontHeight();
+      lastLineStart = i + 1;
+    }
+  }
+  int32_t tw = luaDisplay->textWidth(p + lastLineStart);
+  if (tw <= 0) {
+    tw = (int32_t)((int32_t)s.length() - lastLineStart) * (luaDisplay->textsize * 6 + 1);
+  }
+  *cx += tw;
+}
+
+// Immediate offscreen counterpart of recordTextLines — identical per-line
+// layout, so sprite-target draws match screen draws.
+static void luaPrintDrawLines(const String& s, int32_t x, int32_t y) {
+  gfx2d::TextStyle style;
+  style.color = luaDisplay->textcolor;
+  style.bgColor = luaDisplay->textcolor;
+  style.size = luaDisplay->textsize;
+  style.datum = L_BASELINE;
+  const int32_t advance = (int32_t)luaDisplay->textsize * (gfxContext.font ? gfxContext.font->yAdvance : 8);
+  const int32_t len = s.length();
+  int32_t lineStart = 0;
+  int32_t line = 0;
+  while (lineStart <= len) {
+    const int32_t nl = s.indexOf('\n', lineStart);
+    const int32_t lineEnd = (nl < 0) ? len : nl;
+    if (lineEnd > lineStart) {
+      gfx2d::gfxDrawString(gLuaOffscreenTarget, s.substring(lineStart, lineEnd).c_str(),
+                           line == 0 ? x : 0, y + line * advance, style);
+    }
+    if (nl < 0) break;
+    lineStart = nl + 1;
+    line++;
   }
 }
 
 static int lua_wrapper_print(lua_State* luaState) {
-  barrierWorld3DFill3D();
   String s = luaL_checkstring(luaState, 1);
   s.replace("€", "¶"); // Substitute € for ¶, because the € sign is very far down the
                        // unicode table, so ¶ is used as a stand-in for € to save space.
-  claimPrintRect(luaDisplay, s);
-  luaDisplay->print(s);
+  // Text draws at the raw cursor ignoring datum (L_BASELINE
+  // nets gfxDrawString's baseline shift to zero); recordTextLines mirrors
+  // the '\n' line structure. Consecutive Print calls rely on the cursor
+  // advance, which approximates the per-glyph sum with the last line's
+  // textWidth — a few-px drift per call is the accepted cosmetic trade.
+  if (gLuaOffscreen) {
+    luaPrintDrawLines(s, luaDisplay->getCursorX(), luaDisplay->getCursorY());
+  } else {
+    recordTextLines(s, luaDisplay->getCursorX(), luaDisplay->getCursorY(),
+                    luaDisplay->textcolor, luaDisplay->textsize, luaGfxLayer());
+  }
+  int32_t cx, cy;
+  walkPrintCursor(s, &cx, &cy);
+  luaDisplay->setCursor((int16_t)cx, (int16_t)cy);
   return 0;
 }
 
 static int lua_wrapper_println(lua_State* luaState) {
-  barrierWorld3DFill3D();
   String s = luaL_checkstring(luaState, 1);
   s.replace("€", "¶"); // Substitute € for ¶, because the € sign is very far down the
                        // unicode table, so ¶ is used as a stand-in for € to save space.
-  claimPrintRect(luaDisplay, s);
-  luaDisplay->println(s);
+  // Same as Print; the cursor then resets to x=0 and y advances by one
+  // fontHeight (the equivalent of a trailing '\n').
+  if (gLuaOffscreen) {
+    luaPrintDrawLines(s, luaDisplay->getCursorX(), luaDisplay->getCursorY());
+  } else {
+    recordTextLines(s, luaDisplay->getCursorX(), luaDisplay->getCursorY(),
+                    luaDisplay->textcolor, luaDisplay->textsize, luaGfxLayer());
+  }
+  int32_t cx, cy;
+  walkPrintCursor(s, &cx, &cy);
+  luaDisplay->setCursor(0, (int16_t)(cy + luaDisplay->fontHeight()));
   return 0;
 }
 
@@ -838,6 +1038,16 @@ static int lua_wrapper_isTouchInZone(lua_State* luaState) {
   return 1;
 }
 
+static int lua_wrapper_isTapInZone(lua_State* luaState) {
+  int16_t x = luaL_checknumber(luaState, 1);
+  int16_t y = luaL_checknumber(luaState, 2);
+  int16_t w = luaL_checknumber(luaState, 3);
+  int16_t h = luaL_checknumber(luaState, 4);
+  bool result = isTapInZone(x, y, w, h);
+  lua_pushboolean(luaState, result);
+  return 1;
+}
+
 static int lua_wrapper_getTouchX(lua_State* luaState) {
   lua_pushinteger(luaState, touch.X());
   return 1;
@@ -861,7 +1071,7 @@ static int lua_wrapper_getFreePSRAM(lua_State* luaState) {
 static int lua_wrapper_getFreeSpriteSlots(lua_State* luaState) {
   int32_t count = 0;
   for (int32_t i=0;i<SPRITE_COUNT_LIMIT;i++) {
-    if (sprites[i].created()) {
+    if (gfx2d::gfxSpriteCreated(i)) {
       count++;
     }
   }
@@ -907,32 +1117,48 @@ static int lua_wrapper_setRoadDimensions(lua_State* luaState) {
 }
 
 static int lua_wrapper_drawRaceOutdoor(lua_State* luaState) {
-  drawRaceOutdoor(luaDisplay,
-    luaL_checknumber(luaState, 1),          // x
-    (int32_t)luaL_checknumber(luaState, 2), // y
-    luaL_checknumber(luaState, 3),          // w
-    (int32_t)luaL_checknumber(luaState, 4), // roadYOffset
-    luaL_checknumber(luaState, 5),          // lastX
-    luaL_checknumber(luaState, 6),          // lastW
-    &roadColors,
-    &roadDrawFlags,
-    &roadDimensions
-  );
+  float x = luaL_checknumber(luaState, 1);
+  int32_t y = (int32_t)luaL_checknumber(luaState, 2);
+  float w = luaL_checknumber(luaState, 3);
+  int32_t roadYOffset = (int32_t)luaL_checknumber(luaState, 4);
+  float lastX = luaL_checknumber(luaState, 5);
+  float lastW = luaL_checknumber(luaState, 6);
+  if (!gLuaOffscreen) {
+    gfx2d::Gfx2DRoadColors gc; luaRoadColorsCopy(gc);
+    gfx2d::Gfx2DRoadDrawFlags gf; luaRoadFlagsCopy(gf);
+    gfx2d::Gfx2DRoadDimensions gd; luaRoadDimsCopy(gd);
+    gfx2d::gfxRecRaceOutdoor(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), x, y, w,
+                             roadYOffset, lastX, lastW, gc, gf, gd);
+    return 0;
+  }
+  gfx2d::Gfx2DRoadColors gc; luaRoadColorsCopy(gc);
+  gfx2d::Gfx2DRoadDrawFlags gf; luaRoadFlagsCopy(gf);
+  gfx2d::Gfx2DRoadDimensions gd; luaRoadDimsCopy(gd);
+  gfx2d::Target t = luaCurrentTarget();
+  gfx2d::gfxDrawRaceOutdoor(t, x, y, w, roadYOffset, lastX, lastW, gc, gf, gd);
   return 0;
 }
 
 static int lua_wrapper_drawRaceTunnel(lua_State* luaState) {
-  drawRaceTunnel(luaDisplay,
-    luaL_checknumber(luaState, 1),          // x
-    (int32_t)luaL_checknumber(luaState, 2), // y
-    luaL_checknumber(luaState, 3),          // w
-    (int32_t)luaL_checknumber(luaState, 4), // roadYOffset
-    luaL_checknumber(luaState, 5),          // lastX
-    luaL_checknumber(luaState, 6),          // lastW
-    &roadColors,
-    &roadDrawFlags,
-    &roadDimensions
-  );
+  float x = luaL_checknumber(luaState, 1);
+  int32_t y = (int32_t)luaL_checknumber(luaState, 2);
+  float w = luaL_checknumber(luaState, 3);
+  int32_t roadYOffset = (int32_t)luaL_checknumber(luaState, 4);
+  float lastX = luaL_checknumber(luaState, 5);
+  float lastW = luaL_checknumber(luaState, 6);
+  if (!gLuaOffscreen) {
+    gfx2d::Gfx2DRoadColors gc; luaRoadColorsCopy(gc);
+    gfx2d::Gfx2DRoadDrawFlags gf; luaRoadFlagsCopy(gf);
+    gfx2d::Gfx2DRoadDimensions gd; luaRoadDimsCopy(gd);
+    gfx2d::gfxRecRaceTunnel(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), x, y, w,
+                            roadYOffset, lastX, lastW, gc, gf, gd);
+    return 0;
+  }
+  gfx2d::Gfx2DRoadColors gc; luaRoadColorsCopy(gc);
+  gfx2d::Gfx2DRoadDrawFlags gf; luaRoadFlagsCopy(gf);
+  gfx2d::Gfx2DRoadDimensions gd; luaRoadDimsCopy(gd);
+  gfx2d::Target t = luaCurrentTarget();
+  gfx2d::gfxDrawRaceTunnel(t, x, y, w, roadYOffset, lastX, lastW, gc, gf, gd);
   return 0;
 }
 
@@ -1151,6 +1377,11 @@ static int lua_wrapper_setMeshFlipped(lua_State* luaState) {
   return 0;
 }
 
+static int lua_wrapper_setMeshNormalTexture(lua_State* luaState) {
+  setMeshNormalTexture3D(luaL_checkinteger(luaState, 1), luaL_checkinteger(luaState, 2));
+  return 0;
+}
+
 static int lua_wrapper_createEntity(lua_State* luaState) {
   lua_pushinteger(luaState, createEntity3D(luaL_checkinteger(luaState, 1)));
   return 1;
@@ -1299,6 +1530,39 @@ static int lua_wrapper_setLightRange(lua_State* luaState) {
   return 0;
 }
 
+static int lua_wrapper_setShadingMode(lua_State* luaState) {
+  setShadingMode3D(luaL_checkinteger(luaState, 1));
+  return 0;
+}
+
+static int lua_wrapper_getShadingMode(lua_State* luaState) {
+  lua_pushinteger(luaState, getShadingMode3D());
+  return 1;
+}
+
+static int lua_wrapper_setEntityShadingMode(lua_State* luaState) {
+  setEntityShadingMode3D(luaL_checkinteger(luaState, 1), luaL_checkinteger(luaState, 2));
+  return 0;
+}
+
+static int lua_wrapper_setLightBlockMode(lua_State* luaState) {
+  setLightBlockMode3D((int)luaL_checkinteger(luaState, 1), (int)luaL_checkinteger(luaState, 2),
+                      lua_toboolean(luaState, 3) != 0,
+                      lua_gettop(luaState) >= 4 && lua_toboolean(luaState, 4),
+                      lua_gettop(luaState) >= 5 && lua_toboolean(luaState, 5));
+  return 0;
+}
+
+static int lua_wrapper_setWorld3DNormalFilter(lua_State* luaState) {
+  setWorld3DNormalFilter3D(lua_toboolean(luaState, 1) != 0);
+  return 0;
+}
+
+static int lua_wrapper_setPlaneNormalTexture(lua_State* luaState) {
+  setPlaneNormalTexture3D(luaL_checkinteger(luaState, 1), luaL_checkinteger(luaState, 2));
+  return 0;
+}
+
 static int lua_wrapper_createBillboard(lua_State* luaState) {
   int32_t keyColor = luaL_optinteger(luaState, 2, -1);
   int32_t lit = luaL_optinteger(luaState, 3, 1);
@@ -1342,7 +1606,11 @@ static int lua_wrapper_hideBillboard(lua_State* luaState) {
 }
 
 static int lua_wrapper_renderWorld(lua_State* luaState) {
-  renderWorld3D(luaDisplay);
+  gLuaWorld3DRendered = true;
+  // Update now, defer presentation to frame end so OVER draws after
+  // RenderWorld() also composite into the strips (spec 4.1).
+  updateWorld3D();
+  deferWorld3DFrame3D();
   return 0;
 }
 
@@ -1355,8 +1623,12 @@ static int lua_wrapper_setViewport(lua_State* luaState) {
   return 0;
 }
 
+static int lua_wrapper_setZBufferEnabled(lua_State* luaState) {
+  setWorld3DZBuffer3D(lua_toboolean(luaState, 1) != 0);
+  return 0;
+}
+
 static int lua_wrapper_freeAll3D(lua_State* luaState) {
-  quiesceWorld3DBlit3D();
   resetWorld3D();
   return 0;
 }
@@ -1378,21 +1650,9 @@ void initLua() {
   luaopen_math(luaState);
   lua_setglobal(luaState, "math");
 
-  sprites = (TFT_eSprite*) heap_caps_malloc(sizeof(TFT_eSprite) * SPRITE_COUNT_LIMIT, MALLOC_CAP_SPIRAM);
-  if (!sprites) {
-    Serial.println("Failed to allocate sprites in PSRAM!");
-    checkFailWithMessage("init: Failed to allocate sprites in PSRAM!");
-    return;
-  }
-
-  for (size_t i = 0; i < SPRITE_COUNT_LIMIT; ++i) {
-    new (&sprites[i]) TFT_eSprite(&tft);
-    sprites[i].setColorDepth(16);
-  }
-
-
   lua_register(luaState, "SerialPrintln", (lua_CFunction) &lua_wrapper_serialPrintln);
   lua_register(luaState, "SerialPrint", (lua_CFunction) &lua_wrapper_serialPrint);
+  lua_register(luaState, "ReadSerial", (lua_CFunction) &lua_wrapper_readSerial);
   lua_register(luaState, "RunScript", (lua_CFunction) &lua_wrapper_runScript);
   lua_register(luaState, "LoadSprite", (lua_CFunction) &lua_wrapper_loadSprite);
   lua_register(luaState, "LoadAnimSprite", (lua_CFunction) &lua_wrapper_loadAnimSprite);
@@ -1431,6 +1691,7 @@ void initLua() {
   lua_register(luaState, "CloseWinScreen", (lua_CFunction) &lua_wrapper_closeWinScreen);
   lua_register(luaState, "Constrain", (lua_CFunction) &lua_wrapper_constrain);
   lua_register(luaState, "IsTouchInZone", (lua_CFunction) &lua_wrapper_isTouchInZone);
+  lua_register(luaState, "IsTapInZone", (lua_CFunction) &lua_wrapper_isTapInZone);
   lua_register(luaState, "GetTouchX", (lua_CFunction) &lua_wrapper_getTouchX);
   lua_register(luaState, "GetTouchY", (lua_CFunction) &lua_wrapper_getTouchY);
   lua_register(luaState, "GetFreeRAM", (lua_CFunction) &lua_wrapper_getFreeRAM);
@@ -1473,6 +1734,7 @@ void initLua() {
   lua_register(luaState, "LoadTexture", (lua_CFunction) &lua_wrapper_loadTexture);
   lua_register(luaState, "FreeTexture", (lua_CFunction) &lua_wrapper_freeTexture);
   lua_register(luaState, "SetMeshTexture", (lua_CFunction) &lua_wrapper_setMeshTexture);
+  lua_register(luaState, "SetMeshNormalTexture", (lua_CFunction) &lua_wrapper_setMeshNormalTexture);
   lua_register(luaState, "SetMeshFlipped", (lua_CFunction) &lua_wrapper_setMeshFlipped);
   lua_register(luaState, "CreateEntity", (lua_CFunction) &lua_wrapper_createEntity);
   lua_register(luaState, "CreatePivot", (lua_CFunction) &lua_wrapper_createPivot);
@@ -1502,6 +1764,12 @@ void initLua() {
   lua_register(luaState, "SetLightCone", (lua_CFunction) &lua_wrapper_setLightCone);
   lua_register(luaState, "SetLightColor", (lua_CFunction) &lua_wrapper_setLightColor);
   lua_register(luaState, "SetLightRange", (lua_CFunction) &lua_wrapper_setLightRange);
+  lua_register(luaState, "SetShadingMode", (lua_CFunction) &lua_wrapper_setShadingMode);
+  lua_register(luaState, "GetShadingMode", (lua_CFunction) &lua_wrapper_getShadingMode);
+  lua_register(luaState, "SetEntityShadingMode", (lua_CFunction) &lua_wrapper_setEntityShadingMode);
+  lua_register(luaState, "SetLightBlockMode", (lua_CFunction) &lua_wrapper_setLightBlockMode);
+  lua_register(luaState, "SetWorld3DNormalFilter", (lua_CFunction) &lua_wrapper_setWorld3DNormalFilter);
+  lua_register(luaState, "SetPlaneNormalTexture", (lua_CFunction) &lua_wrapper_setPlaneNormalTexture);
   lua_register(luaState, "CreateBillboard", (lua_CFunction) &lua_wrapper_createBillboard);
   lua_register(luaState, "FreeBillboard", (lua_CFunction) &lua_wrapper_freeBillboard);
   lua_register(luaState, "PositionBillboard", (lua_CFunction) &lua_wrapper_positionBillboard);
@@ -1512,6 +1780,7 @@ void initLua() {
   lua_register(luaState, "HideBillboard", (lua_CFunction) &lua_wrapper_hideBillboard);
   lua_register(luaState, "RenderWorld", (lua_CFunction) &lua_wrapper_renderWorld);
   lua_register(luaState, "SetViewport", (lua_CFunction) &lua_wrapper_setViewport);
+  lua_register(luaState, "SetZBufferEnabled", (lua_CFunction) &lua_wrapper_setZBufferEnabled);
   lua_register(luaState, "FreeAll3D", (lua_CFunction) &lua_wrapper_freeAll3D);
   lua_pushinteger(luaState, LIGHT3D_TYPE_POINT);
   lua_setglobal(luaState, "POINTLIGHT");
@@ -1519,14 +1788,19 @@ void initLua() {
   lua_setglobal(luaState, "SPOTLIGHT");
   lua_pushinteger(luaState, LIGHT3D_TYPE_DIRECTIONAL);
   lua_setglobal(luaState, "DIRECTIONALLIGHT");
+  lua_pushinteger(luaState, SHADING3D_VERTEX);
+  lua_setglobal(luaState, "VERTEXSHADING");
+  lua_pushinteger(luaState, SHADING3D_PERPIXEL);
+  lua_setglobal(luaState, "PERPIXELSHADING");
   bindingsInitiated = true;
 }
 
 void initGames_lua(String gamePath, GameConfig* pGameConfig, String* errorMessage) {
   String ignoreErrorMessage;
   readGameConfig(gamePath, &gameConfig, errorMessage);
+  // A partial serial line from a previous game must not splice into this one.
+  luaSerialLineLen = 0;
   setWorld3DDebug3D(systemConfig.debugLogRender3D);
-  setWorld3DI80Push3D(systemConfig.renderI80Push3D);
   setWorld3DSplitXf3D(systemConfig.renderSplitXf3D);
   resetWorld3D();
   // Games default to the area not covered by system UI and the pressure/time
@@ -1550,133 +1824,178 @@ void initGames_lua(String gamePath, GameConfig* pGameConfig, String* errorMessag
   lua_dofile(luaGamePath + "init.lua");
 }
 
+// Global setters for the framework's per-frame game-data feeds. The old path
+// built a ~700-char String (26 heap round-trips) and lua_dostring'd it — the
+// chunk compile+parse ran EVERY frame (blow=1.28ms measured). Same globals,
+// same types; Pressure keeps full float precision instead of String(float)'s
+// 2-decimal rounding (a sub-0.005 behavior delta, strictly more accurate).
+static void blowGlobalBool(const char* name, bool v) {
+  lua_pushboolean(luaState, v);
+  lua_setglobal(luaState, name);
+}
+static void blowGlobalInt(const char* name, long long v) {
+  lua_pushinteger(luaState, (lua_Integer)v);
+  lua_setglobal(luaState, name);
+}
+
+// File-scope so luaResetBlowJumpTiming (test-only) can zero them between
+// runs; the production path never resets — deltas must carry across frames.
+static uint32_t sBlowLastMs = 0;
+static int32_t sBlowLastKnownTaskNumber = -1;
+static uint32_t sBlowLastRepetition = 0;
+static uint32_t sJumpLastMs = 0;
+static int32_t sJumpLastKnownTaskNumber = -1;
+static uint32_t sJumpLastRepetition = 0;
+static uint32_t sJumpLastBonusRepetition = 0;
+static uint32_t sJumpLastJumpMs = 0;
+
 void updateBlowData(BlowData* blowData) {
-  static uint32_t lastMs = 0;
-  static int32_t lastKnownTaskNumber = -1;
-  static uint32_t lastRepetition = 0;
+  int64_t blowT0 = esp_timer_get_time();
   int32_t taskNumber = blowData->taskNumber + blowData->cycleNumber * blowData->totalTaskNumber;
-  bool isNewTask = taskNumber != lastKnownTaskNumber;
-  String blowDataString = "CurrentlyBlowing="+String(blowData->currentlyBlowing ? "true\n" : "false\n")+\
-                          "Ms="+String(blowData->ms)+"\n"+\
-                          "MsDelta="+String(isNewTask ? 1 : blowData->ms - lastMs)+"\n"+\
-                          "BlowStartMs="+String(blowData->blowStartMs)+"\n"+\
-                          "BlowEndMs="+String(blowData->blowEndMs)+"\n"+\
-                          "TargetDurationMs="+String(blowData->targetDurationMs)+"\n"+\
-                          "CycleNumber="+String(blowData->cycleNumber)+"\n"+\
-                          "TotalCycleNumber="+String(blowData->totalCycleNumber)+"\n"+\
-                          "CurrentRepetition="+String(blowData->blowCount)+"\n"+\
-                          "NewRepetition="+String((blowData->blowCount>lastRepetition) ? "true" : "false")+"\n"+\
-                          "Repetitions="+String(blowData->totalBlowCount)+"\n"+\
-                          "Pressure="+String(blowData->pressure)+"\n"+\
-                          "PeakPressure="+String(blowData->peakPressure)+"\n"+\
-                          "MinPressure="+String(blowData->minPressure)+"\n"+\
-                          "CumulativeError="+String(blowData->cumulativeError)+"\n"+\
-                          "Fails="+String(blowData->fails)+"\n"+\
-                          "TaskType="+String(blowData->taskType)+"\n"+\
-                          "LastBlowStatus="+String(blowData->lastBlowStatus)+"\n"+\
-                          "TotalTimeSpentBreathing="+String(blowData->totalTimeSpentBreathing)+"\n"+\
-                          "TaskStartMs="+String(blowData->taskStartMs)+"\n"+\
-                          "CumulatedTaskNumber="+String(blowData->taskNumber + blowData->cycleNumber * blowData->totalTaskNumber)+"\n"+\
-                          "TaskNumber="+String(taskNumber)+"\n"+\
-                          "TotalTaskNumber="+String(blowData->totalTaskNumber)+"\n"+\
-                          "IsNewTask="+String(isNewTask ? "true\n" : "false\n")+\
-                          "BreathingScore="+String(blowData->breathingScore)+"\n"+\
-                          "LeftHandedMode="+String(systemConfig.leftHandMode ? "true\n" : "false\n");
-  lastKnownTaskNumber = taskNumber;
-  lua_dostring(blowDataString.c_str(), "updateBlowData()");
-  lastMs = blowData->ms;
-  lastRepetition = blowData->blowCount;
+  bool isNewTask = taskNumber != sBlowLastKnownTaskNumber;
+  blowGlobalBool("CurrentlyBlowing", blowData->currentlyBlowing);
+  blowGlobalInt("Ms", blowData->ms);
+  blowGlobalInt("MsDelta", isNewTask ? 1 : (long long)(blowData->ms - sBlowLastMs));
+  blowGlobalInt("BlowStartMs", blowData->blowStartMs);
+  blowGlobalInt("BlowEndMs", blowData->blowEndMs);
+  blowGlobalInt("TargetDurationMs", blowData->targetDurationMs);
+  blowGlobalInt("CycleNumber", blowData->cycleNumber);
+  blowGlobalInt("TotalCycleNumber", blowData->totalCycleNumber);
+  blowGlobalInt("CurrentRepetition", blowData->blowCount);
+  blowGlobalBool("NewRepetition", blowData->blowCount > sBlowLastRepetition);
+  blowGlobalInt("Repetitions", blowData->totalBlowCount);
+  lua_pushnumber(luaState, blowData->pressure);
+  lua_setglobal(luaState, "Pressure");
+  blowGlobalInt("PeakPressure", blowData->peakPressure);
+  blowGlobalInt("MinPressure", blowData->minPressure);
+  blowGlobalInt("CumulativeError", blowData->cumulativeError);
+  blowGlobalInt("Fails", blowData->fails);
+  blowGlobalInt("TaskType", blowData->taskType);
+  blowGlobalInt("LastBlowStatus", blowData->lastBlowStatus);
+  blowGlobalInt("TotalTimeSpentBreathing", blowData->totalTimeSpentBreathing);
+  blowGlobalInt("TaskStartMs", blowData->taskStartMs);
+  blowGlobalInt("CumulatedTaskNumber",
+               blowData->taskNumber + blowData->cycleNumber * blowData->totalTaskNumber);
+  blowGlobalInt("TaskNumber", taskNumber);
+  blowGlobalInt("TotalTaskNumber", blowData->totalTaskNumber);
+  blowGlobalBool("IsNewTask", isNewTask);
+  blowGlobalInt("BreathingScore", blowData->breathingScore);
+  blowGlobalBool("LeftHandedMode", systemConfig.leftHandMode);
+  sBlowLastKnownTaskNumber = taskNumber;
+  sBlowLastMs = blowData->ms;
+  sBlowLastRepetition = blowData->blowCount;
+  addWorld3DPartUs3D(W3D_PART_BLOW, (int32_t)(esp_timer_get_time() - blowT0));
 }
 
 void updateJumpData(JumpData* jumpData) {
-  static uint32_t lastMs = 0;
-  static int32_t lastKnownTaskNumber = -1;
-  static uint32_t lastRepetition = 0;
-  static uint32_t lastBonusRepetition = 0;
-  static uint32_t lastJumpMs = 0;
+  int64_t jumpT0 = esp_timer_get_time();
   int32_t taskNumber = jumpData->taskNumber + jumpData->cycleNumber * jumpData->totalTaskNumber;
-  bool isNewTask = taskNumber != lastKnownTaskNumber;
-  if (jumpData->jumpCount > lastRepetition) {
-    lastJumpMs = jumpData->ms;
+  bool isNewTask = taskNumber != sJumpLastKnownTaskNumber;
+  if (jumpData->jumpCount > sJumpLastRepetition) {
+    sJumpLastJumpMs = jumpData->ms;
   }
-  String jumpDataString = "Ms="+String(jumpData->ms)+"\n"+\
-                          "MsDelta="+String(isNewTask ? 1 : jumpData->ms - lastMs)+"\n"+\
-                          "CycleNumber="+String(jumpData->cycleNumber)+"\n"+\
-                          "TotalCycleNumber="+String(jumpData->totalCycleNumber)+"\n"+\
-                          "CumulatedTaskNumber="+String(jumpData->taskNumber + jumpData->cycleNumber * jumpData->totalTaskNumber)+"\n"+\
-                          "TaskNumber="+String(taskNumber)+"\n"+\
-                          "TotalTaskNumber="+String(jumpData->totalTaskNumber)+"\n"+\
-                          "TaskType="+String(PROFILE_TASK_TYPE_TRAMPOLINE)+"\n"+\
-                          "CurrentRepetition="+String(jumpData->jumpCount)+"\n"+\
-                          "CurrentBonusRepetition="+String(jumpData->bonusJumpCount)+"\n"+\
-                          "CurrentlyJumping="+String(jumpData->currentlyJumping ? "true" : "false")+"\n"+\
-                          "NewRepetition="+String((jumpData->jumpCount>lastRepetition) ? "true" : "false")+"\n"+\
-                          "NewBonusRepetition="+String((jumpData->bonusJumpCount>lastBonusRepetition) ? "true" : "false")+"\n"+\
-                          "MsLeft="+String(jumpData->msLeft)+"\n"+\
-                          "LastJumpMs="+String(lastJumpMs)+"\n"+\
-                          "LeftHandedMode="+String(systemConfig.leftHandMode ? "true\n" : "false\n");
-  lastKnownTaskNumber = taskNumber;
-  lua_dostring(jumpDataString.c_str(), "updateJumpData()");
-  lastMs = jumpData->ms;
-  lastRepetition = jumpData->jumpCount;
+  blowGlobalInt("Ms", jumpData->ms);
+  blowGlobalInt("MsDelta", isNewTask ? 1 : (long long)(jumpData->ms - sJumpLastMs));
+  blowGlobalInt("CycleNumber", jumpData->cycleNumber);
+  blowGlobalInt("TotalCycleNumber", jumpData->totalCycleNumber);
+  blowGlobalInt("CumulatedTaskNumber",
+               jumpData->taskNumber + jumpData->cycleNumber * jumpData->totalTaskNumber);
+  blowGlobalInt("TaskNumber", taskNumber);
+  blowGlobalInt("TotalTaskNumber", jumpData->totalTaskNumber);
+  blowGlobalInt("TaskType", PROFILE_TASK_TYPE_TRAMPOLINE);
+  blowGlobalInt("CurrentRepetition", jumpData->jumpCount);
+  blowGlobalInt("CurrentBonusRepetition", jumpData->bonusJumpCount);
+  blowGlobalBool("CurrentlyJumping", jumpData->currentlyJumping);
+  blowGlobalBool("NewRepetition", jumpData->jumpCount > sJumpLastRepetition);
+  blowGlobalBool("NewBonusRepetition", jumpData->bonusJumpCount > sJumpLastBonusRepetition);
+  blowGlobalInt("MsLeft", jumpData->msLeft);
+  blowGlobalInt("LastJumpMs", sJumpLastJumpMs);
+  blowGlobalBool("LeftHandedMode", systemConfig.leftHandMode);
+  sJumpLastKnownTaskNumber = taskNumber;
+  sJumpLastMs = jumpData->ms;
+  sJumpLastRepetition = jumpData->jumpCount;
+  addWorld3DPartUs3D(W3D_PART_BLOW, (int32_t)(esp_timer_get_time() - jumpT0));
 }
 
-void drawShortBlowGame_lua(DISPLAY_T* display, BlowData* blowData, String* errorMessage) {
+// Test seam: host tests drive these feeds in isolation, and the delta /
+// repetition state above would otherwise leak across test cases. The
+// production path never calls this.
+void luaResetBlowJumpTiming() {
+  sBlowLastMs = 0;
+  sBlowLastKnownTaskNumber = -1;
+  sBlowLastRepetition = 0;
+  sJumpLastMs = 0;
+  sJumpLastKnownTaskNumber = -1;
+  sJumpLastRepetition = 0;
+  sJumpLastBonusRepetition = 0;
+  sJumpLastJumpMs = 0;
+}
+
+void luaResetLuaGamePath() { luaGamePath = ""; }
+
+void drawShortBlowGame_lua(GfxContext* display, BlowData* blowData, String* errorMessage) {
+  luaFrameStart();
   luaFramebuffer = display;
   if (luaDisplay == nullptr) {
     luaDisplay = display;
   }
   updateBlowData(blowData);
-  lua_dofile(luaGamePath + gameConfig.pepShortScriptPath);
+  runTimedGameScript(luaGamePath + gameConfig.pepShortScriptPath);
 }
 
-void drawLongBlowGame_lua(DISPLAY_T* display, BlowData* blowData, String* errorMessage) {
+void drawLongBlowGame_lua(GfxContext* display, BlowData* blowData, String* errorMessage) {
+  luaFrameStart();
   luaFramebuffer = display;
   if (luaDisplay == nullptr) {
     luaDisplay = display;
   }
   updateBlowData(blowData);
-  lua_dofile(luaGamePath + gameConfig.pepLongScriptPath);
+  runTimedGameScript(luaGamePath + gameConfig.pepLongScriptPath);
 }
 
-void drawEqualBlowGame_lua(DISPLAY_T* display, BlowData* blowData, String* errorMessage) {
+void drawEqualBlowGame_lua(GfxContext* display, BlowData* blowData, String* errorMessage) {
+  luaFrameStart();
   luaFramebuffer = display;
   if (luaDisplay == nullptr) {
     luaDisplay = display;
   }
   updateBlowData(blowData);
-  lua_dofile(luaGamePath + gameConfig.pepEqualScriptPath);
+  runTimedGameScript(luaGamePath + gameConfig.pepEqualScriptPath);
 }
 
-void drawTrampolineGame_lua(DISPLAY_T* display, JumpData* jumpData, String* errorMessage) {
+void drawTrampolineGame_lua(GfxContext* display, JumpData* jumpData, String* errorMessage) {
+  luaFrameStart();
   luaFramebuffer = display;
   if (luaDisplay == nullptr) {
     luaDisplay = display;
   }
   updateJumpData(jumpData);
-  lua_dofile(luaGamePath + gameConfig.trampolineScriptPath);
+  runTimedGameScript(luaGamePath + gameConfig.trampolineScriptPath);
 }
 
-void drawInhalationGame_lua(DISPLAY_T* display, BlowData* blowData, String* errorMessage) {
+void drawInhalationGame_lua(GfxContext* display, BlowData* blowData, String* errorMessage) {
+  luaFrameStart();
   luaFramebuffer = display;
   if (luaDisplay == nullptr) {
     luaDisplay = display;
   }
   updateBlowData(blowData);
-  lua_dofile(luaGamePath + gameConfig.inhalationScriptPath);
+  runTimedGameScript(luaGamePath + gameConfig.inhalationScriptPath);
 }
 
-void drawInhalationBlowGame_lua(DISPLAY_T* display, BlowData* blowData, String* errorMessage) {
+void drawInhalationBlowGame_lua(GfxContext* display, BlowData* blowData, String* errorMessage) {
+  luaFrameStart();
   luaFramebuffer = display;
   if (luaDisplay == nullptr) {
     luaDisplay = display;
   }
   updateBlowData(blowData);
-  lua_dofile(luaGamePath + gameConfig.inhalationPepScriptPath);
+  runTimedGameScript(luaGamePath + gameConfig.inhalationPepScriptPath);
 }
 
-bool displayProgressionMenu_lua(DISPLAY_T *display, String *errorMessage) {
+bool displayProgressionMenu_lua(GfxContext* display, String *errorMessage) {
   luaProgressionMenuRunning = true;
+  luaFrameStart();
   luaFramebuffer = display;
   if (luaDisplay == nullptr) {
     luaDisplay = display;
@@ -1699,13 +2018,14 @@ void endGame_lua(String *errorMessage) {
   Serial.println(ESP.getFreeHeap());
 }
 
-bool displayWinScreen_lua(DISPLAY_T *display, String *errorMessage) {
+bool displayWinScreen_lua(GfxContext* display, String *errorMessage) {
   if (gameConfig.winScreenScriptPath.isEmpty()) {
     Serial.println("No win screen script defined, skipping...");
     luaWinScreenRunning = false;
     return false;
   }
   luaWinScreenRunning = true;
+  luaFrameStart();
   luaFramebuffer = display;
   if (luaDisplay == nullptr) {
     luaDisplay = display;
