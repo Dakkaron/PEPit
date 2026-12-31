@@ -43,33 +43,61 @@ void initGfxHandler() {
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)MYFONT5x7);
 }
 
-// Time-bar burst state: non-static so the [gfx][progressbar] test can
-// extern-declare and drive it (mirroring the calibration seams).
-bool gTimeBarBurstArmed = true;
-uint32_t gTimeBarBurstStartMs = 0;
-static const uint32_t kTimeBarBurstMs = 320;
+// Time-bar shatter state: non-static so the [gfx][progressbar] test can
+// extern-declare and drive these (mirroring the calibration seams).
+bool gTimeBarShatterArmed = true;
+uint32_t gTimeBarShatterStartMs = 0;
+static const uint32_t kTimeBarShatterMs = 450;
+static const float kShatterGravity = 1400.0f;  // px/s²
 
-static void drawTimeBarBurst(gfx2d::Gfx2DRecorder& rec, int32_t x, int32_t y,
-                             int32_t w, int32_t h, uint32_t nowMs) {
-  uint32_t age = nowMs - gTimeBarBurstStartMs;
-  if (age >= kTimeBarBurstMs) {
-    gTimeBarBurstStartMs = 0;
+// One glass shard: launch point along the bar's right edge (yOff), launch
+// velocity px/s (vx outward, vy up-negative), spin deg/s, radius px. Fixed
+// table: every trajectory is a pure function of elapsed time, so each frame
+// re-records identical shards.
+struct ShatterShard {
+  int16_t yOff;
+  int16_t vx;
+  int16_t vy;
+  int16_t spin;
+  int16_t radius;
+};
+static const ShatterShard kShatterShards[10] = {
+  {0, 55,  -85,  620, 4},
+  {1, 70,  -40, -540, 5},
+  {2, 30,  -95,  760, 3},
+  {3, 25, -110, -680, 6},
+  {4, 65,  -65,  480, 4},
+  {5, 40,  -95, -820, 3},
+  {6, 15,  -30,  590, 5},
+  {7, 60, -120, -450, 4},
+  {8, 80,  -50,  710, 3},
+  {9, 35,  -75, -610, 5},
+};
+
+static void drawTimeBarShatter(gfx2d::Gfx2DRecorder& rec, int32_t x, int32_t y,
+                               int32_t w, uint32_t nowMs) {
+  uint32_t age = nowMs - gTimeBarShatterStartMs;
+  if (age >= kTimeBarShatterMs) {
+    gTimeBarShatterStartMs = 0;
     return;
   }
-  const int32_t phase = (int32_t)(age * 4 / kTimeBarBurstMs);  // 0..3
-  static const uint32_t kColors[4] = {TFT_WHITE, TFT_YELLOW, TFT_ORANGE, TFT_ORANGE};
-  static const int32_t kAnglesDeg[7] = {0, 30, -30, 60, -60, 90, -90};
-  const int32_t cx = x + w;
-  const int32_t cy = y + h / 2;
-  const int32_t len = 3 + 3 * phase;
-  for (int32_t a : kAnglesDeg) {
-    const float rad = a * 0.017453292519943295f;
-    gfx2d::gfxRecLine(rec, gfx2d::GFX2D_LAYER_OVER, cx, cy,
-                      cx + (int32_t)(cosf(rad) * len),
-                      cy + (int32_t)(sinf(rad) * len), kColors[phase]);
-  }
-  if (phase < 2) {
-    gfx2d::gfxRecFCircle(rec, gfx2d::GFX2D_LAYER_OVER, cx, cy, 3 - phase, kColors[phase]);
+  const float t = age / 1000.0f;
+  const float fall = 0.5f * kShatterGravity * t * t;
+  for (int32_t i = 0; i < 10; i++) {
+    const ShatterShard& s = kShatterShards[i];
+    const float cy = y + s.yOff + s.vy * t + fall;
+    if (cy > SCREEN_HEIGHT + 8) continue;  // already below the panel
+    const float cx = x + w + s.vx * t;
+    const float spin = (s.spin * t + i * 53) * 0.017453292519943295f;
+    int32_t px[3], py[3];
+    for (int32_t k = 0; k < 3; k++) {
+      const float ang = spin + k * 2.0943951f;  // 120°
+      const float rad = s.radius * (k == 0 ? 1.0f : (k == 1 ? 0.62f : 0.81f));
+      px[k] = (int32_t)(cx + cosf(ang) * rad);
+      py[k] = (int32_t)(cy + sinf(ang) * rad);
+    }
+    gfx2d::gfxRecTriangle(rec, gfx2d::GFX2D_LAYER_OVER, px[0], py[0],
+                          px[1], py[1], px[2], py[2], TFT_WHITE);
   }
 }
 
@@ -78,15 +106,16 @@ static void drawProgressBarCommon(GfxContext* display, uint16_t percent, uint16_
   uint16_t color;
   if (greenOffset == 0) {
     // greenOffset 0 marks the time bars: red until the target is reached,
-    // green from then on (no intermediate bands). Crossing 100% fires the
-    // spark burst once; any below-100 call re-arms it for the next task.
+    // green from then on (no intermediate bands). Crossing 100% shatters the
+    // right end into falling glass shards once; any below-100 call re-arms
+    // for the next task.
     color = percent >= 100 ? TFT_GREEN : TFT_RED;
     if (percent < 100) {
-      gTimeBarBurstArmed = true;
-      gTimeBarBurstStartMs = 0;
-    } else if (gTimeBarBurstArmed) {
-      gTimeBarBurstArmed = false;
-      gTimeBarBurstStartMs = millis();
+      gTimeBarShatterArmed = true;
+      gTimeBarShatterStartMs = 0;
+    } else if (gTimeBarShatterArmed) {
+      gTimeBarShatterArmed = false;
+      gTimeBarShatterStartMs = millis();
     }
   } else {
     uint16_t percentOffset = abs(100-percent);
@@ -107,8 +136,8 @@ static void drawProgressBarCommon(GfxContext* display, uint16_t percent, uint16_
   gfx2d::gfxRecDrawRect(rec, gfx2d::GFX2D_LAYER_OVER, x, y, w, h, TFT_WHITE);
   gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, x + 1, y + 1,
                         (int32_t)fillWidth - 2, h - 2, color);
-  if (greenOffset == 0 && gTimeBarBurstStartMs != 0) {
-    drawTimeBarBurst(rec, x, y, w, h, millis());
+  if (greenOffset == 0 && gTimeBarShatterStartMs != 0) {
+    drawTimeBarShatter(rec, x, y, w, millis());
   }
 }
 

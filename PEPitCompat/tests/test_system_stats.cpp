@@ -647,9 +647,9 @@ TEST_CASE("drawProgressBar: unclamped overshoot fill + zero-percent drop == refe
   REQUIRE(sdl_tft_buffer != nullptr);
   REQUIRE(gfx2d::gfx2dAppRecorderAttach(16 * 1024, 4 * 1024));
 
-  // Disarm the time-bar burst seam: this test gates fill geometry, not sparks.
-  extern bool gTimeBarBurstArmed;
-  gTimeBarBurstArmed = false;
+  // Disarm the time-bar shatter seam: this test gates fill geometry, not shards.
+  extern bool gTimeBarShatterArmed;
+  gTimeBarShatterArmed = false;
 
   const int16_t x = 20, y1 = 60, y2 = 120, w = 180, h = 12;
   // Reference: the same unclamped geometry drawn directly (the kernels are
@@ -706,9 +706,9 @@ TEST_CASE("drawProgressBar: unclamped overshoot fill + zero-percent drop == refe
   gfx2d::gfx2dAppRecorderRelease();
 }
 
-TEST_CASE("drawProgressBar: time-bar burst fires at the 100% crossing and expires",
+TEST_CASE("drawProgressBar: time-bar shatter fires at the 100% crossing and expires",
           "[gfx][progressbar]") {
-  auto root = pepit_test::makeSdRoot("progressbar_burst");
+  auto root = pepit_test::makeSdRoot("progressbar_shatter");
   seedStatsFixtures(root);
   GfxContextGuard g;
   gfx2d::gfxSetFreeFont((const gfx2d::Gfx2DFont*)&Font5x7Fixed);
@@ -716,13 +716,13 @@ TEST_CASE("drawProgressBar: time-bar burst fires at the 100% crossing and expire
   REQUIRE(sdl_tft_buffer != nullptr);
   REQUIRE(gfx2d::gfx2dAppRecorderAttach(16 * 1024, 4 * 1024));
 
-  extern bool gTimeBarBurstArmed;
-  extern uint32_t gTimeBarBurstStartMs;
+  extern bool gTimeBarShatterArmed;
+  extern uint32_t gTimeBarShatterStartMs;
   const int16_t x = 20, y = 60, w = 180, h = 12;
-  // Spark zone: just outside the frame's right edge, where the burst lines land.
-  const int32_t zx0 = x + w + 1, zx1 = x + w + 16;
-  const int32_t zy0 = y - 10, zy1 = y + h + 10;
-  auto sparkPixels = [&]() {
+  // Shard zone: outside the frame's right edge, where shards fly and fall.
+  const int32_t zx0 = x + w + 1, zx1 = x + w + 45;
+  const int32_t zy0 = y - 15, zy1 = y + h + 40;
+  auto shardPixels = [&]() {
     int32_t n = 0;
     for (int32_t yy = zy0; yy <= zy1; yy++) {
       for (int32_t xx = zx0; xx <= zx1; xx++) {
@@ -738,25 +738,25 @@ TEST_CASE("drawProgressBar: time-bar burst fires at the 100% crossing and expire
     presentRecordedFrame3D();
   };
 
-  gTimeBarBurstArmed = true;
-  gTimeBarBurstStartMs = 0;
+  gTimeBarShatterArmed = true;
+  gTimeBarShatterStartMs = 0;
   drawFrame(50);
-  REQUIRE(gTimeBarBurstArmed);
-  REQUIRE(gTimeBarBurstStartMs == 0);
-  REQUIRE(sparkPixels() == 0);
+  REQUIRE(gTimeBarShatterArmed);
+  REQUIRE(gTimeBarShatterStartMs == 0);
+  REQUIRE(shardPixels() == 0);
 
   // 100% (not above): the trigger is >= 100, and at exactly 100 the fill
-  // stays inside the frame — any pixel in the spark zone is a spark.
+  // stays inside the frame — any pixel in the shard zone is a shard.
   drawFrame(100);
-  REQUIRE(!gTimeBarBurstArmed);
-  REQUIRE(gTimeBarBurstStartMs != 0);
-  REQUIRE(sparkPixels() > 0);
+  REQUIRE(!gTimeBarShatterArmed);
+  REQUIRE(gTimeBarShatterStartMs != 0);
+  REQUIRE(shardPixels() > 0);
 
-  // Expired burst: the renderer clears the state and paints nothing.
-  gTimeBarBurstStartMs = millis() - 1000;
+  // Expired shatter: the renderer clears the state and paints nothing.
+  gTimeBarShatterStartMs = millis() - 1000;
   drawFrame(100);
-  REQUIRE(gTimeBarBurstStartMs == 0);
-  REQUIRE(sparkPixels() == 0);
+  REQUIRE(gTimeBarShatterStartMs == 0);
+  REQUIRE(shardPixels() == 0);
 
   gfx2d::gfx2dAppRecorderRelease();
 }
