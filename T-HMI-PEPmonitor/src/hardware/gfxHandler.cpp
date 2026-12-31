@@ -48,10 +48,8 @@ void initGfxHandler() {
 bool gTimeBarShatterArmed = true;
 uint32_t gTimeBarShatterStartMs = 0;
 static const uint32_t kTimeBarShatterMs = 450;
-static const float kShatterGravity = 1400.0f;  // px/s²
+static const float kShatterGravity = 1400.0f;
 
-// One glass shard: launch point along the bar's right edge (yOff), launch
-// velocity px/s (vx outward, vy up-negative), spin deg/s, line length px.
 // Fixed table: every trajectory is a pure function of elapsed time, so each
 // frame re-records identical shards.
 struct ShatterShard {
@@ -80,7 +78,7 @@ static void drawTimeBarShatter(gfx2d::Gfx2DRecorder& rec, int32_t x, int32_t y,
   for (int32_t i = 0; i < 4; i++) {
     const ShatterShard& s = kShatterShards[i];
     const float cy = y + s.yOff + s.vy * t + fall;
-    if (cy > SCREEN_HEIGHT + 8) continue;  // already below the panel
+    if (cy > SCREEN_HEIGHT + 8) continue;
     const float cx = x + w + s.vx * t;
     const float ang = (s.spin * t + i * 53) * 0.017453292519943295f;
     const float hx = cosf(ang) * s.len * 0.5f;
@@ -119,9 +117,6 @@ static void drawProgressBarCommon(GfxContext* display, uint16_t percent, uint16_
       color = TFT_RED;
     }
   }
-  // The bar records OVER (it paints over the game/3D frame). The claim is
-  // skipped — the coverage mask is inert in strip mode. fillWidth < 2 records
-  // a negative-width fill; the gfx2d kernel drops it.
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   gfx2d::gfxRecDrawRect(rec, gfx2d::GFX2D_LAYER_OVER, x, y, w, h, TFT_WHITE);
   gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_OVER, x + 1, y + 1,
@@ -166,10 +161,6 @@ void printShaded(GfxContext* display, String text, uint8_t shadeStrength, uint16
 void printShaded(GfxContext* display, String text, uint8_t shadeStrength, uint16_t textColor, uint16_t shadeColor) {
   int16_t x = display->getCursorX();
   int16_t y = display->getCursorY();
-  // print() draws at the raw cursor ignoring datum; L_BASELINE nets
-  // gfxDrawStringShaded's free-font baseline shift to zero — the same
-  // placement (proven by the [shaded] parity test). Size comes from the
-  // live textsize, which callers set explicitly.
   gfx2d::gfxRecTextShaded(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_OVER,
                           text.c_str(), x, y, (int8_t)shadeStrength, textColor,
                           shadeColor, display->textsize, L_BASELINE);
@@ -178,8 +169,6 @@ void printShaded(GfxContext* display, String text, uint8_t shadeStrength, uint16
 void recordTextLines(const String& message, int32_t x, int32_t y, uint32_t color,
                      uint8_t size, uint8_t layer) {
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
-  // Each '\n' advances by textsize * gfxFont->yAdvance and resets the
-  // cursor x to 0 — later lines start at x=0, not at x.
   const int32_t advance = (int32_t)size * (gfxContext.font ? gfxContext.font->yAdvance : 8);
   const int32_t len = message.length();
   int32_t lineStart = 0;
@@ -242,9 +231,6 @@ static void refreshAndDrawMenuSprite(GfxContext* display, uint32_t slotId, Strin
 }
 
 static void drawStringWordWrapped(GfxContext* display, String string, uint32_t charsPerLine, int32_t x, int32_t y) {
-  // drawString honors the live datum/size (the page renderer sets BC/size 1
-  // around the call in both paths); the ops snapshot them. The word stack
-  // keeps the 9px-per-line geometry.
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   const uint16_t color = display->textcolor;
   const uint8_t size = display->textsize;
@@ -532,7 +518,7 @@ int16_t displayGameSelection(GfxContext* display, uint16_t nr, uint32_t required
     if (selection == PREV_PAGE_SELECTION_ID) {
       startNr = _max(0, (int32_t)startNr-8);
     } else if (selection == NEXT_PAGE_SELECTION_ID) {
-      startNr = _min((int32_t)((nr-1) & 0xFFF8), (int32_t)startNr+8); //round to nearest full page
+      startNr = _min((int32_t)((nr-1) & 0xFFF8), (int32_t)startNr+8);
     }
   }
 }
@@ -708,8 +694,7 @@ static void buildDescriptionScene(GfxContext* display, const String& gamePath, D
   scene->maxFirstLine = scene->scrollable ? (int32_t)scene->lines.size() - 1 : 0;
 }
 
-// One description frame: BG + text lines (colored segments, bullets) +
-// scrollbar + the two buttons. doSystemTasks/present stay with the caller.
+// doSystemTasks/present stay with the caller.
 static void drawDescriptionFrame(GfxContext* display, const DescScene& scene,
                                  int32_t firstLine, int32_t focusedButton) {
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
@@ -748,7 +733,6 @@ static void drawDescriptionFrame(GfxContext* display, const DescScene& scene,
   drawDescriptionButton(display, "Spielen", DESCRIPTION_PLAY_X, DESCRIPTION_BUTTON_Y, DESCRIPTION_PLAY_WIDTH, DESCRIPTION_BUTTON_HEIGHT, focusedButton == 1);
 }
 
-// Returns true when the game should be started, false when the user cancelled.
 bool displayGameDescription(GfxContext* display, String gamePath) {
   DescScene scene;
   buildDescriptionScene(display, gamePath, &scene);
@@ -914,9 +898,6 @@ int16_t displayProfileSelection(GfxContext* display, uint16_t nr, String* errorM
         case 3:
           throbber = "\\";break;
       }
-      // The throbber cell is cleared by the fillRect, then the throbber is
-      // drawn; both ops land before gfxRecBG's frame clear.
-      // The recorded op carries size/datum explicitly.
       gfx2d::gfxRecFillRect(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
                             SCREEN_WIDTH - 15, SCREEN_HEIGHT - 19, 15, 19, TFT_BLACK);
       gfx2d::gfxRecText(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER,
@@ -948,7 +929,7 @@ int16_t displayProfileSelection(GfxContext* display, uint16_t nr, String* errorM
     if (selection == PREV_PAGE_SELECTION_ID) {
       startNr = _max(0, (int32_t)startNr-8);
     } else if (selection == NEXT_PAGE_SELECTION_ID) {
-      startNr = _min((int32_t)((nr-1) & 0xFFF8), (int32_t)startNr+8); //round to nearest full page
+      startNr = _min((int32_t)((nr-1) & 0xFFF8), (int32_t)startNr+8);
     }
   }
 }
@@ -979,11 +960,6 @@ SystemStatsState g_statsState;
 
 }  // namespace
 
-// Draws battery icon, battery voltage, FPS: every draw is a gfxRec op on the
-// OVER layer (chrome paints over the game/3D frame); the recorded OVER ops
-// re-present over the 3D bands, so no coverage-mask claim is needed. Icon
-// sprites load raw (options 0 / mask TFT_BLACK); the transparency key applies
-// at blit time.
 void drawSystemStats() {
   static int16_t iconSlots[SYSTEM_STATS_SPRITE_COUNT];
   static bool iconSlotsInit = false;
@@ -1088,29 +1064,22 @@ void drawSystemStats() {
     g_statsState.lastMs = ms;
     return;
   }
-  recordText(String(1000L/_max(1,ms-g_statsState.lastMs)).c_str(), 64, 11); //FPS counter
+  recordText(String(1000L/_max(1,ms-g_statsState.lastMs)).c_str(), 64, 11);
   if (page == 0) {
-    recordText((String(batteryVoltage/1000) + "." + leftPad(String((batteryVoltage/10)%100), 2, "0") + "V").c_str(), 64, 1); // Battery voltage
+    recordText((String(batteryVoltage/1000) + "." + leftPad(String((batteryVoltage/10)%100), 2, "0") + "V").c_str(), 64, 1);
   } else {
     if (g_statsState.shownTimeString.equals("N/A")) {
       if (!((millis()>>9)&0x01)) { // blink 2x per second
-        recordText("00:00", 64, 1); // Clock
+        recordText("00:00", 64, 1);
       }
     } else {
-      recordText(g_statsState.shownTimeString.c_str(), 64, 1); // Clock
+      recordText(g_statsState.shownTimeString.c_str(), 64, 1);
     }
   }
   g_statsState.lastMs = ms;
 }
 
 
-// Message/error frames own their whole panel frame (fill + text + chrome +
-// present), so they record unconditionally. print() draws at the raw
-// cursor ignoring datum; L_BASELINE nets gfxDrawString's free-font baseline
-// shift (the [shaded]-proven pattern), and println's '\n' advances textsize *
-// Font5x7Fixed.yAdvance (8) — the second line sits one advance below.
-// The message starts at x=0 (not the "FEHLER:" x=1), because the '\n'
-// resets the cursor x to 0.
 void checkFailWithMessage(String message) {
   if (message.isEmpty()) return;
   gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
