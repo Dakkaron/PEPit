@@ -457,8 +457,8 @@ bool validateMigration(const MigrationParser& parser, const String& gamePath, St
   }
   for (uint32_t i = 0; i < parser.monsters.size(); i++) {
     const MigratedMonster& monster = parser.monsters[i];
-    // The skeleton derives every monster sprite from monster.path, so an
-    // empty or missing image breaks the game at runtime — fail here instead.
+    // An empty or missing image breaks the game at runtime — fail here
+    // instead.
     if (monster.imagePath.isEmpty()) {
       errorMessage->concat("Monster ");
       errorMessage->concat(String(monster.id));
@@ -620,9 +620,8 @@ bool writeGameConfig(const String& path, const MigrationParser& parser, String* 
     ok = writeString(file, line, errorMessage);
   }
   if (ok) {
-    // strictMode makes the skeleton's empty-data bail (init.lua error())
-    // fatal — without it the game runs on with nil PlayerMonster and spams
-    // per-frame lua errors instead of stopping with the diagnostic.
+    // strictMode makes the skeleton's error() bail fatal — without it the
+    // game runs on with broken data instead of stopping with the diagnostic.
     line = "strictMode = true\n";
     ok = writeString(file, line, errorMessage);
   }

@@ -53,8 +53,8 @@ namespace gfx2d {
 bool gfxBackendInit() { return true; }
 
 // Frame-end hook: strips only accumulate into sdl_tft_buffer during the
-// frame; one full present (panel-order -> native swap + 2x stretch) keeps
-// the window at one update per frame like the pre-strip host path.
+// frame; one full present keeps the window at one update per frame like the
+// pre-strip host path.
 bool gfxBackendPresentFrame() {
   flushSDL();
   return true;

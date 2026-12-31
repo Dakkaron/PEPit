@@ -138,8 +138,7 @@ int32_t charArrIndexOf(char* arr, int32_t len, char c, uint32_t offset = 0) {
   return res;
 }
 
-// gfx2d mirror of the execution-list arrow sprites (keyed 0xf81f — the fork's
-// loadBmp mask + pushToSprite key). Lazy-loaded on the first recorded frame.
+// The arrow BMPs are keyed 0xf81f: the load mask and blit key must match it.
 static int32_t execArrowGfxSlot[2] = {-1, -1};
 
 static void loadExecArrowsGfx() {
@@ -148,8 +147,7 @@ static void loadExecArrowsGfx() {
     if (execArrowGfxSlot[i] < 0) {
       int32_t slot = gfx2d::gfxSpriteFindFree();
       // Latch only on success: a transient SD error must not kill the arrows
-      // for the session (failed loads leave the slot unowned, so the next
-      // frame retries).
+      // for the session.
       if (slot >= 0 &&
           gfx2d::gfxSpriteLoadBmp(gfx2d::gfxSpriteAt(slot), paths[i], 0, 0xf81f)) {
         execArrowGfxSlot[i] = slot;

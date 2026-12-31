@@ -55,7 +55,7 @@ static void luaFrameStart() {
 
 // Times the per-frame game-script run for the engine3d "other" breakdown
 // (W3D_PART_SCRIPT). The script is compile-cached, so this is pure VM time and
-// includes the RenderWorld call (counted separately as the engine update).
+// includes the RenderWorld call.
 static void runTimedGameScript(const String& path) {
   int64_t t0 = esp_timer_get_time();
   lua_dofile(path);
@@ -324,8 +324,7 @@ static int lua_wrapper_serialPrintln(lua_State* luaState) {
 
 // Non-blocking serial command channel for agent/test control: drains the USB
 // CDC rx buffer and returns the next complete line (without the newline), or
-// nil when none is pending. Partial lines are kept across calls. The firmware
-// console yields to this while a Lua game is running (see handleSerial).
+// nil when none is pending. Partial lines are kept across calls.
 // File-scope so initGames_lua can drop a partial line between games.
 static char luaSerialLine[192];
 static uint32_t luaSerialLineLen = 0;
@@ -389,8 +388,7 @@ static int lua_wrapper_loadSprite(lua_State* luaState) {
   }
   // gfx2d owns the pixels now. The fork's no-mask path bakes TFT_BLACK
   // (loadBmpAnim default), so pass 0x0000 — not 0xFFFF — to keep loader
-  // pixel-parity for alpha/dither BMPs. parseBitmapLine is a faithful port
-  // (mask bake + key-pixel green-bit flip), so masked sprites match too.
+  // pixel-parity for alpha/dither BMPs.
   uint16_t gfxMask = (maskingColor != -1) ? (uint16_t)maskingColor : 0x0000;
   gfx2d::Sprite& sp = gfx2d::gfxSpriteAt(slot);
   if (!gfx2d::gfxSpriteLoadBmp(sp, path.c_str(), (uint8_t)options, gfxMask)) {
@@ -560,9 +558,8 @@ static int lua_wrapper_drawSprite(lua_State* luaState) {
     }
     return 0;
   }
-  // Immediate path (offscreen sprite target only): gfx2d blit kernels
-  // (golden-proven ports of the fork drawSprite/Scaled/Transformed),
-  // mirroring the record branch above.
+  // Immediate path (offscreen sprite target only), mirroring the record
+  // branch above.
   gfx2d::Target t = luaCurrentTarget();
   const gfx2d::Sprite& spr = gfx2d::gfxSpriteAt(handle);
   if (frame<0) {
@@ -658,7 +655,6 @@ static int lua_wrapper_drawMode7(lua_State* luaState) {
   float startY = luaL_checknumber(luaState, 8);
   float endY = luaL_checknumber(luaState, 9);
   if (!gLuaOffscreen) {
-    // Replay re-runs the row math sequentially (no core-0 task split).
     gfx2d::gfxRecMode7(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), textureHandle,
                        cameraPos.x, cameraPos.y, cameraHeight, yawAngle, zoom,
                        horizonHeight, (int32_t)startY, (int32_t)endY);
@@ -705,8 +701,8 @@ static int lua_wrapper_drawString(lua_State* luaState) {
     if (gLuaOffscreen) {
       gfx2d::TextStyle style;
       style.color = luaDisplay->textcolor;
-      // bgColor = textcolor: the fork's setTextColor(c) sets fg==bg, and
-      // gfx2d skips the bg fill when color==bgColor — opaque text, no box.
+      // bgColor = textcolor: opaque text, no box — matching the fork's
+      // setTextColor(c), which sets fg==bg.
       style.bgColor = luaDisplay->textcolor;
       style.size = luaDisplay->textsize;
       style.datum = luaDisplay->textdatum;

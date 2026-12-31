@@ -25,8 +25,7 @@ void gfxBackendPresentDrain();
 
 // Block until no strip transfer is in flight (device: the queued i80 GDMA
 // chunks; host: trivially true — the SDL present is synchronous). Available
-// for pool reclaim; the current engine pool relies on pair-mate staleness +
-// the frame-end drain instead.
+// for pool reclaim.
 bool gfxBackendPresentWaitIdle();
 
 // Immediate overlay (chrome/UI drawn after strips): same copy+present path,

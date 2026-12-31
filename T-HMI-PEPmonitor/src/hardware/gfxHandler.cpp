@@ -148,8 +148,7 @@ static String menuGfxPaths[MENU_SPRITE_COUNT_LIMIT];
 
 static void refreshAndDrawMenuSprite(GfxContext* display, uint32_t slotId, String path, int32_t x, int32_t y) {
   // The fork loads with mask 0xf81f (key pixels baked) and blits with the
-  // same key — gfx2d mirrors both (load bake == parseBitmapLine port, key
-  // compare in panel order, B2-proven).
+  // same key — the load mask and blit key must match it.
   if (slotId >= MENU_SPRITE_COUNT_LIMIT) return;
   if (!menuGfxPaths[slotId].equals(path)) {
     if (menuGfxSlot[slotId] < 0) {

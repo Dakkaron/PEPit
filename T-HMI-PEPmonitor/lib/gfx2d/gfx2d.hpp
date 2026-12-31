@@ -71,10 +71,9 @@ bool gfxSpriteLoadBmp(Sprite& s, const char* path, uint8_t options, uint16_t mas
 // loadBmpAnim semantics; gfxSpriteLoadBmp is the N=1 case).
 bool gfxSpriteLoadAnimBmp(Sprite* records, int16_t count, const char* path,
                           uint8_t options, uint16_t maskColor);
-// Load a BMP into a freshly-allocated RGB565 buffer via the caller's allocator
-// (engine3d passes an internal-RAM-preferred allocator for texture sampling;
-// host passes malloc). The caller frees with its own free. Fills outPixels/
-// outW/outH on success; returns false on open/header/alloc/parse failure.
+// Load a BMP into a freshly-allocated RGB565 buffer via the caller's
+// allocator; the caller frees with its own free. Fills outPixels/outW/outH on
+// success; returns false on open/header/alloc/parse failure.
 bool gfxLoadBmpPixels(const char* path, uint8_t options, uint16_t maskColor,
                       void* (*alloc)(size_t), uint16_t** outPixels,
                       int16_t* outW, int16_t* outH);
@@ -303,8 +302,7 @@ void gfxReplay(const Gfx2DRecorder& r, Target& t, uint32_t layerMask,
                int32_t yBase = 0);
 
 // ---- app-wide recorder instance ----
-// Callers record each frame here; the 3D engine replays the UNDER layer
-// inside its strip loop and the OVER layer at frame present.
+// Callers record each frame here.
 // Empty (pool == nullptr) until attached; every consumer no-ops when empty.
 Gfx2DRecorder& gfx2dAppRecorder();
 bool gfx2dAppRecorderAttach(uint32_t cmdBytes, uint32_t strBytes);

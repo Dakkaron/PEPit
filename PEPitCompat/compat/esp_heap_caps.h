@@ -14,8 +14,7 @@
 #define MALLOC_CAP_SPIRAM    (1 << 27)
 #define MALLOC_CAP_8BIT      (1 << 1)
 #define MALLOC_CAP_DEFAULT   (1 << 21)
-// Host build has one address space: nothing is "internal", so the texture
-// cache copy path is exercised exactly like on device.
+// Host build has one address space: nothing is "internal".
 #define esp_ptr_internal(p) (false)
 
 #endif

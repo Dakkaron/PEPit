@@ -2626,14 +2626,6 @@ static inline void quantizeBasisQ10(const float basis[3][3], int16_t out[3][3]) 
   }
 }
 
-/*
- * Billboards are camera-facing quads, so all four corners share one viewZ and
- * the perspective-correct uv path reduces to plain uv. The light term is
- * evaluated once per billboard with the normal pointing back at the camera, and
- * the key color is the RGB565 texel value left transparent. Billboards get a
- * negative order bias because a keyed quad must land after the opaque geometry
- * at its depth, otherwise it would be painted over by whatever shares its bucket.
- */
 static uint32_t xfEntityPass3D(int16_t ei, const XfFrameCtx3D* ctx, uint64_t* culledBits, ViewVertex3D* vs) {
   Entity3D* e = &entities3D[ei];
   if (!e->inUse || e->hidden) return 0;
@@ -5257,9 +5249,7 @@ static bool ensureStripBufs3D(int32_t w) {
 #if defined(ESP32) || defined(ESP_PLATFORM)
 /* The pair-mate's GDMA is two strips old (~13 ms >> the 0.51 ms transfer),
  * so the returned buffer is always idle — no wait, no lock (one task per
- * slot). The frame-end drain covers the cross-frame case; a panel failure
- * re-inits and clears the bus state, and the cursor simply keeps flipping
- * (a lost strip matches the existing panel-fail behavior). */
+ * slot). The frame-end drain covers the cross-frame case. */
 static inline uint16_t* selectStripBuf3D(int slot) {
   uint8_t& i = nextStripBuf3D[slot];
   uint16_t* buf = stripBufs3D[slot * 2 + i];

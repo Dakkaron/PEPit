@@ -77,9 +77,9 @@ uint32_t fbits(float f) {
 
 }  // namespace
 
-/* The replay-split cache legs pad their ranges to whole 64B lines; an
- * unaligned buffer's padding lines hold neighbouring heap metadata, and
- * discarding those dirty lines corrupts tlsf. Allocate line-exact. */
+/* Allocate line-exact: the buffer may be cache-discarded at whole-64B-line
+ * granularity, and an unaligned allocation's padding lines hold neighbouring
+ * heap metadata whose discard corrupts tlsf. */
 static void* gfxAllocLeg64(size_t bytes) {
   return heap_caps_aligned_alloc(64, (bytes + 63) & ~(size_t)63, MALLOC_CAP_SPIRAM);
 }

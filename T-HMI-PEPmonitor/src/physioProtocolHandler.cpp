@@ -72,10 +72,8 @@ uint32_t runProfileSelection() {
     if (selectedProfileId == PROGRESS_MENU_SELECTION_ID) {
       runGameSelection(REQUIRED_TASK_TYPE_PROGRESSION_MENU, false);
       uint32_t ms = millis();
-      // Recorder-only progression menu: the Lua script records its frame via
-      // the Phase-4 wrappers (displayProgressionMenu_lua resets the recorder
-      // per frame through luaFrameStart), chrome records OVER, and the frame
-      // strip-presents.
+      // Recorder-only progression menu: the Lua script records its frame,
+      // chrome records OVER, and the frame strip-presents.
       gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
       while (displayProgressionMenu(&gfxContext, &errorMessage)) {
         checkFailWithMessage(errorMessage);
@@ -291,11 +289,10 @@ void drawManometerModeDisplay() {
   gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
 }
 
-// Whole-frame recorder path: the game records its 2D ops (Lua games via the
-// Phase-4 wrappers, C++ templates via their recorder-only renderers; RenderWorld
-// defers the 3D strip loop), the HUD + chrome record OVER, and
-// blitWorld3DFrame3D composites + presents every strip. The frame clear is
-// the per-strip BG fill, so no separate frame fill happens here.
+// Whole-frame recorder path: the game records its 2D ops, the HUD + chrome
+// record OVER, and blitWorld3DFrame3D composites + presents the frame at
+// the end. The frame clear is the per-strip BG fill, so no separate frame
+// fill happens here.
 void drawInhalationDisplay() {
   gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
@@ -534,10 +531,9 @@ static void drawFinished() {
     }
     // Recorder-driven win screen: the win image is redrawn as part of every
     // whole recorded frame (gfx2d blit UNDER + chrome/modal/button OVER ->
-    // presentRecordedFrame3D). This replaces the legacy drawBmpSlice (a direct
-    // pushImage one-shot the spr.pushSpriteFast loops immediately
-    // overwrote) and the spr/tft mix. Win image + update icon are gfx2d
-    // sprites (0x0000 key, == the fork's pushImage(...,0x0000)).
+    // presentRecordedFrame3D). This replaces the legacy drawBmpSlice one-shot
+    // and the spr/tft mix. Win image + update icon are gfx2d sprites (0x0000
+    // key, == the fork's pushImage(...,0x0000)).
     static int winImageSlot = -1;
     static int updateIconSlot = -1;
     // One-shot at this site: drawFinished runs once per boot and the loads
@@ -661,12 +657,10 @@ void displayPhysioRotateScreen() {
   const String& imagePath = profileData.taskChangeImagePath[currentTask];
   const String& changeMessage = profileData.taskChangeMessage[currentTask];
   // Recorder-driven task-change screen (mirrors drawFinished's tail): the
-  // legacy drawBmp image (a direct pushImage one-shot) was overwritten by
-  // the spr.pushSpriteFast loops — never visible. The image is now a gfx2d
-  // sprite (0x0000 key == drawBmpSlice's parseBitmapLine(TFT_BLACK) +
-  // pushImage(..., 0x0000)), part of every recorded frame; freed at the
-  // end because the screen shows once per task change and the next task
-  // usually loads a different image (the legacy drawBmp re-read per call).
+  // legacy drawBmp one-shot was never visible, so the image is a gfx2d
+  // sprite (0x0000 key == the fork's pushImage(..., 0x0000)), part of every
+  // recorded frame; freed at the end because the screen shows once per task
+  // change and the next task usually loads a different image.
   static int rotateImageSlot = -1;
   bool imageReady = false;
   if (!imagePath.isEmpty()) {
