@@ -2,8 +2,6 @@
 #define __GFXHANDLER_H__
 #include <Arduino.h>
 
-/* Font structs (GFXglyph/GFXfont) live in gfxFontTypes.h so MyFont.h and
- * host TUs can include the types without the whole gfxHandler header. */
 #include "gfxFontTypes.h"
 
 // RGB565 colors, values frozen from the fork's color table (host TUs that
