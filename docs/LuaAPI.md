@@ -179,3 +179,57 @@ end
 
 See the in-development 3ddemo game (`WIPSDCardContent/games/3ddemo`, not committed) for a complete runnable example.
 
+## Limits & Performance Notes
+
+All limits are per game frame unless stated otherwise. Calls that hit a cap
+return -1; budget overruns fail silently instead, so watch the symptoms.
+
+### 2D drawing budget
+
+Every 2D call a game makes (rects, circles, text, sprite blits, mode7) is
+recorded into the frame's command stream and presented at frame end:
+
+- **4096 draw commands per frame.** Commands beyond the cap are dropped
+  silently — the frame just loses the draws. The system HUD chrome records
+  into the same budget as the game.
+- The command stream also carries a byte pool (96 KB in current builds) and
+  a separate **16 KB string pool**: every DrawString copies its text, so a
+  text-heavy HUD can exhaust the string pool before the command count.
+- **200 sprite slots** back LoadBmp/LoadAnimSprite, and the system UI
+  (battery/WiFi icons) draws from the same registry. A failed load returns
+  -1 — and in strict mode it raises the FEHLER modal and halts the game, so
+  free sprites you no longer need.
+
+### 3D object caps
+
+- 32 meshes, 64 textures, 64 billboards.
+- 128 entities — pivots, cameras, lights and planes share this space; within
+  it, cameras cap at 4, lights at 8, planes at 16.
+- Per mesh: 24576 vertices (a model above that fails to load) and 8192 faces
+  (a model above that loads truncated, with a serial warning).
+- The visible world caps at **8192 triangles per frame**; faces beyond the
+  cap are not drawn.
+
+### 3D texture cache
+
+Raster reads textures through a small internal-RAM cache:
+
+- **12 slots**, each holding one texture up to **8 KB** (16-bit BMP: pixels
+  × 2 bytes — 64×64 is the ceiling). The slot map is rebuilt once per frame;
+  eviction follows decayed per-frame usage.
+- Larger textures **bypass the cache**: raster reads them straight from
+  PSRAM, which costs tens of cycles per fetch instead of one or two. Keep
+  texture-heavy meshes small or accept the slowdown.
+- More than 12 hot textures means cache misses every frame.
+- **Any sprite or texture load flushes the cache.** Load all assets during
+  game init; loading mid-play costs the current frame's cache hits.
+
+### Shading cost
+
+- VERTEXSHADING evaluates every light per vertex, HYBRIDSHADING per face
+  corner, **PERPIXELSHADING per texel** — the most expensive mode, scaling
+  with light count × screen area. GRIDSHADING evaluates lights once per
+  screen grid cell and is far cheaper; it trades precision for speed.
+- A normal map adds per-texel work on top of whichever mode runs, and must
+  match its diffuse texture's size exactly.
+
