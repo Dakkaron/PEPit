@@ -188,21 +188,21 @@ bool isTouchInZone(int32_t x, int32_t y, int32_t w, int32_t h) {
   return (tx>=x && tx<x+w && ty>=y && ty<y+h);
 }
 
-static bool touchPressedPrevTick = false;
-static bool touchedLastFrame = false;
+static bool tapConsumed = false;
 
 void updateTouchFrameState() {
-  touchedLastFrame = touchPressedPrevTick;
-  touchPressedPrevTick = touch.pressed();
+  if (!touch.pressed()) {
+    tapConsumed = false;
+  }
 }
 
 bool isTapInZone(int32_t x, int32_t y, int32_t w, int32_t h) {
-  if (touchedLastFrame) {
+  if (tapConsumed) {
     return false;
   }
   if (!isTouchInZone(x, y, w, h)) {
     return false;
   }
-  touchedLastFrame = true;
+  tapConsumed = true;
   return true;
 }
