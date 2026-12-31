@@ -54,12 +54,12 @@ static void luaFrameStart() {
 }
 
 // Times the per-frame game-script run for the engine3d "other" breakdown
-// (W3D_PART_LUA). The script is compile-cached, so this is pure VM time and
+// (W3D_PART_SCRIPT). The script is compile-cached, so this is pure VM time and
 // includes the RenderWorld call (counted separately as the engine update).
 static void runTimedGameScript(const String& path) {
   int64_t t0 = esp_timer_get_time();
   lua_dofile(path);
-  addWorld3DPartUs3D(W3D_PART_LUA, (int32_t)(esp_timer_get_time() - t0));
+  addWorld3DPartUs3D(W3D_PART_SCRIPT, (int32_t)(esp_timer_get_time() - t0));
 }
 
 RoadColors roadColors;
@@ -906,10 +906,9 @@ static int lua_wrapper_print(lua_State* luaState) {
                        // unicode table, so ¶ is used as a stand-in for € to save space.
   // The fork's write() draws at the raw cursor ignoring datum (L_BASELINE
   // nets gfxDrawString's baseline shift to zero); recordTextLines mirrors
-  // the '\n' line structure. The monster skeleton calls Print for its
-  // counters/enemy name — consecutive calls rely on the cursor advance,
-  // which approximates the per-glyph sum with the last line's textWidth;
-  // the few-px drift per call is the accepted cosmetic trade.
+  // the '\n' line structure. Consecutive Print calls rely on the cursor
+  // advance, which approximates the per-glyph sum with the last line's
+  // textWidth — a few-px drift per call is the accepted cosmetic trade.
   if (gLuaOffscreen) {
     luaPrintDrawLines(s, luaDisplay->getCursorX(), luaDisplay->getCursorY());
   } else {

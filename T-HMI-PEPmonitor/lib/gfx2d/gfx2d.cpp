@@ -624,7 +624,7 @@ inline uint32_t alphaBlendPixel(uint32_t origP, uint32_t newP, float alpha, floa
 }
 
 // One row-run of panel-order pixels, clipped with the fork's PI_CLIP
-// semantics (pushImage dest clip; datum is 0 for all game draws).
+// semantics (pushImage dest clip; datum is 0 for all sprite draws).
 void blitRunClip(Target& t, int32_t x, int32_t y, int32_t count, const uint16_t* src) {
   if ((x >= vpW(t)) || (y >= vpH(t))) return;
   int32_t skip = 0;
@@ -712,7 +712,7 @@ void gfxBlitSprite(Target& t, const Sprite& s, int32_t dstX, int32_t dstY,
 
   // Alpha path: fork drawSprite blend loop. Divergence: the fork clips
   // right/bottom only (negative dst wraps); gfx2d intersects with the clip
-  // rect so band-clipped replay (strip presenter) is safe. No game scene
+  // rect so band-clipped replay (strip presenter) is safe. No caller
   // combines alpha < 1 with off-screen dst.
   int32_t dstW = t.w;
   int32_t xs = dstX < t.cx0 ? t.cx0 : dstX;
@@ -963,9 +963,9 @@ bool gfxTextShadedBandBbox(int32_t y, int8_t shadeStrength, uint8_t size,
 
 namespace {
 
-// Fork decodeUTF8(buf, index, remaining) with _utf8 enabled — the firmware
-// AND the host shim both set _utf8 = true in the fork constructor, so
-// recorded text must decode multi-byte sequences exactly like drawString.
+// Fork decodeUTF8(buf, index, remaining) with _utf8 enabled — the fork always
+// builds with _utf8 on, so recorded text must decode multi-byte sequences
+// exactly like drawString.
 // 21-bit sequences fall back to extended ASCII (the fork's commented-out
 // branch). Truncated sequences fall back to the lead byte.
 uint16_t gfxDecodeUTF8(const char* buf, uint16_t* index, uint16_t remaining) {
@@ -1094,8 +1094,8 @@ void gfxDrawString(Target& t, const char* string, int32_t poX, int32_t poY, cons
     return;
   }
 
-  // Background fill path (fork 5916): only when fg != bg. Firmware's
-  // setTextColor(c) sets fg==bg, so games never hit this; ported for fidelity.
+  // Background fill path (fork 5916): only when fg != bg. The fork's
+  // setTextColor(c) sets fg==bg, so callers never hit this; ported for fidelity.
   if (style.color != style.bgColor) {
     int8_t xo = 0;
     cheight = (g_glyphAb + g_glyphBb) * style.size;

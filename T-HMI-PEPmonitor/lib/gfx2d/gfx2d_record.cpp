@@ -426,12 +426,12 @@ float fword(const uint8_t* p) {
 
 }  // namespace
 
-// ---- native op replay kernels (ports of the higherLevelGfxHandler renderers;
-// spec 4.6 Q4). Arithmetic mirrors the firmware line-for-line so replay is
+// ---- native op replay kernels (ports of the fork's Mode7/Race renderers;
+// spec 4.6 Q4). Arithmetic mirrors the fork line-for-line so replay is
 // pixel-identical; coords arrive band-shifted via yBase. ----
 
 // Mixed-type min/max/clamp: deduce the ternary's common type exactly like the
-// firmware's _min/_max/constrain macros (int32_t is `long` on the device
+// fork's _min/_max/constrain macros (int32_t is `long` on the device
 // toolchain but `int` on host, so a single-T template would not deduce).
 // common_type_t is that same type for arithmetic A/B; it must stay: a
 // `decltype(a > b ? a : b)` trailing return type is miscompiled by GCC
@@ -444,7 +444,7 @@ static auto tmax(A a, B b) -> std::common_type_t<A, B> { return a > b ? a : b; }
 template <typename T> static T tclamp(T v, T lo, T hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
 // doDrawMode7 port: raw per-row texture copy over the target's rows. The
-// firmware splits rows between a core-0 task and the caller via a handshake;
+// fork splits rows between a core-0 task and the caller via a handshake;
 // each row's math is independent, so sequential replay covers the identical
 // row set. The legacy sky-fill branch is commented out upstream (no-op).
 static void replayMode7(const Target& t, int32_t yBase, int32_t slot, float camX,
@@ -661,8 +661,8 @@ static void replayRaceTunnel(Target& t, int32_t yBase, float x, int32_t y,
 }
 
 // Public immediate Race renderers (recorder-off path): same kernels as
-// replay, yBase 0. Mirror gfxDrawMode7 — lets the Lua Race wrappers draw
-// through gfx2d instead of the fork's higherLevelGfxHandler renderers.
+// replay, yBase 0. Mirror gfxDrawMode7 — lets race-mode callers draw
+// through gfx2d instead of the fork's higher-level renderers.
 void gfxDrawRaceOutdoor(Target& t, float x, int32_t y, float w,
                         int32_t roadYOffset, float lastX, float lastW,
                         const Gfx2DRoadColors& colors, const Gfx2DRoadDrawFlags& flags,

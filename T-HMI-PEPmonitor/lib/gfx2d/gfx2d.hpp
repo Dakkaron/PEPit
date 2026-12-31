@@ -96,7 +96,7 @@ void gfxBlitSprite(Target& t, const Sprite& s, int32_t dstX, int32_t dstY,
 
 // ---- text (FreeFont port of the fork's GFXFF path) ----
 // Adafruit GFXfont layout — identical to the fork's Fonts/GFXFF/gfxfont.h.
-// gfxSetFreeFont accepts the firmware font objects (e.g. &Font5x7Fixed).
+// gfxSetFreeFont accepts caller-owned font objects.
 struct Gfx2DGlyph {
   uint32_t bitmapOffset;
   uint8_t width, height;
@@ -159,7 +159,8 @@ void gfxBlitSpriteTransformed(Target& t, const Sprite& s, const Gfx2DVector2D* p
 
 // ---- command recorder + replay (spec 4.6) ----
 // Command = {u8 op, u8 layer, u16 flags} + int32 payload words (floats
-// bit-cast). Strings copy into a string region (Lua strings are GC'd).
+// bit-cast). Strings copy into a string region (caller strings may be freed
+// or moved after the call returns).
 // Replay re-walks the list against a Target; the strip presenter passes a
 // band-clipped view, so replay stays deterministic per strip.
 
@@ -253,8 +254,9 @@ bool gfxRecTextShaded(Gfx2DRecorder& r, uint8_t layer, const char* str,
                       uint8_t datum);
 
 // ---- native Mode7 / Race ops (spec 4.6, Q4: ported now, no escape hatch) ----
-// Mirror the firmware RoadColors/RoadDrawFlags/RoadDimensions field-for-field;
-// gameLua copies field-by-field at record time (gfx2d stays firmware-free).
+// Field-for-field mirror structs for the caller's road-color / draw-flag /
+// road-dimension state; the caller copies into them field-by-field at record
+// time (gfx2d holds no state of its own).
 struct Gfx2DRoadColors {
   uint16_t pavementA, pavementB, embankmentA, embankmentB, grassA, grassB;
   uint16_t wallA, wallB, railA, railB, lamp, mountain, centerLine, sky;
@@ -301,8 +303,8 @@ void gfxReplay(const Gfx2DRecorder& r, Target& t, uint32_t layerMask,
                int32_t yBase = 0);
 
 // ---- app-wide recorder instance ----
-// The game framework (gameLua) records each game frame here; engine3d replays
-// the UNDER layer inside its strip loop and the OVER layer at frame present.
+// Callers record each frame here; the 3D engine replays the UNDER layer
+// inside its strip loop and the OVER layer at frame present.
 // Empty (pool == nullptr) until attached; every consumer no-ops when empty.
 Gfx2DRecorder& gfx2dAppRecorder();
 bool gfx2dAppRecorderAttach(uint32_t cmdBytes, uint32_t strBytes);

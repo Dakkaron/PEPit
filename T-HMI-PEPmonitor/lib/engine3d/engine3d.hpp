@@ -198,14 +198,14 @@ typedef struct {
   int32_t sensorUs;
   int32_t frameUs;       // wall time between end-of-frame blits
   // "other" breakdown: frame time the engine timers do not cover, split by
-  // the framework around the Lua game frame. luaUs includes the RenderWorld
-  // call (updateUs), so the pure-Lua part is luaUs - updateUs. taskUs
+  // the caller around the script frame. scriptUs includes the RenderWorld
+  // call (updateUs), so the pure-script part is scriptUs - updateUs. taskUs
   // includes sensorUs.
-  int32_t luaUs;
-  int32_t blowUs;        // updateBlowData/updateJumpData: string build + chunk eval
-  int32_t hudUs;         // framework HUD around the game draw (bars, labels)
-  int32_t sysUs;         // doSystemTasks()
-  int32_t taskUs;        // handlePhysioTask pre-draw section (task logic + sensor)
+  int32_t scriptUs;
+  int32_t blowUs;        // task-data window: string build + chunk eval
+  int32_t hudUs;         // HUD drawing around the frame (bars, labels)
+  int32_t sysUs;         // system-task processing
+  int32_t taskUs;        // pre-draw task section (task logic + sensor)
   int32_t xfUs;          // updateUs breakdown: vertex transform + lighting; on
                          // split frames this also absorbs the helper done-wait
                          // and the helper-half M2C legs
@@ -218,7 +218,7 @@ typedef struct {
   int32_t texRebuildUs;  // inside the bucketUs window: texcache rebuild
   // draw-wall breakdown (the unattributed-gap hunt): the rp hand-off cache
   // legs and the BG pre-fill that the replay/raster/present counters skip.
-  int32_t flushUs;        // game core: w3dRpFlushFrame3D/Rec C2M legs
+  int32_t flushUs;        // main core: w3dRpFlushFrame3D/Rec C2M legs
   int32_t invalUs;        // rp task: w3dRpInvalFrame3D/Rec M2C legs
   int32_t fillUs;         // both cores: BG pre-fill into the strip buffer
   int32_t texMissUs;     // texcache memcpy misses this window
@@ -238,11 +238,11 @@ void getWorld3DPerf3D(World3DPerf3D* out);
 void resetWorld3DPerf3D();
 // "other"-breakdown accumulators (see World3DPerf3D); no-ops when perf is off.
 enum World3DPerfPart3D {
-  W3D_PART_LUA = 0,  // game-script run (includes the RenderWorld/update call)
-  W3D_PART_BLOW,     // updateBlowData/updateJumpData string build + eval
-  W3D_PART_HUD,      // framework HUD around the game draw
-  W3D_PART_SYS,      // doSystemTasks()
-  W3D_PART_TASK      // handlePhysioTask pre-draw section
+  W3D_PART_SCRIPT = 0,  // script run (includes the RenderWorld/update call)
+  W3D_PART_BLOW,        // task-data string build + eval
+  W3D_PART_HUD,         // HUD drawing around the frame
+  W3D_PART_SYS,         // system-task processing
+  W3D_PART_TASK         // pre-draw task section
 };
 void addWorld3DPartUs3D(int part, int32_t us);
 // Measurement build (ENGINE3D_OVERDRAW_STATS): per-pixel count of scene-raster

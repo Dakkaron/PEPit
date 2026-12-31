@@ -72,7 +72,7 @@ typedef struct {
   float boundsRadius;
   ViewVertex3D* vs; // per-frame transform scratch
   int16_t normalTextureIndex; // raw textures3D index, -1 = none
-  // faces/uvQ were rewritten by the game core (load or reload) and the PSRAM
+  // faces/uvQ were rewritten by the main core (load or reload) and the PSRAM
   // copy is not flushed yet; the split setup pushes them out before the xf
   // helper face-passes them from its own core. Internal DRAM: both cores see
   // the flag directly.
@@ -161,7 +161,7 @@ typedef struct {
  * of scattered node tails. Indexed by TriDraw3D.shadeIdx (-1 = none);
  * per core, the shade count never exceeds the draw count, so each arena half
  * is bounded by W3D_DRAW_HALF3D. Cross-core: each core flushes its own half
- * (the game core via the rp3 legs, the helper before its done signal). */
+ * (the main core via the rp3 legs, the helper before its done signal). */
 typedef struct {
   const uint16_t* normPix;  // normal map pixels, null = constant quad normal
   int16_t hybAmb[3];        // shading 5: ambient+emissive in light units 0..255
@@ -231,7 +231,7 @@ typedef struct {
   float zLo, zHi;
 } XfHelperResult3D;
 
-/* Per-core draw-list append target: the game core appends from slot 0 up,
+/* Per-core draw-list append target: the main core appends from slot 0 up,
  * the xf helper from W3D_DRAW_HALF3D up — exclusive halves, so no append
  * ever races and no cache line is ever written by both cores. shadeIdxBase
  * keeps claimed shade slots arena-absolute for the raster consumer. */
@@ -266,7 +266,7 @@ static Plane3D planes3D[PLANE3D_LIMIT];
 
 // Wedges per LOD ring; a power of two so the wedge index wraps with a mask.
 #define PLANE3D_WEDGES 16
-// Ring budget is int8_t on Plane3D; 32 keeps headroom for dense-ground games.
+// Ring budget is int8_t on Plane3D; 32 keeps headroom for dense-ground scenes.
 #define PLANE3D_MAX_RINGS 32
 
 // Scratch/vtx allocations round up to whole 64-byte cache lines so every
@@ -289,7 +289,7 @@ static int16_t* bucketRevHeads3D = nullptr;
 static uint32_t bucketUsed3D[BUCKET3D_COUNT / 32] = {0};
 static int32_t drawCount3D = 0;
 /* Face-tail split: the draw/shade arenas halve into two line-aligned halves —
- * slots [0, W3D_DRAW_HALF3D) belong to the game core, the rest to the xf
+ * slots [0, W3D_DRAW_HALF3D) belong to the main core, the rest to the xf
  * helper. Each core appends through its own cursor (no atomics needed), and
  * the per-core D-caches never see the other's writes on a shared line: at the
  * 132 B target stride adjacent slot pairs straddle cache line boundaries, so
@@ -316,8 +316,8 @@ void setLightBlockMode3D(int w, int h, bool nmPerPixel, bool simd, bool nr2) {
   g_blkMode3D = (w == 4 && h == 4 && nmPerPixel && nr2) ? 5 : 0;
 }
 static bool world3DReady = false;
-// Slot 0 starts as an implicit camera so meshes render before the game makes
-// one; the first CreateCamera replaces it so game camera settings take effect.
+// Slot 0 starts as an implicit camera so meshes render before any camera is
+// created; the first CreateCamera replaces it so the configured camera wins.
 static bool implicitCamera3D = false;
 
 /* Public handles are kind-tagged by range (see handle bases in engine3d.hpp);
@@ -344,7 +344,7 @@ static Billboard3D* billboardFromHandle3D(int16_t handle) {
 }
 
 /* Core slot of the running executor: the w3drp helper is pinned to core 0,
- * the game loop runs on core 1, so the slot indexes the per-core raster state. */
+ * the main loop runs on core 1, so the slot indexes the per-core raster state. */
 static inline int w3dRastSlot3D() {
 #if defined(ESP32) || defined(ESP_PLATFORM)
   return xPortGetCoreID() & 1;
@@ -374,7 +374,7 @@ static uint32_t stripBG3D = 0x0000;  // logical RGB565; stored panel-ordered
  * blocks. The shared 3-buffer pool's hand-off wait (own GDMA pending while
  * the third buffer is the other core's render) is gone by construction: each
  * slot is touched by exactly one task, so the flip needs no lock. Slots
- * [0]/[1] = rp task (hw core 0), [2]/[3] = game core (hw core 1). Host: one
+ * [0]/[1] = rp task (hw core 0), [2]/[3] = main core (hw core 1). Host: one
  * buffer, synchronous present. */
 static uint16_t* stripBufs3D[4] = {nullptr, nullptr, nullptr, nullptr};
 static uint8_t nextStripBuf3D[2] = {0, 0};
@@ -561,7 +561,7 @@ static void texCacheRebuild3D() {
       continue;
     }
     if (freeSlot < 0) continue;
-    // Lazy slot memory: a game using fewer than TEXCACHE3D_SLOTS cacheable
+    // Lazy slot memory: a workload using fewer than TEXCACHE3D_SLOTS cacheable
     // textures never pays the 8 KB per unused slot (up to 96 KB internal).
     if (!texCache3D[freeSlot].iram) {
       texCache3D[freeSlot].iram = (uint16_t*)heap_caps_malloc(TEXCACHE3D_MAXBYTES, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
@@ -731,7 +731,7 @@ static inline float emissiveLight3D(int16_t entityValue, uint8_t meshValue) {
 /*
  * The S3 FPU runs add/sub/mul but has no divide or square root instruction, so
  * 1.0f/x and sqrtf() compile to library calls (__divsf3/sqrtf relocations are
- * visible in this file's firmware object) which dominated the hot loops. The
+ * visible in this file's object dump) which dominated the hot loops. The
  * bit-hack seed plus Newton iterations below keep the hot path entirely in
  * FPU instructions. The bit view uses a union pun because the memcpy idiom is
  * not equivalent on this target — Xtensa -Os emits real memcpy calls.
@@ -2219,7 +2219,7 @@ void resetWorld3D() {
 #endif
   zBufEnabled3D = true;  // spec 4.5: early-Z defaults ON, re-armed per world reset
   world3DNormalNearest3D = false;  // nm sampler bilinear default, re-armed per world reset
-  setWorld3DViewport3D(0, 0, 0, 0); // viewport is a per-game setting
+  setWorld3DViewport3D(0, 0, 0, 0); // viewport is a caller setting
   setupDefaultCamera3D();
 }
 
@@ -2362,7 +2362,7 @@ void addWorld3DSensorUs3D(int32_t us) {
 void addWorld3DPartUs3D(int part, int32_t us) {
   if (!perf3DEnabled) return;
   switch (part) {
-    case W3D_PART_LUA: perf3D.luaUs += us; break;
+    case W3D_PART_SCRIPT: perf3D.scriptUs += us; break;
     case W3D_PART_BLOW: perf3D.blowUs += us; break;
     case W3D_PART_HUD: perf3D.hudUs += us; break;
     case W3D_PART_SYS: perf3D.sysUs += us; break;
@@ -2410,7 +2410,7 @@ void reportWorld3DFrame3D(int32_t pushUs) {
   d.frames -= perf3DReportBase3D.frames;
   d.sensorUs -= perf3DReportBase3D.sensorUs;
   d.frameUs -= perf3DReportBase3D.frameUs;
-  d.luaUs -= perf3DReportBase3D.luaUs;
+  d.scriptUs -= perf3DReportBase3D.scriptUs;
   d.blowUs -= perf3DReportBase3D.blowUs;
   d.hudUs -= perf3DReportBase3D.hudUs;
   d.sysUs -= perf3DReportBase3D.sysUs;
@@ -2420,7 +2420,7 @@ void reportWorld3DFrame3D(int32_t pushUs) {
   double windowMs = (double)(now - perf3DReportMs3D + 1000) / 1000.0;
   double frameMs = d.frameUs / 1000.0 / f;
   // "other" is the part of the frame loop the engine timers do not cover:
-  // Lua VM, HUD drawing, sprite fill, sensor reads, doSystemTasks delay.
+  // script VM, HUD drawing, sprite fill, sensor reads, system-task delay.
   // push wraps draw on 3D frames (blit sync) and IS the engine cost on
   // 2D-only frames (draw stays 0), so subtract the larger, never both.
   double engMs = (d.drawUs > d.pushUs ? (double)d.drawUs : (double)d.pushUs) / 1000.0 / f;
@@ -2438,17 +2438,17 @@ void reportWorld3DFrame3D(int32_t pushUs) {
   Serial.printf("engine3d perf: draw parts: flush=%.2f inval=%.2f fill=%.2f\n",
                 d.flushUs / 1000.0 / f, d.invalUs / 1000.0 / f, d.fillUs / 1000.0 / f);
   {
-    // luaUs wraps the game-script run INCLUDING RenderWorld, while "other"
-    // excludes update — report the lua part net of update so the parts sum
+    // scriptUs wraps the script run INCLUDING RenderWorld, while "other"
+    // excludes update — report the script part net of update so the parts sum
     // against "other" (rest = leftover idle/serial/loop overhead).
-    double luaMs3D = (d.luaUs - d.updateUs) / 1000.0 / f;
+    double scriptMs3D = (d.scriptUs - d.updateUs) / 1000.0 / f;
     double blowMs3D = d.blowUs / 1000.0 / f;
     double hudMs3D = d.hudUs / 1000.0 / f, sysMs3D = d.sysUs / 1000.0 / f;
     double taskMs3D = d.taskUs / 1000.0 / f;
-    Serial.printf("engine3d perf: other parts: lua=%.2f(net of update) blow=%.2f hud=%.2f"
+    Serial.printf("engine3d perf: other parts: script=%.2f(net of update) blow=%.2f hud=%.2f"
                   " sys=%.2f task=%.2f(incl sensor) rest=%.2f\n",
-                  luaMs3D, blowMs3D, hudMs3D, sysMs3D, taskMs3D,
-                  otherMs - luaMs3D - blowMs3D - hudMs3D - sysMs3D - taskMs3D);
+                  scriptMs3D, blowMs3D, hudMs3D, sysMs3D, taskMs3D,
+                  otherMs - scriptMs3D - blowMs3D - hudMs3D - sysMs3D - taskMs3D);
   }
   Serial.printf("engine3d perf: verts=%.0f  tris=%.0f  clipped=%.0f  spans=%.0f  px=%.0f  pairs=%.0f  sensor=%.2fms  texmiss=%.0f  texbytes=%.0f  texus=%.2fms (per frame)\n",
                 d.vertsTransformed / f, d.trisSubmitted / f, d.trisClipped / f, d.spans / f, d.pixels / f,
@@ -2760,7 +2760,7 @@ static uint32_t xfEntityPass3D(int16_t ei, const XfFrameCtx3D* ctx, uint64_t* cu
 }
 
 // Builds draw records from the xf scratch slice into the caller's arena half
-// (game core or xf helper; FaceOut3D picks the half).
+// (main core or xf helper; FaceOut3D picks the half).
 static void faceEntityPass3D(int16_t ei, const XfFrameCtx3D* ctx, ViewVertex3D* vs, float* zLo, float* zHi, const FaceOut3D* out) {
   Entity3D* e = &entities3D[ei];
   if (!e->inUse || e->hidden) return;
@@ -3462,7 +3462,7 @@ static void w3dXfTaskLoop3D(void*) {
       verts += (int32_t)n;
       if (n && !xfCacheFlush3D(sc, viewVertsSpan3D(m->vertexCount), "helper scratch C2M")) { failed3D = true; break; } // leave the rest to core 1
       if (culled[ei >> 6] & (1ULL << (ei & 63))) continue;
-      // faces/uvQ are PSRAM the game core wrote at load/reload; drop this
+      // faces/uvQ are PSRAM the main core wrote at load/reload; drop this
       // core's stale copies so the face pass streams the flushed data (the
       // split setup flushes them C2M while facesDirty is set).
       if (m->faces && m->faceCount &&
@@ -3785,10 +3785,10 @@ void updateWorld3D() {
     }
   }
 
-  // Split frames append into the game-core half only; the sequential path
+  // Split frames append into the main-core half only; the sequential path
   // (and host builds, where the helper task never runs) keeps the full arena.
   w3dDrawCap3D = splitXf3D ? W3D_DRAW_HALF3D : WORLD3D_MAX_TRIANGLES;
-  FaceOut3D gameOut = {&drawCount3D, drawList3D, w3dDrawCap3D,
+  FaceOut3D mainOut = {&drawCount3D, drawList3D, w3dDrawCap3D,
                        &shadeCount3D, shade3D, 0};
   w3dHelperDraws3D = 0;
 
@@ -3810,7 +3810,7 @@ void updateWorld3D() {
       for (int16_t ei2 = 0; ei2 < ENTITY3D_LIMIT; ei2++) {
         if (!(xfClaimed3D[ei2 >> 6] & (1ULL << (ei2 & 63)))) continue;
         if (xfCulled3D[ei2 >> 6] & (1ULL << (ei2 & 63))) continue;
-        faceEntityPass3D(ei2, ctx, w3dXfScratch3D[ei2], &zLo, &zHi, &gameOut);
+        faceEntityPass3D(ei2, ctx, w3dXfScratch3D[ei2], &zLo, &zHi, &mainOut);
       }
       if (perf3DEnabled) faceSplitUs3D = (int32_t)(esp_timer_get_time() - faceT0);
     }
@@ -3881,7 +3881,7 @@ void updateWorld3D() {
         perfSub3D = esp_timer_get_time();
       }
       if (xfCulled3D[ei >> 6] & (1ULL << (ei & 63))) continue;
-      faceEntityPass3D(ei, ctx, vs, &zLo, &zHi, &gameOut);
+      faceEntityPass3D(ei, ctx, vs, &zLo, &zHi, &mainOut);
       if (perf3DEnabled) {
         perf3D.faceUs += (int32_t)(esp_timer_get_time() - perfSub3D);
         perfSub3D = esp_timer_get_time();
@@ -3927,7 +3927,7 @@ void updateWorld3D() {
   const int32_t sceneBand = BUCKET3D_COUNT - PLANE_BAND_SIZE;
   float planeBandScale = (zHiP > zLoP) ? (float)(PLANE_BAND_SIZE - 1) * fastRecip3D(zHiP - zLoP) : 0.0f;
   memset(stripChainCnt3D, 0, sizeof(stripChainCnt3D));
-  /* Two arena halves: the game core's [0, drawCount3D) and — when the
+  /* Two arena halves: the main core's [0, drawCount3D) and — when the
    * face-tail split ran — the helper's [W3D_DRAW_HALF3D, +w3dHelperDraws3D).
    * The gap between them is never referenced (chains hold real slot ids
    * only), so both ranges bucket exactly as one walk used to. */
@@ -5206,13 +5206,13 @@ static void rasterStripChains3D(int32_t strip, int slot) {
 }
 
 // Lazy strip-buffer pair (color + depth), shared by the 3D strip loop and the
-// 2D-only frame present. Display geometry is fixed per game, so first use sizes
+// 2D-only frame present. Display geometry is fixed at startup, so first use sizes
 // them; the depth buffer is optional (painter fallback), the color buffer is not.
 // The replay split may also take an alt color buffer for the core-0 helper;
 // losing it only costs the split, never the frame.
 static bool ensureStripBufs3D(int32_t w) {
 #if defined(ESP32) || defined(ESP_PLATFORM)
-  if (stripBufs3D[2] && stripBufs3D[3]) return true;  // the game-core pair is ready
+  if (stripBufs3D[2] && stripBufs3D[3]) return true;  // the main-core pair is ready
 #else
   // Host builds never allocate the replay pair, so early-out on the slot-0 +
   // zbuf trio instead — otherwise every frame re-mallocs and leaks the old ones.
@@ -5287,7 +5287,7 @@ static void warnRecorderDrops3D() {
  * UNDER replay, the strip's depth clear, the chain/bucket raster, OVER replay,
  * async present. Perf deltas land in the caller's counters, so the strip loop
  * itself never touches the shared perf3D. Note: the perf3D counters are
- * game-core-only authoritative — the helper face pass increments
+ * main-core-only authoritative — the helper face pass increments
  * trisSubmitted/trisClipped too, but those are debug-only and may lose
  * updates under contention. */
 static void drawStrip3D(int32_t strip, int slot,
@@ -5335,7 +5335,7 @@ static void drawStrip3D(int32_t strip, int slot,
 /* One strip of a recorded 2D frame: BG pre-fill (dead when a recorded BG
  * leads), the all-layers band-clipped replay, then the async present. Perf
  * deltas land in the caller's counters, so the strip loop itself never
- * touches the shared perf3D (perf3D is game-core-only authoritative; see
+ * touches the shared perf3D (perf3D is main-core-only authoritative; see
  * drawStrip3D). */
 static void replayStrip3D(int32_t strip, gfx2d::Gfx2DRecorder& rec,
                           bool bgFirst3D, int32_t* fillUs3D, int32_t* replayUs3D,
@@ -5357,7 +5357,7 @@ static void replayStrip3D(int32_t strip, gfx2d::Gfx2DRecorder& rec,
 
 #if defined(ESP32) || defined(ESP_PLATFORM)
 /* Two-core replay split: the core-0 helper renders/queues the odd strips while
- * the game core takes the even ones. The start handshake carries the frame mode
+ * the main core takes the even ones. The start handshake carries the frame mode
  * (w3dRpMode3D): 2D-only frames replay the recorder strips, 3D frames run the
  * full strip body (BG + UNDER/OVER replay + raster) on the helper side. Strips
  * are disjoint; each core renders into its OWN strip-buffer pair (select by
@@ -5366,12 +5366,12 @@ static void replayStrip3D(int32_t strip, gfx2d::Gfx2DRecorder& rec,
  * and neither core can touch a buffer the other core's GDMA reads. Depth
  * buffers stay per-core exclusive.
  *
- * The recorder pool and tracking arrays are PSRAM written by the game core
+ * The recorder pool and tracking arrays are PSRAM written by the main core
  * during record, and the 3D frames also hand over the draw list / bucket heads
  * / chain arena, so the hand-off carries the split-xf cache
  * legs: C2M flush on the writer side before the start give, M2C invalidate on
  * the helper side before its first read (plus every registered PSRAM texture
- * range, which a mid-game reload may have rewritten). M2C rejects unaligned
+ * range, which a reload may have rewritten). M2C rejects unaligned
  * ranges, so the helper's legs round outward to whole cache lines; the pad can
  * only drop this core's clean copies (every core-0 PSRAM writer flushes before
  * hand-off), costing a refetch, never data. */
@@ -5412,11 +5412,11 @@ static bool w3dRpInvalRec3D(const gfx2d::Gfx2DRecorder& rec) {
 }
 
 /* 3D-frame legs on top of the recorder pool: the draw list, bucket heads and
- * chain arena are PSRAM the game core writes in updateWorld3D and
+ * chain arena are PSRAM the main core writes in updateWorld3D and
  * buildRevAndStripChains3D before the give. With the face-tail split the
  * helper half's RECORD content was flushed C2M by the helper itself before
  * its done signal (the rp task's copies are clean-and-current) — but the
- * game core's bucket pass writes next/nextRev into the helper-half entries
+ * main core's bucket pass writes next/nextRev into the helper-half entries
  * AFTER the give, so the helper-half range needs its own C2M leg below or
  * the rp fallback would walk stale chains.
  * The chain range ends at the last strip's end offset, which is the arena total
@@ -5437,7 +5437,7 @@ static bool w3dRpFlushFrame3D(const gfx2d::Gfx2DRecorder& rec) {
 /* Texture pixels live in the textures3D registry; the internal ones the raster
  * reads straight from, the PSRAM ones the raster path refetches through the
  * shared texcache, so drop core 0's clean copies of every registered range
- * each frame (a mid-game reload can reuse a slot at the same address). */
+ * each frame (a reload can reuse a slot at the same address). */
 static bool w3dRpInvalTex3D() {
   for (int16_t i = 0; i < TEXTURE3D_LIMIT; i++) {
     const Texture3D* tex = &textures3D[i];
@@ -5498,7 +5498,7 @@ static void w3dRpTaskLoop3D(void*) {
         zTest3D[slot] = false;
       } else {
         if (perf3DEnabled) invalUs3D += (int32_t)(esp_timer_get_time() - tInv);
-        w3dRpFailed3D = 1;  // nothing rendered; the game core redoes the odd strips
+        w3dRpFailed3D = 1;  // nothing rendered; the main core redoes the odd strips
       }
     } else if (w3dRpInvalRec3D(rec)) {
       if (perf3DEnabled) invalUs3D += (int32_t)(esp_timer_get_time() - tInv);
