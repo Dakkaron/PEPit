@@ -33,7 +33,6 @@
 int pepit_compat_settimeofday(const struct timeval* tv, struct timezone* tz);
 void pepit_compat_resetClockOffset();  // test-only: back to unmodified time
 
-// ESP-IDF logging macros (log_e, log_v, etc.) — needed by EspLuaEngine
 #include "esp_log.h"
 
 // ============================================================

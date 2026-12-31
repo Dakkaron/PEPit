@@ -2,9 +2,8 @@
 
 #if defined(ESP32) || defined(ESP_PLATFORM)
 
-// Panel-present seam: lib/panel/panel.cpp provides these free functions over
-// the ESP32-S3 i80 panel DMA. gfx2d stays free of the vendored display lib —
-// the engine never sees the panel driver, only this hook.
+// gfx2d stays free of the vendored display lib — the engine never sees the
+// panel driver, only this hook.
 #include "panel.hpp"
 
 namespace gfx2d {
@@ -45,7 +44,6 @@ bool gfxBackendOverlayRect(int32_t x, int32_t y, int32_t w, int32_t h,
 
 #include <cstring>
 
-// Host panel driver (shim/sdl_panel.cpp): pixel buffer + full-frame present.
 #include "sdl_panel.hpp"
 
 namespace gfx2d {
