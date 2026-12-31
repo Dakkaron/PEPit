@@ -32,7 +32,7 @@ static void writeTouchCalibration() {
 }
 
 // Non-static: the [gfx][calibration] parity test extern-declares and drives
-// these seams (mirroring recordRotateScreenFrame).
+// these seams.
 void recordTouchCalibrationFrame(int32_t point, uint16_t textColor) {
   gfx2d::Gfx2DRecorder& rec = gfx2d::gfx2dAppRecorder();
   gfx2d::gfxRecBG(rec, gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);

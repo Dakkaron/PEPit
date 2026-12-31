@@ -122,8 +122,7 @@ static void splashDrawBmp(gfx2d::Target& t, uint16_t* pixels, int16_t w, int16_t
   gfx2d::gfxBlitSprite(t, s, 0, 0, 0x0000, 1.0f, 0, 0, -1, -1, GFX2D_TRANSP_MASK);
 }
 
-// Non-static: the [gfx][splash] test extern-declares and drives these seams
-// (mirroring recordRotateScreenFrame / recordTouchCalibrationFrame).
+// Non-static: the [gfx][splash] test extern-declares and drives these seams.
 void drawSplashGreeting() {
   uint16_t* buf = splashFrameBegin();
   if (!buf) return;
@@ -137,8 +136,8 @@ void drawSplashGreeting() {
   splashFrameEnd(buf);
 }
 
-// gfxSpriteLoadBmp's calloc would take ~150 KB internal RAM this early in
-// boot; nullptr on load failure (legacy tolerates a missing splash.bmp).
+// Pixels go to PSRAM: internal RAM is too tight this early in boot. nullptr
+// on load failure (legacy tolerates a missing splash.bmp).
 uint16_t* loadSplashBmp(int16_t* outW, int16_t* outH) {
   uint16_t* pixels = nullptr;
   if (!gfx2d::gfxLoadBmpPixels("/gfx/splash.bmp", 0, 0x0000, splashBmpAlloc,
@@ -156,8 +155,8 @@ void drawSplashBmpFrame(uint16_t* pixels, int16_t w, int16_t h) {
   splashFrameEnd(buf);
 }
 
-// Every present replaces the whole panel, so the BMP is re-blitted here to
-// stay on screen through the version delay (legacy parity).
+// Re-blit the BMP so it stays on screen through the version delay (legacy
+// parity).
 void drawSplashVersionFrame(const String& text, uint16_t textColor,
                             uint16_t* bmpPixels, int16_t bmpW, int16_t bmpH) {
   uint16_t* buf = splashFrameBegin();
