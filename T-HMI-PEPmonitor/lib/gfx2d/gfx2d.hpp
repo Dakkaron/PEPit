@@ -78,7 +78,7 @@ bool gfxLoadBmpPixels(const char* path, uint8_t options, uint16_t maskColor,
                       void* (*alloc)(size_t), uint16_t** outPixels,
                       int16_t* outW, int16_t* outH);
 
-// ---- blit (gfxHandler::drawSprite semantics) ----
+// ---- blit ----
 // Blit flags mirror gfxHandler.hpp ALIGN_*/TRANSP_MASK.
 #define GFX2D_ALIGN_H_CENTER 0x01
 #define GFX2D_ALIGN_H_RIGHT  0x02
@@ -141,7 +141,7 @@ bool gfxTextBandBbox(int32_t y, uint8_t size, uint8_t datum,
 bool gfxTextShadedBandBbox(int32_t y, int8_t shadeStrength, uint8_t size,
                            uint8_t datum, int32_t* y0, int32_t* y1);
 
-// ---- scaled / transformed blits (gfxHandler drawSpriteScaled/Transformed) ----
+// ---- scaled / transformed blits ----
 struct Gfx2DMatrix2D { float a, b, c, d; };
 struct Gfx2DVector2D { float x, y; };
 

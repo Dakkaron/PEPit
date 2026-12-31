@@ -344,7 +344,7 @@ void gfxSpriteFree(Sprite& s) {
   s = Sprite{};
 }
 
-// ---- BMP loading (port of gfxHandler loadBmpAnim/parseBitmapLine) ----
+// ---- BMP loading ----
 
 namespace {
 
@@ -625,7 +625,7 @@ void blitRunClip(Target& t, int32_t x, int32_t y, int32_t count, const uint16_t*
   if ((x >= vpW(t)) || (y >= vpH(t))) return;
   int32_t skip = 0;
   if (x < vpX(t)) { skip = vpX(t) - x; count -= skip; x = vpX(t); }
-  if (y < vpY(t)) return;  // row above the band (dh < 1 in PI_CLIP)
+  if (y < vpY(t)) return;  // row above the band
   if ((x + count) > vpW(t)) count = vpW(t) - x;
   if (count < 1) return;
   uint16_t* dst = pix(t, x, y);
@@ -728,7 +728,7 @@ void gfxBlitSprite(Target& t, const Sprite& s, int32_t dstX, int32_t dstY,
   }
 }
 
-// ---- scaled blit (port of gfxHandler::drawSpriteScaled) ----
+// ---- scaled blit ----
 
 void gfxBlitSpriteScaled(Target& t, const Sprite& s, const Gfx2DVector2D* position,
                          const Gfx2DVector2D* scale, uint32_t flags, int32_t maskColor,
@@ -802,7 +802,7 @@ void gfxBlitSpriteScaled(Target& t, const Sprite& s, const Gfx2DVector2D* positi
   }
 }
 
-// ---- transformed blit (port of gfxHandler::drawSpriteTransformed) ----
+// ---- transformed blit ----
 
 namespace {
 
