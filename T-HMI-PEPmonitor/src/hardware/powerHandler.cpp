@@ -123,10 +123,6 @@ bool isSkipSplashScreen() {
     return skipSplashScreen || reason == ESP_RST_SW || reason == ESP_RST_USB;
 }
 
-// An esptool/1200-baud flashing session leaves the USB Serial/JTAG controller
-// in a state that breaks the next deep-sleep wake: the chip sleeps but never
-// wakes until a physical reset/power cycle. Deinit the console right before
-// sleeping so deep sleep starts with the USB peripheral fully powered down.
 static void endUsbConsoleBeforeSleep() {
     Serial.flush();
     Serial.end();
