@@ -114,13 +114,13 @@ SetLightRange(lightHandle, range)       -- change reach; range 0 = infinite
 -- Shading: how light is sampled on a surface. VERTEXSHADING evaluates every
 -- light at each vertex/quad centre (the original pipeline). HYBRIDSHADING
 -- samples every light at the quad's corners and interpolates the light sum
--- across the face (Gouraud), while taking the surface normal per texel from a
+-- across the face (Gouraud), while taking the surface normal per pixel from a
 -- normal map. PERPIXELSHADING computes distance, attenuation, cone and normal
--- per texel. GRIDSHADING evaluates every light once per frame on a coarse
+-- per pixel. GRIDSHADING evaluates every light once per frame on a coarse
 -- screen-space grid (one sample per ShadingGridSize x ShadingGridSize pixel
--- block, nearest depth wins) and blends the four nearest samples per texel.
+-- block, nearest depth wins) and blends the four nearest samples per pixel.
 -- Samples measure the light as a direction field before the normal map, so a
--- map is still applied per texel on top of the blended field. Lighting detail
+-- map is still applied per pixel on top of the blended field. Lighting detail
 -- then follows screen area instead of tessellation, so meshes can be
 -- simplified without losing the light gradients. HYBRIDSHADING needs a
 -- normal map matching the diffuse texture's size; PERPIXELSHADING and
@@ -227,9 +227,9 @@ Raster reads textures through a small internal-RAM cache:
 ### Shading cost
 
 - VERTEXSHADING evaluates every light per vertex, HYBRIDSHADING per face
-  corner, **PERPIXELSHADING per texel** — the most expensive mode, scaling
+  corner, **PERPIXELSHADING per pixel** — the most expensive mode, scaling
   with light count × screen area. GRIDSHADING evaluates lights once per
   screen grid cell and is far cheaper; it trades precision for speed.
-- A normal map adds per-texel work on top of whichever mode runs, and must
-  match its diffuse texture's size exactly.
+- A normal map adds a second texture fetch per pixel on top of whichever
+  mode runs, and must match its diffuse texture's size exactly.
 

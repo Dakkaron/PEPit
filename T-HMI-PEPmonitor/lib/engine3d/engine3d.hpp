@@ -61,7 +61,7 @@
 // with no visual gain); the numbering stays stable — do not renumber.
 //  VERTEX      today's pipeline: light is evaluated per vertex/quad center.
 //  PERPIXEL    full per-pixel lighting: position, distance, cone and normal
-//              per texel; float attribute interpolation, fixed-point light
+//              per pixel; float attribute interpolation, fixed-point light
 //              sums. Textured meshes and planes only.
 #define SHADING3D_VERTEX 0
 #define SHADING3D_PERPIXEL 2
