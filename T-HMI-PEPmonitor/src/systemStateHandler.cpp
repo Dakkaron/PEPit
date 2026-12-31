@@ -3,6 +3,7 @@
 #include "hardware/powerHandler.h"
 #include "hardware/joystickHandler.h"
 #include "hardware/serialHandler.h"
+#include "hardware/touchHandler.h"
 #include "updateHandler.h"
 
 static uint32_t systemState = STATE_BOOTING;
@@ -16,6 +17,7 @@ uint32_t getSystemState() {
 }
 
 void doSystemTasks() {
+  updateTouchFrameState();
   drawSystemStats();
   buttonPwr.tick();
   buttonUsr.tick();

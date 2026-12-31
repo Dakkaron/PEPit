@@ -64,6 +64,7 @@ function Constrain(val, min, max) return 0.0; end
 
 -- Touch Input
 function IsTouchInZone(x, y, w, h) return false; end
+function IsTapInZone(x, y, w, h) return false; end
 function GetTouchX() return 0; end
 function GetTouchY() return 0; end
 function GetTouchPressure() return 0; end

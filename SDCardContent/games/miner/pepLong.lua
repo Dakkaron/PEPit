@@ -20,21 +20,21 @@ else
 end
 
 local joystickX = GetJoystickX()
-if (IsTouchInZone(0, 0, 100, 240) or joystickX<-0.8) then
+if (IsTapInZone(0, 0, 100, 240) or joystickX<-0.8) then
   if (YDigOffset == 0 and PlayerX > 0 and not IsCurrentlyTouching and StepsLeft > 0 and WorldMapArray[PlayerX-1][1] ~= 7) then
     IsCurrentlyTouching = true
     PlayerX = PlayerX - 1
     MineTile(PlayerX, 1)
     StepsLeft = StepsLeft - 1
   end
-elseif (IsTouchInZone(220, 0, 100, 240) or joystickX>0.8) then
+elseif (IsTapInZone(220, 0, 100, 240) or joystickX>0.8) then
   if (YDigOffset == 0 and PlayerX < 7 and not IsCurrentlyTouching and StepsLeft > 0 and WorldMapArray[PlayerX+1][1] ~= 7) then
     IsCurrentlyTouching = true
     PlayerX = PlayerX + 1
     MineTile(PlayerX, 1)
     StepsLeft = StepsLeft - 1
   end
-elseif (IsTouchInZone(110, 0, 40, 53)) then
+elseif (IsTapInZone(110, 0, 40, 53)) then
   if (Money >= 2 and not IsCurrentlyTouching) then
     IsCurrentlyTouching = true
     Money = Money - 2

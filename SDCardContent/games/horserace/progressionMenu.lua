@@ -17,10 +17,10 @@ if not ConfirmDialogOpen then
   MenuItems[1] = { x = 75, y = 2, w = 100, h = 28, act = function() ShopTab = 0 end }
   MenuItems[2] = { x = 185, y = 2, w = 115, h = 28, act = function() ShopTab = 1 end }
 
-  if IsTouchInZone(75, 0, 100, 30) then
+  if IsTapInZone(75, 0, 100, 30) then
     ShopTab = 0
     MenuSel = 0
-  elseif IsTouchInZone(185, 0, 115, 30) then
+  elseif IsTapInZone(185, 0, 115, 30) then
     ShopTab = 1
     MenuSel = 1
   end
@@ -40,7 +40,7 @@ SetTextSize(2)
 FillRect(240, 200, 80, 40, 0x001F)
 DrawString("Fertig", 255, 215)
 MenuItems[#MenuItems + 1] = { x = 240, y = 200, w = 80, h = 40, act = function() CloseProgressionMenu() end }
-if (IsTouchInZone(240, 200, 80, 40)) then
+if (IsTapInZone(240, 200, 80, 40)) then
   CloseProgressionMenu()
 end
 

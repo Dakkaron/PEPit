@@ -315,28 +315,22 @@ function SavePlayerHorse()
 end
 
 ShopMenuOffset = 0
-TouchBlocked = false
 function DisplayHorseShop(offset)
-  if TouchBlocked and not IsTouchInZone(0, 0, 320, 240) then
-    TouchBlocked = false
-  end
   PopulateShopHorses()
   if #ShopHorses >= 2 and ShopMenuOffset>#ShopHorses-2 then
     ShopMenuOffset = #ShopHorses-3
   end
   if ShopMenuOffset>0 then
     DrawSprite(SButtonUp, 275, 100)
-    if IsTouchInZone(275, 100, 32, 32) and not TouchBlocked then
+    if IsTapInZone(275, 100, 32, 32) then
       ShopMenuOffset = ShopMenuOffset - 1
-      TouchBlocked = true
     end
     MenuItems[#MenuItems + 1] = { x = 275, y = 100, w = 32, h = 32, act = function() ShopMenuOffset = ShopMenuOffset - 1 end }
   end
   if ShopMenuOffset<#ShopHorses-2 then
     DrawSprite(SButtonDown, 275, 150)
-    if IsTouchInZone(275, 150, 32, 32) and not TouchBlocked then
+    if IsTapInZone(275, 150, 32, 32) then
       ShopMenuOffset = ShopMenuOffset + 1
-      TouchBlocked = true
     end
     MenuItems[#MenuItems + 1] = { x = 275, y = 150, w = 32, h = 32, act = function() ShopMenuOffset = ShopMenuOffset + 1 end }
   end
@@ -370,14 +364,13 @@ function DisplayHorseShop(offset)
     if Money > shopHorse.cost then
       local idx = i + ShopMenuOffset
       local openConfirm = function()
-        TouchBlocked = true
         ConfirmDialogOpen = true
         ConfirmDialogText = "Willst du " .. shopHorse.name .. "\n\nfür €" .. shopHorse.cost .." kaufen?\n \nDein Kontostand beträgt\n€" .. Money  
         ConfirmDialogItemNr = idx
         MenuSel = 1
       end
       MenuItems[#MenuItems + 1] = { x = 10, y = yPos, w = 220, h = 60, act = openConfirm }
-      if IsTouchInZone(10, yPos, 220, 60) and not TouchBlocked then
+      if IsTapInZone(10, yPos, 220, 60) then
         openConfirm()
         break
       end
@@ -436,26 +429,21 @@ function PopulateShopItems()
 end
 
 function DisplayItemShop()
-  if TouchBlocked and not IsTouchInZone(0, 0, 320, 240) then
-    TouchBlocked = false
-  end
   PopulateShopItems()
   if #ShopItems >= 2 and ShopMenuOffset>#ShopItems-2 then
     ShopMenuOffset = #ShopItems-3
   end
   if ShopMenuOffset>0 then
     DrawSprite(SButtonUp, 275, 100)
-    if IsTouchInZone(275, 100, 32, 32) and not TouchBlocked then
+    if IsTapInZone(275, 100, 32, 32) then
       ShopMenuOffset = ShopMenuOffset - 1
-      TouchBlocked = true
     end
     MenuItems[#MenuItems + 1] = { x = 275, y = 100, w = 32, h = 32, act = function() ShopMenuOffset = ShopMenuOffset - 1 end }
   end
   if ShopMenuOffset<#ShopItems-2 then
     DrawSprite(SButtonDown, 275, 150)
-    if IsTouchInZone(275, 150, 32, 32) and not TouchBlocked then
+    if IsTapInZone(275, 150, 32, 32) then
       ShopMenuOffset = ShopMenuOffset + 1
-      TouchBlocked = true
     end
     MenuItems[#MenuItems + 1] = { x = 275, y = 150, w = 32, h = 32, act = function() ShopMenuOffset = ShopMenuOffset + 1 end }
   end
@@ -499,24 +487,22 @@ function DisplayItemShop()
           PlayerHorse.helmet = shopItem.color
           PrefsSetInt("hhelmet", shopItem.color)
         end
-        TouchBlocked = true
       end
       MenuItems[#MenuItems + 1] = { x = 10, y = yPos, w = 220, h = 60, act = equip }
-      if IsTouchInZone(10, yPos, 220, 60) and not TouchBlocked then
+      if IsTapInZone(10, yPos, 220, 60) then
         equip()
         break
       end
     elseif not isOwned and Money > shopItem.cost then
       local idx = i + ShopMenuOffset
       local openConfirm = function()
-        TouchBlocked = true
         ConfirmDialogOpen = true
         ConfirmDialogText = "Willst du " .. shopItem.name .. "\n\nfür €" .. shopItem.cost .." kaufen?\n \nDein Kontostand beträgt\n€" .. Money  
         ConfirmDialogItemNr = idx
         MenuSel = 1
       end
       MenuItems[#MenuItems + 1] = { x = 10, y = yPos, w = 220, h = 60, act = openConfirm }
-      if IsTouchInZone(10, yPos, 220, 60) and not TouchBlocked then
+      if IsTapInZone(10, yPos, 220, 60) then
         openConfirm()
         break
       end
@@ -525,9 +511,6 @@ function DisplayItemShop()
 end
 
 function DisplayConfirmDialog()
-  if TouchBlocked and not IsTouchInZone(0, 0, 320, 240) then
-    TouchBlocked = false
-  end
   FillRect(30, 30, 260, 160, 0x94b2)
   DrawString(ConfirmDialogItemNr, 40, 200)
   SetTextSize(2)
@@ -567,20 +550,18 @@ function DisplayConfirmDialog()
       table.remove(ShopHorses, #ShopHorses)
     end
     ConfirmDialogOpen = false
-    TouchBlocked = true
     if ShopMenuOffset > 0 then
       ShopMenuOffset = ShopMenuOffset - 1
     end
   end
   local no = function()
     ConfirmDialogOpen = false
-    TouchBlocked = true
   end
   MenuItems[#MenuItems + 1] = { x = 40, y = 145, w = 100, h = 40, act = yes }
   MenuItems[#MenuItems + 1] = { x = 180, y = 145, w = 100, h = 40, act = no }
-  if not TouchBlocked and IsTouchInZone(40, 145, 100, 40) then
+  if IsTapInZone(40, 145, 100, 40) then
     yes()
-  elseif not TouchBlocked and IsTouchInZone(180, 145, 100, 40) then
+  elseif IsTapInZone(180, 145, 100, 40) then
     no()
   end
 end

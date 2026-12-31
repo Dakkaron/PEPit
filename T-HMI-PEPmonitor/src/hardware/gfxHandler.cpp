@@ -369,25 +369,25 @@ static int16_t checkSelectionPageSelection(uint16_t startNr, uint16_t nr, bool d
   int32_t rows = nr>4 ? 2 : 1;
   int32_t cWidth = (290 - 10*columns) / columns;
   int32_t cHeight = rows==1 ? 200 : 95; 
-  if (progressMenuIcon && isTouchInZone(SCREEN_WIDTH - 32, 0, 32, 32)) {
+  if (progressMenuIcon && isTapInZone(SCREEN_WIDTH - 32, 0, 32, 32)) {
     return PROGRESS_MENU_SELECTION_ID;
   }
-  if (progressMenuIcon && isTouchInZone(SCREEN_WIDTH - 80, 0, 32, 32)) {
+  if (progressMenuIcon && isTapInZone(SCREEN_WIDTH - 80, 0, 32, 32)) {
     return EXECUTION_LIST_SELECTION_ID;
   }
-  if (systemupdateAvailable==FIRMWARE_UPDATE_AVAILABLE && isTouchInZone(SCREEN_WIDTH - 32, SCREEN_HEIGHT - 32, 32, 32)) {
+  if (systemupdateAvailable==FIRMWARE_UPDATE_AVAILABLE && isTapInZone(SCREEN_WIDTH - 32, SCREEN_HEIGHT - 32, 32, 32)) {
     Serial.println("System update selected");
     return SYSTEM_UPDATE_SELECTION_ID;
   }
-  if (drawLeftArrow && isTouchInZone(0, SCREEN_HEIGHT/2, 32, 32)) {
+  if (drawLeftArrow && isTapInZone(0, SCREEN_HEIGHT/2, 32, 32)) {
     return PREV_PAGE_SELECTION_ID;
   }
-  if (drawRightArrow && isTouchInZone(SCREEN_WIDTH - 32, SCREEN_HEIGHT/2, 32, 32)) {
+  if (drawRightArrow && isTapInZone(SCREEN_WIDTH - 32, SCREEN_HEIGHT/2, 32, 32)) {
     return NEXT_PAGE_SELECTION_ID;
   }
   for (uint32_t c = 0; c<columns; c++) {
     for (uint32_t r = 0; r<rows; r++) {
-      if (c + r*columns < nr && isTouchInZone(20 + c*(cWidth + 10), 30 + r*(cHeight+10), cWidth, cHeight)) {
+      if (c + r*columns < nr && isTapInZone(20 + c*(cWidth + 10), 30 + r*(cHeight+10), cWidth, cHeight)) {
         return startNr + c + r*columns;
       }
     }
@@ -484,7 +484,6 @@ int16_t displayGameSelection(GfxContext* display, uint16_t nr, uint32_t required
   boolean joystickClickUnlocked = false;
   int32_t joystickSelection = isJoystickPresent() ? 0 : -1;
   uint32_t numberOfClicksOnBattery = 0;
-  boolean touched = false;
 
   initSelectionMetadata(nr, requiredTaskTypes, errorMessage);
 
@@ -522,16 +521,13 @@ int16_t displayGameSelection(GfxContext* display, uint16_t nr, uint32_t required
     if (millis()>GAME_SELECTION_POWEROFF_TIMEOUT) {
       power_off();
     }
-    if (!touched && isTouchInZone(0,0,32,20)) {
+    if (isTapInZone(0,0,32,20)) {
       Serial.printf("Clicked on battery %i times\n", numberOfClicksOnBattery);
       numberOfClicksOnBattery++;
-      touched = true;
       if (numberOfClicksOnBattery >= 5) {
         Serial.println("Starting hidden game.");
         return HIDDEN_GAME_ID;
       }
-    } else if (touched && !isTouchInZone(0,0,320,240)) {
-      touched = false;
     }
     if (selection == PREV_PAGE_SELECTION_ID) {
       startNr = _max(0, (int32_t)startNr-8);
@@ -810,11 +806,11 @@ bool displayGameDescription(GfxContext* display, String gamePath) {
     if (touchArmed && touch.pressed()) {
       int32_t tx = touch.X();
       int32_t ty = touch.Y();
-      if (isTouchInZone(DESCRIPTION_CANCEL_X, DESCRIPTION_BUTTON_Y, DESCRIPTION_CANCEL_WIDTH, DESCRIPTION_BUTTON_HEIGHT)) {
+      if (isTapInZone(DESCRIPTION_CANCEL_X, DESCRIPTION_BUTTON_Y, DESCRIPTION_CANCEL_WIDTH, DESCRIPTION_BUTTON_HEIGHT)) {
         display->setTextDatum(textDatumBak);
         return false;
       }
-      if (isTouchInZone(DESCRIPTION_PLAY_X, DESCRIPTION_BUTTON_Y, DESCRIPTION_PLAY_WIDTH, DESCRIPTION_BUTTON_HEIGHT)) {
+      if (isTapInZone(DESCRIPTION_PLAY_X, DESCRIPTION_BUTTON_Y, DESCRIPTION_PLAY_WIDTH, DESCRIPTION_BUTTON_HEIGHT)) {
         display->setTextDatum(textDatumBak);
         return true;
       }
@@ -1156,7 +1152,6 @@ void displayFullscreenMessage(String message, uint8_t textSize) {
   gfx2d::gfxRecorderReset(rec);
 }
 
-static bool touchPressed = false;
 void displayDigitSelector(int32_t* digit, int32_t min, int32_t max, uint32_t digits, int32_t x, int32_t y) {
   *digit = _max(_min(*digit, max), min);
   String digitString = String(*digit);
@@ -1172,17 +1167,15 @@ void displayDigitSelector(int32_t* digit, int32_t min, int32_t max, uint32_t dig
   if (*digit < max) {
     gfx2d::gfxRecTriangle(rec, gfx2d::GFX2D_LAYER_UNDER, x, y-5, x+25, y-35, x+50, y-5, COLOR_BUTTON_PRIMARY_FRAME);
     gfx2d::gfxRecTriangle(rec, gfx2d::GFX2D_LAYER_UNDER, x+4, y-7, x+25, y-32, x+46, y-7, COLOR_BUTTON_PRIMARY);
-    if (!touchPressed && isTouchInZone(x, y-35, 50, 25)) {
+    if (isTapInZone(x, y-35, 50, 25)) {
       (*digit)++;
-      touchPressed = true;
     }
   }
   if (*digit > min) {
     gfx2d::gfxRecTriangle(rec, gfx2d::GFX2D_LAYER_UNDER, x, y+55, x+25, y+80, x+50, y+55, COLOR_BUTTON_PRIMARY_FRAME);
     gfx2d::gfxRecTriangle(rec, gfx2d::GFX2D_LAYER_UNDER, x+4, y+57, x+25, y+78, x+46, y+57, COLOR_BUTTON_PRIMARY);
-    if (!touchPressed && isTouchInZone(x, y+55, 50, 25)) {
+    if (isTapInZone(x, y+55, 50, 25)) {
       (*digit)--;
-      touchPressed = true;
     }
   }
 }
@@ -1245,10 +1238,8 @@ void displayDateTimeSelection() {
     gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "OK", 160, 212,
                       gfxContext.textcolor, gfxContext.textsize, gfxContext.textdatum);
     
-    if (isTouchInZone(120, 200, 80, 40)) {
+    if (isTapInZone(120, 200, 80, 40)) {
       break;
-    } else if (!isTouchInZone(0, 0, 320, 240)) {
-      touchPressed = false;
     }
     
     presentRecordedFrame3D();

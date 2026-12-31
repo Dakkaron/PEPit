@@ -588,13 +588,13 @@ static void drawFinished() {
       doSystemTasks();
       presentRecordedFrame3D();
       if (showModal) {
-        isUpdateStarted = isTouchInZone(60, 110, 200, 45);
-        if (isTouchInZone(60, 160, 200, 45)) {
+        isUpdateStarted = isTapInZone(60, 110, 200, 45);
+        if (isTapInZone(60, 160, 200, 45)) {
           panelFillScreen(TFT_BLACK);
           deepSleepReset();
         }
       } else if (!updateAvailable) {
-        if (isTouchInZone(60, 160, 200, 45) || getJoystickButton()) {
+        if (isTapInZone(60, 160, 200, 45) || getJoystickButton()) {
           panelFillScreen(TFT_BLACK);
           deepSleepReset();
         }
@@ -676,7 +676,7 @@ void displayPhysioRotateScreen() {
   // at entry still sees the task-change frame (the loop body may never run).
   recordRotateScreenFrame(displayOkButtonMs, okButtonVisible, millis(), rotateImageSlot, imageReady, changeMessage, textColor);
   presentRecordedFrame3D();
-  while (!isTouchInZone(230, 170, 80, 60) && (joystickLocked || !getJoystickButton())) {
+  while (!isTapInZone(230, 170, 80, 60) && (joystickLocked || !getJoystickButton())) {
     if (joystickLocked && !getJoystickButton()) {
       joystickLocked = false;
     }
@@ -715,7 +715,6 @@ inline static bool isPepTask() {
 
 void handlePhysioTask() {
   static uint32_t taskFinishedTimeout = 0;
-  static bool touchBlocked = false;
   int64_t taskT0 = esp_timer_get_time();
   lastMs = blowData.ms;
   blowData.ms = millis();
@@ -821,7 +820,7 @@ void handlePhysioTask() {
     }
     // Check for task end on inhalation tasks
     if (blowData.blowCount >= blowData.totalBlowCount) {
-      if (isTouchInZone(240, 210, 80, 30)) {
+      if (isTapInZone(240, 210, 80, 30)) {
         taskFinishedTimeout = blowData.ms;
         panelInvert(0);
       } else if ((isInhalationTask() || isInhalationPEPTask()) && !blowData.currentlyBlowing && blowData.ms-getLastBlowEvent() > INHALATION_TASK_END_TIMEOUT && taskFinishedTimeout==0) {
@@ -833,11 +832,9 @@ void handlePhysioTask() {
         panelInvert(0);
       }
     }
-    if (systemConfig.manometerMode && !touchBlocked && isTouchInZone(240, 210, 80, 30)) {
-      if (isTouchInZone(240, 210, 80, 30)) {
-        taskFinishedTimeout = blowData.ms;
-        panelInvert(0);
-      }
+    if (systemConfig.manometerMode && isTapInZone(240, 210, 80, 30)) {
+      taskFinishedTimeout = blowData.ms;
+      panelInvert(0);
     }
     blowData.peakPressure = _max(blowData.peakPressure, blowData.pressure);
     if (taskFinishedTimeout!=0 && blowData.ms > taskFinishedTimeout) {
@@ -883,8 +880,5 @@ void handlePhysioTask() {
     drawInhalationDisplay();
   } else if (isTrampolineTask()) {
     drawTrampolineDisplay();
-  }
-  if (!isTouchInZone(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT)) {
-    touchBlocked = false;
   }
 }

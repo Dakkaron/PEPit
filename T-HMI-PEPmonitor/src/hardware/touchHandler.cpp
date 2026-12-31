@@ -187,3 +187,18 @@ bool isTouchInZone(int32_t x, int32_t y, int32_t w, int32_t h) {
   Serial.println(tz);*/
   return (tx>=x && tx<x+w && ty>=y && ty<y+h);
 }
+
+static bool touchPressedPrevTick = false;
+static bool touchedLastFrame = false;
+
+void updateTouchFrameState() {
+  touchedLastFrame = touchPressedPrevTick;
+  touchPressedPrevTick = touch.pressed();
+}
+
+bool isTapInZone(int32_t x, int32_t y, int32_t w, int32_t h) {
+  if (touchedLastFrame) {
+    return false;
+  }
+  return isTouchInZone(x, y, w, h);
+}

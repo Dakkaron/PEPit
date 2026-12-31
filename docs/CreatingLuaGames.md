@@ -248,7 +248,8 @@ Structure (soccer):
 
 Input APIs used: `GetJoystickXY()` (normalized axes; soccer applies a
 0.12 dead zone), `IsTouchInZone(x,y,w,h)` / `GetTouchX()` / `GetTouchY()`
-(drag-aim), `Constrain(val,min,max)`. Full list in
+(drag-aim), `IsTapInZone(x,y,w,h)` (buttons/menu taps — fires once per
+touch), `Constrain(val,min,max)`. Full list in
 [lua/functions.md](lua/functions.md).
 
 Persistence: `PrefsSetInt/GetInt/SetString/...` are namespaced by the
@@ -258,9 +259,11 @@ writes `goals`/`saves` in `end.lua`.
 ### `progressionMenu.lua` and `end.lua`
 
 - `progressionMenu.lua` runs every frame while the menu is open (`Ms` is
-  injected, blow variables are **not**). Soccer shows the score recap and a
-  "Fertig" button (`IsTouchInZone` → `CloseProgressionMenu()`), the same
-  pattern as the plane game.
+  injected, blow variables are **not**). Games with a progression menu (e.g.
+  plane, miner) show their recap/shop plus a "Fertig" button (`IsTapInZone`
+  → `CloseProgressionMenu()` — true only on the first frame of a touch, so
+  the action fires exactly once per tap; `IsTouchInZone` stays for
+  continuous input like drag-aim). Soccer has no progression menu.
 - `end.lua` runs once when the game ends. Just save state here; **do not**
   free sprites or clean up — the whole Lua engine is torn down afterwards.
 

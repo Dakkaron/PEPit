@@ -1152,6 +1152,24 @@ Checks whether the current touch position lies inside a rectangular zone.
 
 **Returns:** boolean — `true` if the touch is inside the zone.
 
+### `IsTapInZone(x, y, w, h)`
+Like `IsTouchInZone`, but returns `true` only on the **first frame** of a new touch inside the
+zone: `false` while the finger stays held, and re-armed one frame after release. Same
+screen-coordinate rect on the 320x240 display.
+
+| Param | Type   | Description              |
+|-------|--------|--------------------------|
+| `x`   | number | Zone top-left X          |
+| `y`   | number | Zone top-left Y          |
+| `w`   | number | Zone width               |
+| `h`   | number | Zone height              |
+
+**Returns:** boolean — `true` only on the first frame of a new touch inside the zone.
+
+Use it for buttons, menu items, tabs, and toggles — one action per tap, no manual
+edge-detection latch needed. Use `IsTouchInZone` for continuous input (steering,
+drag-to-scroll, aiming, press-and-hold feedback).
+
 ### `GetTouchX()`
 **Returns:** current touch X position (int).
 

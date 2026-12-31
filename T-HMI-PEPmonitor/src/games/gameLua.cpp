@@ -1038,6 +1038,16 @@ static int lua_wrapper_isTouchInZone(lua_State* luaState) {
   return 1;
 }
 
+static int lua_wrapper_isTapInZone(lua_State* luaState) {
+  int16_t x = luaL_checknumber(luaState, 1);
+  int16_t y = luaL_checknumber(luaState, 2);
+  int16_t w = luaL_checknumber(luaState, 3);
+  int16_t h = luaL_checknumber(luaState, 4);
+  bool result = isTapInZone(x, y, w, h);
+  lua_pushboolean(luaState, result);
+  return 1;
+}
+
 static int lua_wrapper_getTouchX(lua_State* luaState) {
   lua_pushinteger(luaState, touch.X());
   return 1;
@@ -1681,6 +1691,7 @@ void initLua() {
   lua_register(luaState, "CloseWinScreen", (lua_CFunction) &lua_wrapper_closeWinScreen);
   lua_register(luaState, "Constrain", (lua_CFunction) &lua_wrapper_constrain);
   lua_register(luaState, "IsTouchInZone", (lua_CFunction) &lua_wrapper_isTouchInZone);
+  lua_register(luaState, "IsTapInZone", (lua_CFunction) &lua_wrapper_isTapInZone);
   lua_register(luaState, "GetTouchX", (lua_CFunction) &lua_wrapper_getTouchX);
   lua_register(luaState, "GetTouchY", (lua_CFunction) &lua_wrapper_getTouchY);
   lua_register(luaState, "GetFreeRAM", (lua_CFunction) &lua_wrapper_getFreeRAM);

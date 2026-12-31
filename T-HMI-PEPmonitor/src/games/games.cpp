@@ -173,7 +173,7 @@ bool displayExecutionList(GfxContext* display, char* executionLog, String* error
     gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_UNDER, 240, 200, 100, 40, 0x001F);
     gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "Zurück", 250, 215, gfxContext.textcolor, gfxContext.textsize, gfxContext.textdatum);
     gfxContext.setTextSize(1);
-    if (isTouchInZone(240, 200, 100, 40)) {
+    if (isTapInZone(240, 200, 100, 40)) {
       deepSleepReset();
     }
     return true;
@@ -256,9 +256,9 @@ bool displayExecutionList(GfxContext* display, char* executionLog, String* error
   if (execArrowGfxSlot[1] >= 0) {
     gfx2d::gfxRecBlit(rec, gfx2d::GFX2D_LAYER_UNDER, execArrowGfxSlot[1], 280, 158, 0xf81f, 1.0f, 0, 0, -1, -1, GFX2D_TRANSP_MASK);
   }
-  if (skipLines > 0 && isTouchInZone(280, 40, 32, 32)) {
+  if (skipLines > 0 && isTapInZone(280, 40, 32, 32)) {
     skipLines--;
-  } else if (skipLines < totalLineCount - EXECUTION_LOG_MAX_LINES && isTouchInZone(280, 158, 32, 32)) {
+  } else if (skipLines < totalLineCount - EXECUTION_LOG_MAX_LINES && isTapInZone(280, 158, 32, 32)) {
     skipLines++;
   }
   uint32_t scrollBarHeight = (160*EXECUTION_LOG_MAX_LINES)/totalLineCount;
@@ -269,7 +269,7 @@ bool displayExecutionList(GfxContext* display, char* executionLog, String* error
   gfx2d::gfxRecFillRect(rec, gfx2d::GFX2D_LAYER_UNDER, 240, 200, 100, 40, 0x001F);
   gfx2d::gfxRecText(rec, gfx2d::GFX2D_LAYER_UNDER, "Zurück", 250, 215, gfxContext.textcolor, gfxContext.textsize, gfxContext.textdatum);
   gfxContext.setTextSize(1);
-  if (isTouchInZone(240, 200, 100, 40)) {
+  if (isTapInZone(240, 200, 100, 40)) {
     deepSleepReset();
   }
   return true;

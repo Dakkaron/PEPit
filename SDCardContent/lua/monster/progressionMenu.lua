@@ -153,31 +153,25 @@ if joyBtn and not DexJoyWasPressed then
 end
 DexJoyWasPressed = joyBtn
 
-local down = IsTouchInZone(0, 0, 320, 240)
-local freshTap = down and not DexWasTouched
-DexWasTouched = down
-
-if freshTap then
-  local tapped = -1
-  if IsTouchInZone(BACK_X, BTN_Y, 60, 40) then
-    tapped = BTN_BACK
-  elseif IsTouchInZone(FWD_X, BTN_Y, 60, 40) then
-    tapped = BTN_FWD
-  elseif IsTouchInZone(DONE_X, BTN_Y, 75, 40) then
-    tapped = BTN_DONE
-  else
-    for k = 0, PAGE_SIZE - 1 do
-      local col = k % COLS
-      local row = math.floor(k / COLS)
-      if IsTouchInZone(GRID_X + col * CELL_W, GRID_Y + row * CELL_H, CELL_W - 1, 44) then
-        tapped = k
-        break
-      end
+local tapped = -1
+if IsTapInZone(BACK_X, BTN_Y, 60, 40) then
+  tapped = BTN_BACK
+elseif IsTapInZone(FWD_X, BTN_Y, 60, 40) then
+  tapped = BTN_FWD
+elseif IsTapInZone(DONE_X, BTN_Y, 75, 40) then
+  tapped = BTN_DONE
+else
+  for k = 0, PAGE_SIZE - 1 do
+    local col = k % COLS
+    local row = math.floor(k / COLS)
+    if IsTapInZone(GRID_X + col * CELL_W, GRID_Y + row * CELL_H, CELL_W - 1, 44) then
+      tapped = k
+      break
     end
   end
-  if tapped >= 0 then
-    DexSel = tapped
-    SerialPrintln("Dex cursor touch -> " .. tapped)
-    ActivateSelection(tapped)
-  end
+end
+if tapped >= 0 then
+  DexSel = tapped
+  SerialPrintln("Dex cursor touch -> " .. tapped)
+  ActivateSelection(tapped)
 end

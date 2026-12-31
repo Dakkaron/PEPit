@@ -427,7 +427,6 @@ local function ShortFlow()
     if EvolutionTarget > 0 and enemyCan then
       CatchState = "select"
       SerialPrintln("Selection start")
-      SelectArmed = false
     elseif EvolutionTarget > 0 then
       ModeEvolution = true
       FinalizeCatchChoice()
@@ -442,15 +441,11 @@ local function ShortFlow()
 
   if CatchState == "select" and rep < total then
     DrawSelect()
-    if not SelectArmed then
-      if not IsTouchInZone(0, 0, 320, 240) then SelectArmed = true end
-      return
-    end
-    if IsTouchInZone(15, 55, 130, 130) then
+    if IsTapInZone(15, 55, 130, 130) then
       SerialPrintln("Selection Evolution")
       ModeEvolution = true
       FinalizeCatchChoice()
-    elseif IsTouchInZone(145, 55, 130, 130) then
+    elseif IsTapInZone(145, 55, 130, 130) then
       SerialPrintln("Selection Catch")
       ModeEvolution = false
       FinalizeCatchChoice()

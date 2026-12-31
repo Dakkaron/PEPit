@@ -139,10 +139,8 @@ function ProgInit(catalog)
   ProgConfirmTrack = nil
   ProgConfirmGroup = nil
   ProgItems = {}
-  ProgTouch = {}
   ProgNavMoved = false
   ProgJoyWas = false
-  ProgLock = false
   ProgArmed = false
 end
 
@@ -276,20 +274,13 @@ end
 
 function ProgRegister(id, x, y, w, h, act)
   table.insert(ProgItems, { id = id, x = x, y = y, w = w, h = h, act = act })
-  local touched = IsTouchInZone(x, y, w, h)
-  if touched then
-    if ProgArmed and not ProgTouch[id] and not ProgLock then
-      ProgTouch[id] = true
-      act()
-    end
-  else
-    ProgTouch[id] = false
+  if IsTapInZone(x, y, w, h) then
+    act()
   end
 end
 
 function ProgOpenConfirm(kind, obj, idx)
   ProgConfirm = true
-  ProgLock = true
   ProgConfirmKind = kind
   ProgConfirmIdx = idx
   ProgSel = 0
@@ -352,7 +343,6 @@ function ProgDrawConfirm()
   ProgCenter("Kaufen", 225, 157, 2)
   ProgRegister("no", 40, 145, 110, 40, function()
     ProgConfirm = false
-    ProgLock = true
   end)
   if afford then
     ProgRegister("yes", 170, 145, 110, 40, function()
@@ -362,7 +352,6 @@ function ProgDrawConfirm()
         ProgBuyGroup(ProgConfirmGroup, ProgConfirmIdx)
       end
       ProgConfirm = false
-      ProgLock = true
     end)
   end
 end
@@ -519,7 +508,6 @@ function ProgDraw()
   FillRect(0, 0, 320, 240, C_BG)
   ProgTick()
   local anyTouch = IsTouchInZone(0, 0, 320, 240)
-  if not anyTouch then ProgLock = false end
   if not anyTouch and not GetJoystickButton() then ProgArmed = true end
 
   local tabs = ProgCatalog.tabs or {}

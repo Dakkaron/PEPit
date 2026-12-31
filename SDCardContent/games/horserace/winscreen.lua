@@ -46,7 +46,7 @@ if WinScreenPage == 0 then
   SetTextSize(2)
   FillRect(240, 210, 80, 30, 0x001F)
   DrawString("Fertig", 308, 218)
-  if (IsTouchInZone(260, 210, 60, 30)) then
+  if (IsTapInZone(260, 210, 60, 30)) then
     WinScreenPage = 1
     CloseWinScreen()
   end
