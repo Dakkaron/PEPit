@@ -72,8 +72,6 @@ uint32_t runProfileSelection() {
     if (selectedProfileId == PROGRESS_MENU_SELECTION_ID) {
       runGameSelection(REQUIRED_TASK_TYPE_PROGRESSION_MENU, false);
       uint32_t ms = millis();
-      // Recorder-only progression menu: the Lua script records its frame,
-      // chrome records OVER, and the frame strip-presents.
       gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
       while (displayProgressionMenu(&gfxContext, &errorMessage)) {
         checkFailWithMessage(errorMessage);
@@ -288,9 +286,7 @@ void drawManometerModeDisplay() {
   gfx2d::gfxRecorderReset(gfx2d::gfx2dAppRecorder());
 }
 
-// Whole-frame recorder path: the game records its 2D ops, the HUD + chrome
-// record OVER, and blitWorld3DFrame3D composites + presents the frame at
-// the end. The frame clear is the per-strip BG fill, so no separate frame
+// The frame clear is the per-strip BG fill, so no separate frame
 // fill happens here.
 void drawInhalationDisplay() {
   gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
@@ -502,8 +498,6 @@ static void drawFinished() {
     Serial.print("##### start displaying win screen: ");
     Serial.println(millis());
     {
-      // Recorder-only win-screen loop (mirrors the progression menu): the
-      // script records UNDER, chrome records OVER, frame strip-presents.
       // Chrome is drawn before the present (the original presented it a frame
       // late; the static frame is unchanged).
       gfx2d::gfx2dAppRecorderAttach(96 * 1024, 16 * 1024);
@@ -527,10 +521,6 @@ static void drawFinished() {
       Serial.println("Win screen path: "+winScreenPath);
       checkFailWithMessage(errorMessage);
     }
-    // Recorder-driven win screen: the win image is redrawn as part of every
-    // whole recorded frame (gfx2d blit UNDER + chrome/modal/button OVER ->
-    // presentRecordedFrame3D). Win image + update icon are gfx2d sprites
-    // with a 0x0000 transparency key.
     static int winImageSlot = -1;
     static int updateIconSlot = -1;
     // One-shot at this site: drawFinished runs once per boot and the loads
@@ -687,8 +677,6 @@ void displayPhysioRotateScreen() {
     vTaskDelay(1); // watchdog
   }
 
-  // An empty list presents nothing (presentRecordedFrame3D no-ops on
-  // cmdCount == 0); a recorded BG is the black present.
   gfx2d::gfxRecBG(gfx2d::gfx2dAppRecorder(), gfx2d::GFX2D_LAYER_UNDER, TFT_BLACK);
   presentRecordedFrame3D();
   delay(200);
@@ -769,7 +757,7 @@ void handlePhysioTask() {
       blowData.minPressure = 100*profileData.taskMinStrength[currentTask]/profileData.taskTargetStrength[currentTask];
       blowData.negativePressure = profileData.taskNegativeStrength[currentTask];
       blowData.targetDurationMs = profileData.taskTime[currentTask];
-    } else { // InhalationPEP task acting in PEP mode
+    } else {
       blowData.targetPressure = profileData.taskTargetStrength2[currentTask];
       blowData.minPressure = 100*profileData.taskMinStrength2[currentTask]/profileData.taskTargetStrength2[currentTask];
       blowData.negativePressure = profileData.taskNegativeStrength2[currentTask];
@@ -809,7 +797,6 @@ void handlePhysioTask() {
         Serial.println(blowData.blowEndMs);
         Serial.print(F(" Target Duration: "));
         Serial.println(blowData.targetDurationMs);
-        // Check for task end on PEP tasks
         if (!systemConfig.manometerMode && isPepTask() && taskFinishedTimeout==0 && blowData.blowCount >= blowData.totalBlowCount) {
           taskFinishedTimeout = blowData.ms + 2000;
         }
@@ -818,7 +805,6 @@ void handlePhysioTask() {
         blowData.lastBlowStatus = LAST_BLOW_FAILED;
       }
     }
-    // Check for task end on inhalation tasks
     if (blowData.blowCount >= blowData.totalBlowCount) {
       if (isTapInZone(240, 210, 80, 30)) {
         taskFinishedTimeout = blowData.ms;
