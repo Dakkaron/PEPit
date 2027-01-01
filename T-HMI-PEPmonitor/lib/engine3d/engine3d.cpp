@@ -4073,7 +4073,7 @@ struct BlkCtx5 {
   int32_t texW, texH, texMask;
   bool keyed;
   int32_t key;
-  int32_t syStart, syEnd, syMid, y0, y1;
+  int32_t syStart, syEnd, y0, y1;
   int32_t x0, x1;
   float fAx, fBx, fCx;
   float u0, v0, w0, u1, v1, w1;
@@ -4214,7 +4214,7 @@ static __attribute__((noinline)) void fillBlock4x4PosNr2(const BlkCtx5& c) {
   const int32_t texW = c.texW, texH = c.texH, texMask = c.texMask;
   const bool keyed = c.keyed;
   const int32_t key = c.key;
-  const int32_t syStart = c.syStart, syEnd = c.syEnd, syMid = c.syMid, y0 = c.y0, y1 = c.y1;
+  const int32_t syStart = c.syStart, syEnd = c.syEnd, y0 = c.y0, y1 = c.y1;
   const int32_t x0 = c.x0, x1 = c.x1;
   const float fAx = c.fAx, fBx = c.fBx, fCx = c.fCx;
   const float u0 = c.u0, v0 = c.v0, w0 = c.w0, u1 = c.u1, v1 = c.v1, w1 = c.w1;
@@ -4249,10 +4249,11 @@ static __attribute__((noinline)) void fillBlock4x4PosNr2(const BlkCtx5& c) {
   auto rowState5 = [&](int32_t syR, int32_t* px0o, int32_t* px1o,
                        uint16_t** rowo, uint16_t** zrowo,
                        float* seed, float* delta) {
-    bool lower = (syR >= syMid);
-    float hyA = (float)((syR << 8) + 128) - (float)y0;
+    int32_t H = (syR << 8) + 128;
+    bool lower = (H >= y1);
+    float hyA = (float)H - (float)y0;
     float hA = hyA * 0.00390625f;
-    float hB = lower ? (((float)((syR << 8) + 128) - (float)y1) * 0.00390625f) : hA;
+    float hB = lower ? (((float)H - (float)y1) * 0.00390625f) : hA;
     float xAf = (float)x0 + fAx * hA;
     float xBf = lower ? ((float)x1 + fCx * hB) : ((float)x0 + fBx * hA);
     bool bIsLeft = (xBf < xAf);
@@ -4619,7 +4620,7 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2, in
   int32_t syStart = (y0 + 255) >> 8;
   if (syStart < vpT3D) syStart = vpT3D;
   if (syStart < bandY03D[slot]) syStart = bandY03D[slot];
-  int32_t syEnd = y2 >> 8;
+  int32_t syEnd = (y2 - 128) >> 8;
   if (syEnd >= vpB3D) syEnd = vpB3D - 1;
   if (syEnd >= bandY13D[slot]) syEnd = bandY13D[slot] - 1;
   if (syStart > syEnd) return;
@@ -4631,15 +4632,16 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2, in
   /* Rows evaluate at the pixel-center height H = 256*sy + 128 with float edge
    * interpolation from the TRUE vertex rows. The old apex-anchored int walk
    * (kA = sy - clamp(ceil(y0/256))) sampled up to 1.5px off the pixel center,
-   * anchored the two halves to different vertices (a seam at syMid that slid
-   * as the camera rotated), paired int-truncated edge-x against float
-   * attribute gradients (shear growing toward the triangle bottom), and
-   * collapsed onto the apex row whenever a vertex sat above the viewport. */
-  int32_t syFullStart = (y0 + 255) >> 8;
-  if (syFullStart < vpT3D) syFullStart = vpT3D;
-  int32_t syFullEnd = y2 >> 8;
-  if (syFullEnd >= vpB3D) syFullEnd = vpB3D - 1;
-  int32_t syMid = ((y1 + 255) >> 8 > syFullStart) ? ((y1 + 255) >> 8) : syFullStart;
+   * anchored the two halves to different vertices (a seam at the half split
+   * that slid as the camera rotated), paired int-truncated edge-x against
+   * float attribute gradients (shear growing toward the triangle bottom), and
+   * collapsed onto the apex row whenever a vertex sat above the viewport.
+   * The half split and the row bound must follow H itself, not the row index:
+   * a row whose center sits past y1 belongs to the lower half (its edge B
+   * would extrapolate past v1), and a row whose center sits past y2 lies
+   * below the triangle — evaluating there extrapolates the bottom edge by up
+   * to half a row, which on a near-horizontal edge (tiny dy, wide dx) swings
+   * the span by thousands of pixels (the drag-line artifact). */
 
   int32_t dy01 = y1 - y0;
   int32_t dy02 = y2 - y0;
@@ -4789,7 +4791,6 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2, in
     c.key = key;
     c.syStart = syStart;
     c.syEnd = syEnd;
-    c.syMid = syMid;
     c.y0 = y0;
     c.y1 = y1;
     c.x0 = x0;
@@ -4816,12 +4817,13 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2, in
   }
 
   for (int32_t sy = syStart; sy <= syEnd; sy++) {
-    bool lower = (sy >= syMid);
-    float hyA = (float)((sy << 8) + 128) - (float)y0;
+    int32_t H = (sy << 8) + 128;
+    bool lower = (H >= y1);
+    float hyA = (float)H - (float)y0;
     float hA = hyA * 0.00390625f;   // rows from v0 to the pixel center
     float hB, fB;
     if (lower) {
-      hB = ((float)((sy << 8) + 128) - (float)y1) * 0.00390625f;
+      hB = ((float)H - (float)y1) * 0.00390625f;
       fB = hB * inv12;             // fraction along edge C (v1->v2)
     } else {
       hB = hA;

@@ -324,3 +324,83 @@ TEST_CASE("engine3d: mode-5 block walker samples the same texels as the scanline
     setShadingMode3D(SHADING3D_VERTEX);
     resetWorld3D();
 }
+
+TEST_CASE("engine3d: pixel-center rows past a vertex do not extrapolate the edges", "[engine3d]") {
+    std::filesystem::path root = makeSdRoot("engine3d_texlock_dragline");
+    const double k = (double)(1.0f * 240.0f * 0.8660254f) / 200.0;
+    /* Two degenerate screen-space shapes (target spans in Q8): triA's mid vertex
+     * leaves its row's pixel center past y1 while the row index still reads as
+     * the upper half; triB's bottom edge is 1 Q8 tall over 16 px of width and the
+     * last row's pixel center falls below y2. Both used to drag a span from the
+     * triangle out to the screen edge (the drag-line artifact). */
+    static const int TA[3][2] = {{60, 33000}, {300, 33344}, {20, 33348}};
+    static const int TB[3][2] = {{160, 45704}, {168, 46080}, {152, 46081}};
+    double wx[6], wy[6];
+    for (int i = 0; i < 3; i++) {
+        wx[i] = (TA[i][0] - 160) / k; wy[i] = (120.0 - TA[i][1] / 256.0) / k;
+        wx[i + 3] = (TB[i][0] - 160) / k; wy[i + 3] = (120.0 - TB[i][1] / 256.0) / k;
+    }
+    char buf[64];
+    std::string obj = "mtllib drag.mtl\n";
+    for (int i = 0; i < 6; i++) {
+        snprintf(buf, sizeof(buf), "v %.9f %.9f 0\n", wx[i], wy[i]);
+        obj += buf;
+    }
+    obj += "vt 1 1\nvt 0 1\nvt 0 0\nusemtl grid\nf 1/1 2/2 3/3\nf 4/1 5/2 6/3\n";
+    writeSdFile(root, "models/drag.obj", obj);
+    writeSdFile(root, "models/drag.mtl", "newmtl grid\nmap_Kd grid.bmp\n");
+    writeSdFile(root, "models/grid.bmp", makeBmp24L(16, 16, gridColorL));
+    resetWorld3D();
+    ambientLight3D(255, 255, 255);
+    int16_t mesh = loadMesh3D(String("/models/drag.obj"));
+    REQUIRE(mesh >= 0);
+    int16_t ent = createEntity3D(mesh);
+    REQUIRE(ent >= 0);
+    positionEntity3D(ent, 0, 0, 100);
+    Lock3D d;
+    d.render();
+    std::vector<RefTriL> tris(2);
+    for (int i = 0; i < 3; i++) {
+        tris[0].x[i] = (160.0 + wx[i] * k) * 256.0;
+        tris[0].y[i] = (120.0 - wy[i] * k) * 256.0;
+        tris[1].x[i] = (160.0 + wx[i + 3] * k) * 256.0;
+        tris[1].y[i] = (120.0 - wy[i + 3] * k) * 256.0;
+    }
+    int bad = 0, rows = 0;
+    /* Pixel-center span convention in double precision: the row's center-y must
+     * lie inside the vertex y-extent and its center-x inside the true edge-x
+     * pair at that height, with the engine's half-pixel span bias (px0 ceil,
+     * px1 floor). */
+    auto covered = [&](const RefTriL& t, double cx, double cy) {
+        int o[3] = {0, 1, 2};
+        if (t.y[o[1]] < t.y[o[0]]) std::swap(o[0], o[1]);
+        if (t.y[o[2]] < t.y[o[0]]) std::swap(o[0], o[2]);
+        if (t.y[o[1]] < t.y[o[2]]) std::swap(o[1], o[2]);
+        if (cy < t.y[o[0]] / 256.0 || cy > t.y[o[2]] / 256.0) return false;
+        auto ex = [&](int a, int b) {
+            double dy = t.y[b] - t.y[a];
+            return t.x[a] + (dy == 0.0 ? 0.0 : (t.x[b] - t.x[a]) * (cy * 256.0 - t.y[a]) / dy);
+        };
+        double xa = ex(o[0], o[2]);
+        double xb = (cy * 256.0 <= t.y[o[1]]) ? ex(o[0], o[1]) : ex(o[1], o[2]);
+        double lo = xa < xb ? xa : xb, hi = xa < xb ? xb : xa;
+        return cx >= lo / 256.0 - 0.02 && cx <= hi / 256.0 + 0.52;
+    };
+    for (int sy = 0; sy < 240; sy++) {
+        bool any = false;
+        for (int x = 0; x < 320; x++) {
+            if (!d.pixel(x, sy)) continue;
+            any = true;
+            bool ok = false;
+            for (const RefTriL& t : tris) {
+                if (covered(t, x + 0.5, sy + 0.5)) { ok = true; break; }
+            }
+            if (!ok) bad++;
+        }
+        if (any) rows++;
+    }
+    INFO("rows " << rows << " bad " << bad);
+    REQUIRE(rows >= 2);
+    CHECK(bad == 0);
+    resetWorld3D();
+}
