@@ -2308,10 +2308,16 @@ static void projectClipPoint3D(const float* viewPos, float scale, float cx, floa
     int32_t* outX, int32_t* outY) {
   float sxf = viewPos[0] * scale;
   float syf = viewPos[1] * scale;
-  if (sxf > 1024.0f) sxf = 1024.0f;
-  else if (sxf < -1024.0f) sxf = -1024.0f;
-  if (syf > 1024.0f) syf = 1024.0f;
-  else if (syf < -1024.0f) syf = -1024.0f;
+  /* Clamp guards int32 overflow in the rasterizer's slope math, which
+   * multiplies the Q8 vertex delta by 256 again: at ±16383px the worst
+   * product is 2,147,352,576, just under INT32_MAX (16384px gives 2^31).
+   * Tighter bounds collapse offscreen vertices and skew texture gradients;
+   * spans are clipped to the viewport downstream anyway. Billboard corners
+   * bypass this clamp (pre-existing). */
+  if (sxf > 16383.0f) sxf = 16383.0f;
+  else if (sxf < -16383.0f) sxf = -16383.0f;
+  if (syf > 16383.0f) syf = 16383.0f;
+  else if (syf < -16383.0f) syf = -16383.0f;
   *outX = (int32_t)((cx + sxf) * 256.0f);
   *outY = (int32_t)((cy - syf) * 256.0f);
 }
