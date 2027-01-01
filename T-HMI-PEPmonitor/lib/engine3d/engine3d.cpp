@@ -213,6 +213,7 @@ typedef struct {
   float camX, camY, camZ;
   float nearPlane, farPlane;
   float projScale, vpCx, vpCy, tanHalfX, tanHalfY;
+  float tanHalfXNorm, tanHalfYNorm; // side-plane normal norm sqrt(1+tanHalf^2), for sphere culling
   float ambient[3];
   int8_t activeLights[LIGHT3D_LIMIT];
   int8_t activeLightCount;
@@ -2657,8 +2658,8 @@ static uint32_t xfEntityPass3D(int16_t ei, const XfFrameCtx3D* ctx, uint64_t* cu
   if (ccz + boundsRadius < ctx->nearPlane) { culledBits[ei >> 6] |= 1ULL << (ei & 63); return 0; }
   if (ccz - boundsRadius > ctx->farPlane) { culledBits[ei >> 6] |= 1ULL << (ei & 63); return 0; }
   if (ccz - boundsRadius > ctx->nearPlane) {
-    if (fabsf(ccx) > (ccz - boundsRadius) * ctx->tanHalfX + boundsRadius) { culledBits[ei >> 6] |= 1ULL << (ei & 63); return 0; }
-    if (fabsf(ccy) > (ccz - boundsRadius) * ctx->tanHalfY + boundsRadius) { culledBits[ei >> 6] |= 1ULL << (ei & 63); return 0; }
+    if (fabsf(ccx) > ccz * ctx->tanHalfX + boundsRadius * ctx->tanHalfXNorm) { culledBits[ei >> 6] |= 1ULL << (ei & 63); return 0; }
+    if (fabsf(ccy) > ccz * ctx->tanHalfY + boundsRadius * ctx->tanHalfYNorm) { culledBits[ei >> 6] |= 1ULL << (ei & 63); return 0; }
   }
 
   uint32_t baseR = ((uint32_t)e->color[0] * mesh->color[0] + 128) / 255;
@@ -3017,8 +3018,8 @@ static void billboardPass3D(const XfFrameCtx3D* ctx, float* zLo, float* zHi) {
 
     float rr = (fabsf(b->sx) > fabsf(b->sy) ? fabsf(b->sx) : fabsf(b->sy)) * 0.5f;
     if (vz - rr > nearPlane) {
-      if (fabsf(vx) > (vz - rr) * ctx->tanHalfX + rr) continue;
-      if (fabsf(vy) > (vz - rr) * ctx->tanHalfY + rr) continue;
+      if (fabsf(vx) > vz * ctx->tanHalfX + rr * ctx->tanHalfXNorm) continue;
+      if (fabsf(vy) > vz * ctx->tanHalfY + rr * ctx->tanHalfYNorm) continue;
     }
     float iz = fastRecip3D(vz);
 
@@ -3613,6 +3614,8 @@ void updateWorld3D() {
   float projScale = cam->zoom * screenH * PROJ3D_FACTOR;
   float tanHalfX = (vpR3D - vpL3D) * 0.5f / projScale;
   float tanHalfY = (vpB3D - vpT3D) * 0.5f / projScale;
+  float tanHalfXNorm = sqrtf(1.0f + tanHalfX * tanHalfX);
+  float tanHalfYNorm = sqrtf(1.0f + tanHalfY * tanHalfY);
 
   float camWrot[9], camWpos[3];
   entityWorldTransform3D(camEnt, camWrot, camWpos, 0);
@@ -3678,6 +3681,7 @@ void updateWorld3D() {
   ctx->nearPlane = cam->nearPlane; ctx->farPlane = cam->farPlane;
   ctx->projScale = projScale; ctx->vpCx = vpCx3D; ctx->vpCy = vpCy3D;
   ctx->tanHalfX = tanHalfX; ctx->tanHalfY = tanHalfY;
+  ctx->tanHalfXNorm = tanHalfXNorm; ctx->tanHalfYNorm = tanHalfYNorm;
   ctx->ambient[0] = ambient3D[0]; ctx->ambient[1] = ambient3D[1]; ctx->ambient[2] = ambient3D[2];
   memcpy(ctx->activeLights, activeLights, sizeof(activeLights));
   ctx->activeLightCount = (int8_t)activeLightCount;
