@@ -1,0 +1,13 @@
+# Turbo Racer 2
+
+*einfach*
+
+Du fährst auf einer Rennbahn, die aus aneinandergelegten Segmenten gebaut ist - gerade Stücke und Bögen, die sich beliebig zu einem endlosen Kurs zusammensetzen.
+
+Lenke mit dem Joystick nach links oder rechts. An den Seitenwänden wird das Auto abgebremst und zurückgestoßen.
+
+Jedes erfolgreiche Atemzug gibt einen Tempo-Schub; ohne Atemzug wird das Auto langsam langsamer.
+
+Steuerung:
+- Joystick nach links/rechts lenkt das Auto seitlich
+- Korrektes Inhalieren/Exhalieren gibt einen Schub
