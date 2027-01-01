@@ -222,13 +222,6 @@ DrawSprite(SSky, off, 0)
 if off > 0 then
   DrawSprite(SSky, off - SKY_W, 0)
 end
-if SSkyline >= 0 then
-  DrawSprite(SSkyline, off, 0)
-  if off > 0 then
-    DrawSprite(SSkyline, off - SKY_W, 0)
-  end
-end
-
 RenderWorld()
 
 SetTextSize(1)

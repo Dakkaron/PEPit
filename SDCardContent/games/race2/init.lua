@@ -51,7 +51,7 @@ SEG_ORDER = 4
 
 MOTION_MUL = 1.5
 
-SKY_W = 1306
+SKY_W = 653
 SKY_H = 88
 SKY_RATE = SKY_W / 360.0
 
@@ -451,9 +451,12 @@ end
 
 groundTex = LoadTexture(TR.ground)
 SSky = LoadSprite(TR.sky or "gfx/sky.bmp")
-SSkyline = -1
 if TR.skyline then
-  SSkyline = LoadSprite("gfx/skyline.bmp", 0, 0xF81F)
+  local skyline = LoadSprite("gfx/skyline.bmp", 0, 0xF81F)
+  SetDrawTargetSprite(SSky)
+  DrawSprite(skyline, 0, 0)
+  SetDrawTargetFramebuffer()
+  FreeSprite(skyline)
 end
 ground = CreatePlane(groundTex, -1, 1, 64)
 PositionEntity(ground, 0, -0.05, 0)
