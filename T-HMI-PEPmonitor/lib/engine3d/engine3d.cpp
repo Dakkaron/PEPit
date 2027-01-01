@@ -4073,8 +4073,9 @@ struct BlkCtx5 {
   int32_t texW, texH, texMask;
   bool keyed;
   int32_t key;
-  int32_t syStart, syEnd, syMid, syV0, syV1;
-  int32_t x0, x1, sAx, sBx, sCx;
+  int32_t syStart, syEnd, syMid, y0, y1;
+  int32_t x0, x1;
+  float fAx, fBx, fCx;
   float u0, v0, w0, u1, v1, w1;
   float sAu, sAv, sAw, sBu, sBv, sBw, sCu, sCv, sCw;
   float gx0, gy0, gx1, gy1;
@@ -4213,8 +4214,9 @@ static __attribute__((noinline)) void fillBlock4x4PosNr2(const BlkCtx5& c) {
   const int32_t texW = c.texW, texH = c.texH, texMask = c.texMask;
   const bool keyed = c.keyed;
   const int32_t key = c.key;
-  const int32_t syStart = c.syStart, syEnd = c.syEnd, syMid = c.syMid, syV0 = c.syV0, syV1 = c.syV1;
-  const int32_t x0 = c.x0, x1 = c.x1, sAx = c.sAx, sBx = c.sBx, sCx = c.sCx;
+  const int32_t syStart = c.syStart, syEnd = c.syEnd, syMid = c.syMid, y0 = c.y0, y1 = c.y1;
+  const int32_t x0 = c.x0, x1 = c.x1;
+  const float fAx = c.fAx, fBx = c.fBx, fCx = c.fCx;
   const float u0 = c.u0, v0 = c.v0, w0 = c.w0, u1 = c.u1, v1 = c.v1, w1 = c.w1;
   const float sAu = c.sAu, sAv = c.sAv, sAw = c.sAw, sBu = c.sBu, sBv = c.sBv, sBw = c.sBw;
   const float sCu = c.sCu, sCv = c.sCv, sCw = c.sCw;
@@ -4248,43 +4250,41 @@ static __attribute__((noinline)) void fillBlock4x4PosNr2(const BlkCtx5& c) {
                        uint16_t** rowo, uint16_t** zrowo,
                        float* seed, float* delta) {
     bool lower = (syR >= syMid);
-    int32_t kA = syR - syV0;
-    int32_t kB = lower ? (syR - syV1) : (syR - syV0);
-    int32_t xA = x0 + sAx * kA;
-    int32_t xB = lower ? (x1 + sCx * kB) : (x0 + sBx * kB);
-    bool bIsLeft = (xB < xA);
-    int32_t xL = bIsLeft ? xB : xA;
-    int32_t xR = bIsLeft ? xA : xB;
-    int32_t px0 = (xL + 255) >> 8;
+    float hyA = (float)((syR << 8) + 128) - (float)y0;
+    float hA = hyA * 0.00390625f;
+    float hB = lower ? (((float)((syR << 8) + 128) - (float)y1) * 0.00390625f) : hA;
+    float xAf = (float)x0 + fAx * hA;
+    float xBf = lower ? ((float)x1 + fCx * hB) : ((float)x0 + fBx * hA);
+    bool bIsLeft = (xBf < xAf);
+    float xLf = bIsLeft ? xBf : xAf;
+    float xRf = bIsLeft ? xAf : xBf;
+    int32_t px0 = (int32_t)ceilf(xLf * 0.00390625f);
     if (px0 < vpL3D) px0 = vpL3D;
-    int32_t px1 = xR >> 8;
+    int32_t px1 = (int32_t)floorf(xRf * 0.00390625f);
     if (px1 >= vpR3D) px1 = vpR3D - 1;
     *px0o = px0;
     *px1o = px1;
     *rowo = fb3D[slot] + (syR - bandY03D[slot]) * fbW3D[slot];
     *zrowo = zTest3D[slot] ? (stripZBuf3D[slot] + (syR - bandY03D[slot]) * fbW3D[slot]) : nullptr;
     if (px0 > px1) return;
-    float kaF = (float)kA, kbF = (float)kB;
-    float auA = u0 + sAu * kaF, avA = v0 + sAv * kaF, awA = w0 + sAw * kaF;
+    float auA = u0 + sAu * hA, avA = v0 + sAv * hA, awA = w0 + sAw * hA;
     float auB, avB, awB, paxA, payA, paxB, payB;
     if (lower) {
-      auB = u1 + sCu * kbF; avB = v1 + sCv * kbF; awB = w1 + sCw * kbF;
-      paxB = gx1 + sCgx * kbF; payB = gy1 + sCgy * kbF;
+      auB = u1 + sCu * hB; avB = v1 + sCv * hB; awB = w1 + sCw * hB;
+      paxB = gx1 + sCgx * hB; payB = gy1 + sCgy * hB;
     } else {
-      auB = u0 + sBu * kbF; avB = v0 + sBv * kbF; awB = w0 + sBw * kbF;
-      paxB = gx0 + sBgx * kbF; payB = gy0 + sBgy * kbF;
+      auB = u0 + sBu * hB; avB = v0 + sBv * hB; awB = w0 + sBw * hB;
+      paxB = gx0 + sBgx * hB; payB = gy0 + sBgy * hB;
     }
-    paxA = gx0 + sAgx * kaF; payA = gy0 + sAgy * kaF;
+    paxA = gx0 + sAgx * hA; payA = gy0 + sAgy * hA;
     float dUw = lower ? stepDnU : stepUpU;
     float dVw = lower ? stepDnV : stepUpV;
     float dW = lower ? stepDnW : stepUpW;
     float dPX = lower ? stepDnPX : stepUpPX;
     float dPY = lower ? stepDnPY : stepUpPY;
-    int32_t span = xR - xL;
-    int32_t dist = px0 * 256 - xL;
-    if (dist < 0) dist = 0;
-    if (span > 0 && dist > span) dist = span;
-    float distF = (float)dist * 0.00390625f;
+    float distF = ((float)((px0 << 8) + 128) - xLf) * 0.00390625f;
+    if (distF < 0.0f) distF = 0.0f;
+    if (distF > (xRf - xLf) * 0.00390625f) distF = (xRf - xLf) * 0.00390625f;
     seed[0] = (bIsLeft ? auB : auA) + dUw * distF;
     seed[1] = (bIsLeft ? avB : avA) + dVw * distF;
     seed[2] = (bIsLeft ? awB : awA) + dW * distF;
@@ -4628,20 +4628,18 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2, in
   bool wantUV = (mode >= 2 && mode <= 5);
   bool wantPos = (mode == 5);
 
-  int32_t syV0 = (y0 + 255) >> 8;
-  if (syV0 < 0) syV0 = 0;
-  int32_t syV1 = (y1 + 255) >> 8;
-  if (syV1 < 0) syV1 = 0;
-  /* Half split and gradient-evaluation rows use the FULL-frame extent, not
-   * the band: the per-half attribute step is constant in exact math but is
-   * evaluated in float, so band-clamped evaluation rows would shift rounding
-   * and break strip/full-frame parity. Band clamping stays on the scanline
-   * loop bounds only. */
+  /* Rows evaluate at the pixel-center height H = 256*sy + 128 with float edge
+   * interpolation from the TRUE vertex rows. The old apex-anchored int walk
+   * (kA = sy - clamp(ceil(y0/256))) sampled up to 1.5px off the pixel center,
+   * anchored the two halves to different vertices (a seam at syMid that slid
+   * as the camera rotated), paired int-truncated edge-x against float
+   * attribute gradients (shear growing toward the triangle bottom), and
+   * collapsed onto the apex row whenever a vertex sat above the viewport. */
   int32_t syFullStart = (y0 + 255) >> 8;
   if (syFullStart < vpT3D) syFullStart = vpT3D;
   int32_t syFullEnd = y2 >> 8;
   if (syFullEnd >= vpB3D) syFullEnd = vpB3D - 1;
-  int32_t syMid = (syV1 > syFullStart) ? syV1 : syFullStart;
+  int32_t syMid = ((y1 + 255) >> 8 > syFullStart) ? ((y1 + 255) >> 8) : syFullStart;
 
   int32_t dy01 = y1 - y0;
   int32_t dy02 = y2 - y0;
@@ -4649,6 +4647,13 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2, in
   int32_t sAx = (dy02 > 0) ? ((x2 - x0) * 256) / dy02 : 0;
   int32_t sBx = (dy01 > 0) ? ((x1 - x0) * 256) / dy01 : 0;
   int32_t sCx = (dy12 > 0) ? ((x2 - x1) * 256) / dy12 : 0;
+  float inv01 = (dy01 > 0) ? 256.0f * fastRecip3D((float)dy01) : 0.0f;
+  float inv02 = (dy02 > 0) ? 256.0f * fastRecip3D((float)dy02) : 0.0f;
+  float inv12 = (dy12 > 0) ? 256.0f * fastRecip3D((float)dy12) : 0.0f;
+  // Float edge slopes (Q8 x per row) for the pixel-center row evaluation.
+  float fAx = (float)(x2 - x0) * inv02;
+  float fBx = (float)(x1 - x0) * inv01;
+  float fCx = (float)(x2 - x1) * inv12;
 
   int32_t r0 = 0, g0 = 0, b0 = 0, r1 = 0, g1 = 0, b1 = 0, r2 = 0, g2 = 0, b2 = 0;
   int32_t sAr = 0, sAg = 0, sAb = 0, sBr = 0, sBg = 0, sBb = 0, sCr = 0, sCg = 0, sCb = 0;
@@ -4674,48 +4679,21 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2, in
   }
   float sAu = 0, sAv = 0, sAw = 0, sBu = 0, sBv = 0, sBw = 0, sCu = 0, sCv = 0, sCw = 0;
   if (wantUV) {
-    if (dy02 > 0) {
-      float inv = 256.0f * fastRecip3D((float)dy02);
-      sAu = (u2 - u0) * inv; sAv = (v2 - v0) * inv; sAw = (w2 - w0) * inv;
-    }
-    if (dy01 > 0) {
-      float inv = 256.0f * fastRecip3D((float)dy01);
-      sBu = (u1 - u0) * inv; sBv = (v1 - v0) * inv; sBw = (w1 - w0) * inv;
-    }
-    if (dy12 > 0) {
-      float inv = 256.0f * fastRecip3D((float)dy12);
-      sCu = (u2 - u1) * inv; sCv = (v2 - v1) * inv; sCw = (w2 - w1) * inv;
-    }
+    sAu = (u2 - u0) * inv02; sAv = (v2 - v0) * inv02; sAw = (w2 - w0) * inv02;
+    sBu = (u1 - u0) * inv01; sBv = (v1 - v0) * inv01; sBw = (w1 - w0) * inv01;
+    sCu = (u2 - u1) * inv12; sCv = (v2 - v1) * inv12; sCw = (w2 - w1) * inv12;
   } else if (zTest3D[slot]) {
     /* Early-Z: flat/Gouraud modes carry no UVs, but the depth test needs the
      * interpolated iz — W-only slopes (rz is populated for every mode). */
-    if (dy02 > 0) {
-      float inv = 256.0f * fastRecip3D((float)dy02);
-      sAw = (w2 - w0) * inv;
-    }
-    if (dy01 > 0) {
-      float inv = 256.0f * fastRecip3D((float)dy01);
-      sBw = (w1 - w0) * inv;
-    }
-    if (dy12 > 0) {
-      float inv = 256.0f * fastRecip3D((float)dy12);
-      sCw = (w2 - w1) * inv;
-    }
+    sAw = (w2 - w0) * inv02;
+    sBw = (w1 - w0) * inv01;
+    sCw = (w2 - w1) * inv12;
   }
   float sAgx = 0, sAgy = 0, sBgx = 0, sBgy = 0, sCgx = 0, sCgy = 0;
   if (wantPos) {
-    if (dy02 > 0) {
-      float inv = 256.0f * fastRecip3D((float)dy02);
-      sAgx = (gx2 - gx0) * inv; sAgy = (gy2 - gy0) * inv;
-    }
-    if (dy01 > 0) {
-      float inv = 256.0f * fastRecip3D((float)dy01);
-      sBgx = (gx1 - gx0) * inv; sBgy = (gy1 - gy0) * inv;
-    }
-    if (dy12 > 0) {
-      float inv = 256.0f * fastRecip3D((float)dy12);
-      sCgx = (gx2 - gx1) * inv; sCgy = (gy2 - gy1) * inv;
-    }
+    sAgx = (gx2 - gx0) * inv02; sAgy = (gy2 - gy0) * inv02;
+    sBgx = (gx1 - gx0) * inv01; sBgy = (gy1 - gy0) * inv01;
+    sCgx = (gx2 - gx1) * inv12; sCgy = (gy2 - gy1) * inv12;
   }
 
   /* Screen-space interpolation is affine: both triangle edges start at the
@@ -4812,13 +4790,13 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2, in
     c.syStart = syStart;
     c.syEnd = syEnd;
     c.syMid = syMid;
-    c.syV0 = syV0;
-    c.syV1 = syV1;
+    c.y0 = y0;
+    c.y1 = y1;
     c.x0 = x0;
     c.x1 = x1;
-    c.sAx = sAx;
-    c.sBx = sBx;
-    c.sCx = sCx;
+    c.fAx = fAx;
+    c.fBx = fBx;
+    c.fCx = fCx;
     c.u0 = u0; c.v0 = v0; c.w0 = w0;
     c.u1 = u1; c.v1 = v1; c.w1 = w1;
     c.sAu = sAu; c.sAv = sAv; c.sAw = sAw;
@@ -4839,25 +4817,35 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2, in
 
   for (int32_t sy = syStart; sy <= syEnd; sy++) {
     bool lower = (sy >= syMid);
-    int32_t kA = sy - syV0;
-    int32_t kB = lower ? (sy - syV1) : (sy - syV0);
-    int32_t xA = x0 + sAx * kA;
-    int32_t xB = lower ? (x1 + sCx * kB) : (x0 + sBx * kB);
-    bool bIsLeft = (xB < xA);
-    int32_t xL = bIsLeft ? xB : xA;
-    int32_t xR = bIsLeft ? xA : xB;
+    float hyA = (float)((sy << 8) + 128) - (float)y0;
+    float hA = hyA * 0.00390625f;   // rows from v0 to the pixel center
+    float hB, fB;
+    if (lower) {
+      hB = ((float)((sy << 8) + 128) - (float)y1) * 0.00390625f;
+      fB = hB * inv12;             // fraction along edge C (v1->v2)
+    } else {
+      hB = hA;
+      fB = hA * inv01;             // fraction along edge B (v0->v1)
+    }
+    float fA = hA * inv02;         // fraction along edge A (v0->v2)
+    float xAf = (float)x0 + fAx * hA;
+    float xBf = lower ? ((float)x1 + fCx * hB) : ((float)x0 + fBx * hA);
+    bool bIsLeft = (xBf < xAf);
+    float xLf = bIsLeft ? xBf : xAf;
+    float xRf = bIsLeft ? xAf : xBf;
 
-    int32_t px0 = (xL + 255) >> 8;
+    int32_t px0 = (int32_t)ceilf(xLf * 0.00390625f);
     if (px0 < vpL3D) px0 = vpL3D;
-    int32_t px1 = xR >> 8;
+    int32_t px1 = (int32_t)floorf(xRf * 0.00390625f);
     if (px1 >= vpR3D) px1 = vpR3D - 1;
     if (px0 > px1) continue;
     uint16_t* row = fb3D[slot] + (sy - bandY03D[slot]) * fbW3D[slot];
     uint16_t* zrow = zTest3D[slot] ? (stripZBuf3D[slot] + (sy - bandY03D[slot]) * fbW3D[slot]) : nullptr;
-    int32_t span = xR - xL;
-    int32_t dist = px0 * 256 - xL;
-    if (dist < 0) dist = 0;
-    if (span > 0 && dist > span) dist = span;
+    float distQ = (float)((px0 << 8) + 128) - xLf; // left edge -> first pixel center
+    if (distQ < 0.0f) distQ = 0.0f;
+    if (distQ > xRf - xLf) distQ = xRf - xLf;
+    float distF = distQ * 0.00390625f;  // same distance in pixels (float paths step per pixel)
+    int32_t dist = (int32_t)distQ;     // integer color path steps (dR * dist) >> 8
     if (perf3DEnabled) {
       perf3D.spans++;
       perf3D.pixels += (uint32_t)(px1 - px0 + 1);
@@ -4866,11 +4854,11 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2, in
     switch (mode) {
       case 0: {
         if (zTest3D[slot]) {
-          float awA = w0 + sAw * kA;
-          float awB = lower ? (w1 + sCw * kB) : (w0 + sBw * kB);
+          float awA = w0 + sAw * hA;
+          float awB = lower ? (w1 + sCw * hB) : (w0 + sBw * hA);
           float curW = bIsLeft ? awB : awA;
           float dW = lower ? stepDnW : stepUpW;
-          curW += dW * ((float)dist * 0.00390625f);
+          curW += dW * distF;
           for (int32_t x = px0; x <= px1; x++) {
             if (zPass3D(zrow, x, curW, zWrite3D[slot])) { row[x] = flat565; OVERDRAW_COUNT(row, x); }
             curW += dW;
@@ -4881,10 +4869,19 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2, in
         break;
       }
       case 1: {
-        int32_t arA = r0 + sAr * kA, agA = g0 + sAg * kA, abA = b0 + sAb * kA;
+        int32_t arA = (int32_t)(r0 + (float)(r2 - r0) * fA);
+        int32_t agA = (int32_t)(g0 + (float)(g2 - g0) * fA);
+        int32_t abA = (int32_t)(b0 + (float)(b2 - b0) * fA);
         int32_t arB, agB, abB;
-        if (lower) { arB = r1 + sCr * kB; agB = g1 + sCg * kB; abB = b1 + sCb * kB; }
-        else { arB = r0 + sBr * kB; agB = g0 + sBg * kB; abB = b0 + sBb * kB; }
+        if (lower) {
+          arB = (int32_t)(r1 + (float)(r2 - r1) * fB);
+          agB = (int32_t)(g1 + (float)(g2 - g1) * fB);
+          abB = (int32_t)(b1 + (float)(b2 - b1) * fB);
+        } else {
+          arB = (int32_t)(r0 + (float)(r1 - r0) * fB);
+          agB = (int32_t)(g0 + (float)(g1 - g0) * fB);
+          abB = (int32_t)(b0 + (float)(b1 - b0) * fB);
+        }
         int32_t dR = lower ? stepDnR : stepUpR;
         int32_t dG = lower ? stepDnG : stepUpG;
         int32_t dB = lower ? stepDnB : stepUpB;
@@ -4892,11 +4889,11 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2, in
         int32_t curG = (bIsLeft ? agB : agA) + ((dG * dist) >> 8);
         int32_t curB = (bIsLeft ? abB : abA) + ((dB * dist) >> 8);
         if (zTest3D[slot]) {
-          float awA = w0 + sAw * kA;
-          float awB = lower ? (w1 + sCw * kB) : (w0 + sBw * kB);
+          float awA = w0 + sAw * hA;
+          float awB = lower ? (w1 + sCw * hB) : (w0 + sBw * hA);
           float curW = bIsLeft ? awB : awA;
           float dW = lower ? stepDnW : stepUpW;
-          curW += dW * ((float)dist * 0.00390625f);
+          curW += dW * distF;
           for (int32_t x = px0; x <= px1; x++) {
             if (zPass3D(zrow, x, curW, zWrite3D[slot])) {
               int32_t r8 = curR >> 8;
@@ -4929,16 +4926,14 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2, in
         break;
       }
       case 3: {
-        float kaF = (float)kA, kbF = (float)kB;
-        float auA = u0 + sAu * kaF, avA = v0 + sAv * kaF, awA = w0 + sAw * kaF;
+        float auA = u0 + sAu * hA, avA = v0 + sAv * hA, awA = w0 + sAw * hA;
         float auB, avB, awB;
-        if (lower) { auB = u1 + sCu * kbF; avB = v1 + sCv * kbF; awB = w1 + sCw * kbF; }
-        else { auB = u0 + sBu * kbF; avB = v0 + sBv * kbF; awB = w0 + sBw * kbF; }
+        if (lower) { auB = u1 + sCu * hB; avB = v1 + sCv * hB; awB = w1 + sCw * hB; }
+        else { auB = u0 + sBu * hB; avB = v0 + sBv * hB; awB = w0 + sBw * hB; }
         float curUw = bIsLeft ? auB : auA, curVw = bIsLeft ? avB : avA, curW = bIsLeft ? awB : awA;
         float dUw = lower ? stepDnU : stepUpU;
         float dVw = lower ? stepDnV : stepUpV;
         float dW = lower ? stepDnW : stepUpW;
-        float distF = (float)dist * 0.00390625f;
         curUw += dUw * distF; curVw += dVw * distF; curW += dW * distF;
         for (int32_t x = px0; x <= px1; x++) {
           float f = (curW > 1e-12f) ? fastRecip3D(curW) : 0.0f;
@@ -4962,15 +4957,14 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2, in
         break;
       }
       case 5: { // texture modulated by full per-pixel fixed-point light sums
-        float kaF = (float)kA, kbF = (float)kB;
-        float auA = u0 + sAu * kaF, avA = v0 + sAv * kaF, awA = w0 + sAw * kaF;
+        float auA = u0 + sAu * hA, avA = v0 + sAv * hA, awA = w0 + sAw * hA;
         float auB, avB, awB;
-        if (lower) { auB = u1 + sCu * kbF; avB = v1 + sCv * kbF; awB = w1 + sCw * kbF; }
-        else { auB = u0 + sBu * kbF; avB = v0 + sBv * kbF; awB = w0 + sBw * kbF; }
-        float pwaxA = gx0 + sAgx * kaF, pwayA = gy0 + sAgy * kaF;
+        if (lower) { auB = u1 + sCu * hB; avB = v1 + sCv * hB; awB = w1 + sCw * hB; }
+        else { auB = u0 + sBu * hB; avB = v0 + sBv * hB; awB = w0 + sBw * hB; }
+        float pwaxA = gx0 + sAgx * hA, pwayA = gy0 + sAgy * hA;
         float pwaxB, pwayB;
-        if (lower) { pwaxB = gx1 + sCgx * kbF; pwayB = gy1 + sCgy * kbF; }
-        else { pwaxB = gx0 + sBgx * kbF; pwayB = gy0 + sBgy * kbF; }
+        if (lower) { pwaxB = gx1 + sCgx * hB; pwayB = gy1 + sCgy * hB; }
+        else { pwaxB = gx0 + sBgx * hB; pwayB = gy0 + sBgy * hB; }
         float curUw = bIsLeft ? auB : auA, curVw = bIsLeft ? avB : avA, curW = bIsLeft ? awB : awA;
         float curXw = bIsLeft ? pwaxB : pwaxA, curYw = bIsLeft ? pwayB : pwayA;
         float dUw = lower ? stepDnU : stepUpU;
@@ -4978,7 +4972,6 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2, in
         float dW = lower ? stepDnW : stepUpW;
         float dXw = lower ? stepDnPX : stepUpPX;
         float dYw = lower ? stepDnPY : stepUpPY;
-        float distF = (float)dist * 0.00390625f;
         curUw += dUw * distF; curVw += dVw * distF; curW += dW * distF;
         curXw += dXw * distF; curYw += dYw * distF;
         const uint16_t* nPix = normCache3D;
@@ -5079,15 +5072,23 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2, in
         break;
       }
       default: { // mode 2: texture modulated by interpolated Gouraud light
-        int32_t arA = r0 + sAr * kA, agA = g0 + sAg * kA, abA = b0 + sAb * kA;
+        int32_t arA = (int32_t)(r0 + (float)(r2 - r0) * fA);
+        int32_t agA = (int32_t)(g0 + (float)(g2 - g0) * fA);
+        int32_t abA = (int32_t)(b0 + (float)(b2 - b0) * fA);
         int32_t arB, agB, abB;
-        if (lower) { arB = r1 + sCr * kB; agB = g1 + sCg * kB; abB = b1 + sCb * kB; }
-        else { arB = r0 + sBr * kB; agB = g0 + sBg * kB; abB = b0 + sBb * kB; }
-        float kaF = (float)kA, kbF = (float)kB;
-        float auA = u0 + sAu * kaF, avA = v0 + sAv * kaF, awA = w0 + sAw * kaF;
+        if (lower) {
+          arB = (int32_t)(r1 + (float)(r2 - r1) * fB);
+          agB = (int32_t)(g1 + (float)(g2 - g1) * fB);
+          abB = (int32_t)(b1 + (float)(b2 - b1) * fB);
+        } else {
+          arB = (int32_t)(r0 + (float)(r1 - r0) * fB);
+          agB = (int32_t)(g0 + (float)(g1 - g0) * fB);
+          abB = (int32_t)(b0 + (float)(b1 - b0) * fB);
+        }
+        float auA = u0 + sAu * hA, avA = v0 + sAv * hA, awA = w0 + sAw * hA;
         float auB, avB, awB;
-        if (lower) { auB = u1 + sCu * kbF; avB = v1 + sCv * kbF; awB = w1 + sCw * kbF; }
-        else { auB = u0 + sBu * kbF; avB = v0 + sBv * kbF; awB = w0 + sBw * kbF; }
+        if (lower) { auB = u1 + sCu * hB; avB = v1 + sCv * hB; awB = w1 + sCw * hB; }
+        else { auB = u0 + sBu * hB; avB = v0 + sBv * hB; awB = w0 + sBw * hB; }
         float curUw = bIsLeft ? auB : auA, curVw = bIsLeft ? avB : avA, curW = bIsLeft ? awB : awA;
         int32_t dR = lower ? stepDnR : stepUpR;
         int32_t dG = lower ? stepDnG : stepUpG;
@@ -5095,7 +5096,6 @@ static void rasterTriPart3D(TriDraw3D* t, uint8_t i0, uint8_t i1, uint8_t i2, in
         float dUw = lower ? stepDnU : stepUpU;
         float dVw = lower ? stepDnV : stepUpV;
         float dW = lower ? stepDnW : stepUpW;
-        float distF = (float)dist * 0.00390625f;
         int32_t curR = (bIsLeft ? arB : arA) + ((dR * dist) >> 8);
         int32_t curG = (bIsLeft ? agB : agA) + ((dG * dist) >> 8);
         int32_t curB = (bIsLeft ? abB : abA) + ((dB * dist) >> 8);
