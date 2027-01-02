@@ -382,12 +382,19 @@ if rivalPhase == 1 then
     rKmh = kmh + boostPend + RIVAL_OVER_KMH
     EntityColor(rivalEnt, 120, 160, 235)
     HideEntity(rivalEnt, 0)
+    for _, w in pairs({rwFL, rwFR, rwRL, rwRR}) do
+      HideEntity(w, 0)
+    end
     raceOn = true
   end
 elseif rivalPhase > 1 then
   rv = rKmh / 3.6 * UNITS_M * MOTION_MUL
   rC = rC + rv * dt
   pC = carSeg * L + s
+  RotateEntity(rwFL, roll, 0, 0)
+  RotateEntity(rwFR, roll, 0, 0)
+  RotateEntity(rwRL, roll, 0, 0)
+  RotateEntity(rwRR, roll, 0, 0)
   if rivalPhase == 2 then
     rLat = rLat + (rLane * RIVAL_LANE - rLat) * math.min(1, 3 * dt)
     if rC - pC > 15 then
@@ -416,12 +423,18 @@ elseif rivalPhase > 1 then
     rKmh = rKmh + (rRef + RIVAL_FLEE_ADD - rKmh) * math.min(1, dt / 0.8)
     if rC - pC > RIVAL_DESPAWN_F then
       HideEntity(rivalEnt, 1)
+      for _, w in pairs({rwFL, rwFR, rwRL, rwRR}) do
+        HideEntity(w, 1)
+      end
       rivalPhase = 0
     end
   elseif rivalPhase == 5 then
     rKmh = rKmh * math.exp(-dt / 0.6)
     if pC - rC > RIVAL_DESPAWN_B then
       HideEntity(rivalEnt, 1)
+      for _, w in pairs({rwFL, rwFR, rwRL, rwRR}) do
+        HideEntity(w, 1)
+      end
       rivalPhase = 0
     end
   end

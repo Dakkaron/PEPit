@@ -39,8 +39,8 @@ TURBO_HOLD = 0.5
 TURBO_EXTRA = 0.5
 RIVAL_SCALE = 0.75
 RIVAL_REF_FLOOR = 55
-RIVAL_OVER_KMH = 50
-RIVAL_CRUISE = 0.45
+RIVAL_OVER_KMH = 40
+RIVAL_CRUISE = 0.35
 RIVAL_LANE = 3.3
 RIVAL_FLEE_ADD = 70
 RIVAL_DESPAWN_F = 80
@@ -266,6 +266,23 @@ PositionEntity(wFL, -HF[1], HF[2], HF[3])
 PositionEntity(wFR, HF[1], HF[2], HF[3])
 PositionEntity(wRL, -HR[1], HR[2], HR[3])
 PositionEntity(wRR, HR[1], HR[2], HR[3])
+rwFL = CreateEntity(wfMesh)
+rwFR = CreateEntity(wfMesh)
+rwRL = CreateEntity(wrMesh)
+rwRR = CreateEntity(wrMesh)
+for _, w in pairs({rwFL, rwFR, rwRL, rwRR}) do
+  EntityOrder(w, CAR_ORDER)
+  EntityColor(w, 70, 72, 78)
+  HideEntity(w, 1)
+end
+LinkEntity(rwFL, rivalEnt)
+LinkEntity(rwFR, rivalEnt)
+LinkEntity(rwRL, rivalEnt)
+LinkEntity(rwRR, rivalEnt)
+PositionEntity(rwFL, -HF[1], HF[2], HF[3])
+PositionEntity(rwFR, HF[1], HF[2], HF[3])
+PositionEntity(rwRL, -HR[1], HR[2], HR[3])
+PositionEntity(rwRR, HR[1], HR[2], HR[3])
 
 freePool = {}
 for ty in pairs(segMesh) do
