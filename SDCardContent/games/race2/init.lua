@@ -697,8 +697,8 @@ rKickV = 0
 cpLeft = 4
 raceOn = false
 winT = 0
-pepSucc = 0
-inhSucc = 0
+taskSucc = 0
+lastTaskCt = -1
 
 money = 0
 cpT = 0

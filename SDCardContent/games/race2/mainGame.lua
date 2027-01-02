@@ -133,18 +133,19 @@ if dt > 0 then
       turboFlash = 900
     end
     local tt = TaskType or 0
-    if not rivalDone and (tt == 5 and inhSucc + 1 == 2 or (tt >= 1 and tt <= 3 and pepSucc + 1 == 2)) then
-      local chance = tt == 5 and 0.9 or 0.7
+    local ct = CumulatedTaskNumber or 0
+    if ct ~= lastTaskCt then
+      lastTaskCt = ct
+      taskSucc = 0
+    end
+    taskSucc = taskSucc + 1
+    if not rivalDone and taskSucc == 2 then
+      local chance = (tt == 5 or tt == 6) and 0.9 or 0.7
       if math.random() < chance then
         rivalDone = true
         rivalPhase = 1
         rivaleT = RIVALE_MS
       end
-    end
-    if tt == 5 then
-      inhSucc = inhSucc + 1
-    elseif tt >= 1 and tt <= 3 then
-      pepSucc = pepSucc + 1
     end
   end
   if boostPend > 0 then
