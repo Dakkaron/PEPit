@@ -104,7 +104,7 @@ if dt > 0 then
   end
 
   hitT = hitT - dt
-  kmh = KMH_IDLE + (kmh - KMH_IDLE) * math.exp(-dt / decayTau)
+  kmh = kmh * math.exp(-dt / decayTau)
   if kmh > KMH_MAX then
     kmh = KMH_MAX
   elseif kmh < KMH_FLOOR then
