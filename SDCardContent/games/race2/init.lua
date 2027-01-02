@@ -246,6 +246,7 @@ rivalEnt = CreateEntity(carMesh)
 EntityOrder(rivalEnt, CAR_ORDER)
 ScaleEntity(rivalEnt, RIVAL_SCALE, RIVAL_SCALE, RIVAL_SCALE)
 HideEntity(rivalEnt, 1)
+EntityEmissive(rivalEnt, 220, 90, 30)
 
 HF = {1.350, 0.690, 2.268}
 HR = {1.410, 0.765, -2.124}
