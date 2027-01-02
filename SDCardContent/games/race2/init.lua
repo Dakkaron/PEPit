@@ -281,7 +281,11 @@ function takeBldg(ty)
   local e = table.remove(f)
   EntityOrder(e, SEG_ORDER)
   HideEntity(e, 0)
-  EntityColor(e, 232 + math.random(24), 232 + math.random(24), 236 + math.random(20))
+  local lum = 0.56 + math.random() * 0.24
+  local hue = math.random() * 0.2 - 0.1
+  EntityColor(e, math.floor(255 * lum * (1 + hue)),
+               math.floor(255 * lum),
+               math.floor(255 * lum * (1 - hue)))
   return e
 end
 
