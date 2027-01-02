@@ -473,7 +473,7 @@ CameraRange(cam, CAM_NEAR, CAM_FAR)
 if TR.ambient then
   AmbientLight(TR.ambient[1], TR.ambient[2], TR.ambient[3])
 else
-  AmbientLight(92, 96, 104)
+  AmbientLight(110, 114, 124)
 end
 if TR.sun then
   sun = CreateLight(TR.sun[1], TR.sun[2], TR.sun[3], TR.sun[4], TR.sun[5], TR.sun[6], 0, DIRECTIONALLIGHT)
