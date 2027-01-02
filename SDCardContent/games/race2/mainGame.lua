@@ -380,7 +380,6 @@ if rivalPhase == 1 then
     rLat = lat
     rLane = lat >= 0 and -1 or 1
     rKmh = kmh + boostPend + RIVAL_OVER_KMH
-    EntityColor(rivalEnt, 120, 160, 235)
     HideEntity(rivalEnt, 0)
     for _, w in pairs({rwFL, rwFR, rwRL, rwRR}) do
       HideEntity(w, 0)

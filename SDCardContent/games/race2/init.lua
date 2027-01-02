@@ -242,7 +242,11 @@ end
 cpMesh = LoadMesh(TR.gate)
 car = CreateEntity(carMesh)
 EntityOrder(car, CAR_ORDER)
-rivalEnt = CreateEntity(carMesh)
+local rivalCol = CAR_COLORS[(ProgGroupSelected("farbe") % #CAR_COLORS) + 1]
+rivalMesh = LoadMesh(rivalCol.mesh)
+rivalTex = LoadTexture(rivalCol.tex)
+SetMeshTexture(rivalMesh, rivalTex)
+rivalEnt = CreateEntity(rivalMesh)
 EntityOrder(rivalEnt, CAR_ORDER)
 ScaleEntity(rivalEnt, RIVAL_SCALE, RIVAL_SCALE, RIVAL_SCALE)
 HideEntity(rivalEnt, 1)
@@ -272,7 +276,6 @@ rwRL = CreateEntity(wrMesh)
 rwRR = CreateEntity(wrMesh)
 for _, w in pairs({rwFL, rwFR, rwRL, rwRR}) do
   EntityOrder(w, CAR_ORDER)
-  EntityColor(w, 70, 72, 78)
   HideEntity(w, 1)
 end
 LinkEntity(rwFL, rivalEnt)
