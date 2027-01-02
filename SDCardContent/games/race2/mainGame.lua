@@ -250,13 +250,11 @@ DrawString("ZBUF", ZBX + 4, ZBY + 5)
 
 if cpFlash > 0 then
   SetTextSize(2)
-  SetTextColor(HUD_ON)
   SetTextDatum(1)
   hs = string.format("%.3f", flashT)
-  DrawString(hs, HUD_CX - FONT_ADV2 * #flashD / 2, HUD_CY)
+  DrawOutlined(hs, HUD_CX - FONT_ADV2 * #flashD / 2, HUD_CY, HUD_ON)
   if flashD ~= "" then
-    SetTextColor(flashC)
-    DrawString(flashD, HUD_CX + FONT_ADV2 * #hs / 2, HUD_CY)
+    DrawOutlined(flashD, HUD_CX + FONT_ADV2 * #hs / 2, HUD_CY, flashC)
   end
 end
 if floatT > 0 then
@@ -269,8 +267,4 @@ end
 SetTextDatum(0)
 SetTextSize(1)
 SetTextColor(rgb(236, 240, 245))
-if flash > 0 then
-  SetTextColor(BOOST_ON)
-  DrawString("BOOST", 282, 130)
-end
 drawSpeedo(math.floor(kmh), flash > 0)

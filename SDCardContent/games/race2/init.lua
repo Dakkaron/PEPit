@@ -754,6 +754,11 @@ function draw7(mask, x, y, on)
   end
 end
 
+function DrawOutlined(text, x, y, color)
+  SetTextColor(color)
+  DrawStringShaded(text, x, y, 2, rgb(0, 0, 0))
+end
+
 function drawSpeedo(v, boosted)
   local on = SEG_ON
   if boosted then
