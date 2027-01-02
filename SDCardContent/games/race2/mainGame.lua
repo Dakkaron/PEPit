@@ -111,9 +111,27 @@ if dt > 0 then
     kmh = KMH_FLOOR
   end
 
+  if CurrentlyBlowing then
+    if not wasBlowing then
+      wasBlowing = true
+      bHold = 0
+      bTotal = 0
+    end
+    bTotal = bTotal + dt
+    if Pressure >= TURBO_PCT then
+      bHold = bHold + dt
+    end
+  else
+    wasBlowing = false
+  end
+
   if NewRepetition and LastBlowStatus == 1 then
     boostPend = boostPend + boostK * (TargetDurationMs or 0)
     flash = 900
+    if bTotal > 0 and bHold / bTotal >= TURBO_HOLD then
+      boostPend = boostPend + boostK * (TargetDurationMs or 0) * TURBO_EXTRA
+      turboFlash = 900
+    end
   end
   if boostPend > 0 then
     local add = boostPend * dt / BOOST_RAMP
@@ -170,6 +188,11 @@ if dt > 0 then
   roll = (roll + (m * math.cos(rad) / WHEEL_R) * dt * DEG) % 360
   flash = flash - MsDelta
   cpFlash = cpFlash - MsDelta
+  turboFlash = turboFlash - math.max(0, MsDelta)
+  if turboFlash < 0 then
+    turboFlash = 0
+  end
+
 end
 
 ensureChain(carSeg + AHEAD)
@@ -257,6 +280,13 @@ if cpFlash > 0 then
     DrawOutlined(flashD, HUD_CX + FONT_ADV2 * #hs / 2, HUD_CY, flashC)
   end
 end
+if turboFlash > 0 then
+  SetTextSize(2)
+  SetTextDatum(1)
+  DrawOutlined("TURBO", HUD_CX, 62, BOOST_ON)
+  SetTextDatum(0)
+end
+
 if floatT > 0 then
   SetTextSize(2)
   SetTextColor(FLOAT_ON)
