@@ -145,7 +145,6 @@ if dt > 0 then
       lastGain = math.floor(CP_BASE * MULT / tmin)
       money = money + lastGain
       ProgAdd(lastGain)
-      PrefsSetInt("coins", ProgBalance())
       lastT = cpT
       cpT = 0
       floatGain = lastGain
