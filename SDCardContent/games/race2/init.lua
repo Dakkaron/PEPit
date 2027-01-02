@@ -33,6 +33,7 @@ KMH_IDLE = 30
 KMH_MAX = 150
 DECAY_TAU = 2.5
 BOOST_K = 0.02
+BOOST_RAMP = 0.5
 
 MOTOR_STEP = 0.4
 STEER_STEP = 0.2
@@ -664,6 +665,7 @@ kick = 0
 camYaw = 0
 roll = 0
 flash = 0
+boostPend = 0
 
 money = 0
 cpT = 0

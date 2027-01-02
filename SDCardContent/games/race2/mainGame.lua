@@ -112,8 +112,16 @@ if dt > 0 then
   end
 
   if NewRepetition and LastBlowStatus == 1 then
-    kmh = kmh + boostK * (TargetDurationMs or 0)
+    boostPend = boostPend + boostK * (TargetDurationMs or 0)
     flash = 900
+  end
+  if boostPend > 0 then
+    local add = boostPend * dt / BOOST_RAMP
+    if add >= boostPend then
+      add = boostPend
+    end
+    boostPend = boostPend - add
+    kmh = kmh + add
   end
 
   cpT = cpT + dt
