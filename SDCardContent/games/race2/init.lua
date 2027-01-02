@@ -67,10 +67,10 @@ CP_MIN_T = 0.5
 CP_FLASH = 2000
 
 CAR_COLORS = {
-  { mesh = "models/racecar.obj" },
-  { mesh = "models/racecar_blau.obj" },
-  { mesh = "models/racecar_gruen.obj" },
-  { mesh = "models/racecar_gold.obj" }
+  { mesh = "models/racecar.obj", tex = "models/racecar.bmp" },
+  { mesh = "models/racecar_blau.obj", tex = "models/racecar_blau.bmp" },
+  { mesh = "models/racecar_gruen.obj", tex = "models/racecar_gruen.bmp" },
+  { mesh = "models/racecar_gold.obj", tex = "models/racecar_gold.bmp" }
 }
 
 TRACKS = {
@@ -210,9 +210,14 @@ MULT = TR.mult
 SHAPES = {0, 1, -1}
 JOIN = {{0, L, 0}, {EX, EZ, A_DEG}, {-EX, EZ, -A_DEG}}
 
-carMesh = LoadMesh(CAR_COLORS[ProgGroupSelected("farbe")].mesh)
+local carCol = CAR_COLORS[ProgGroupSelected("farbe")]
+carMesh = LoadMesh(carCol.mesh)
 wfMesh = LoadMesh("models/wheel_front.obj")
 wrMesh = LoadMesh("models/wheel_rear.obj")
+carTex = LoadTexture(carCol.tex)
+SetMeshTexture(carMesh, carTex)
+SetMeshTexture(wfMesh, carTex)
+SetMeshTexture(wrMesh, carTex)
 segMesh = {}
 for ty, path in pairs(TR.meshes) do
   segMesh[ty] = LoadMesh(path)
