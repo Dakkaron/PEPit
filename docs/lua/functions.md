@@ -854,6 +854,23 @@ one font height.
 
 **Returns:** nothing.
 
+### `DrawStringShaded(str, x, y, strength, shadeColor)`
+Draws text like `DrawString`, plus a shadow grid of the same string in `shadeColor` at every
+offset from `-strength` to `+strength` in steps of 2 on both axes (the main text is drawn last,
+on top). Use for outlined/shaded HUD text; `strength 2` with black gives a readable ring around
+bright text. Uses the current text size/datum/color state; multi-line `\n` strings advance like
+`DrawString`.
+
+| Param        | Type   | Description                          |
+|--------------|--------|--------------------------------------|
+| `str`        | string | Text to draw                         |
+| `x`          | number | X coordinate                         |
+| `y`          | number | Y coordinate                         |
+| `strength`   | number | Shadow grid radius in px (step 2)   |
+| `shadeColor` | int    | RGB565 color of the shadow grid     |
+
+**Returns:** nothing.
+
 ### `DrawRect(x, y, w, h, color)`
 Draws an unfilled rectangle outline.
 

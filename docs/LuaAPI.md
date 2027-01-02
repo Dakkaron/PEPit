@@ -7,6 +7,7 @@ LoadBmp(path): returns sprite handle as integer
 
 DrawSprite(handle, x, y)
 DrawString(str, x, y)
+DrawStringShaded(str, x, y, strength, shadeColor)
 
 ```
 

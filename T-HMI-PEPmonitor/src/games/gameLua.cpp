@@ -717,6 +717,39 @@ static int lua_wrapper_drawString(lua_State* luaState) {
   return 0;
 }
 
+static int lua_wrapper_drawStringShaded(lua_State* luaState) {
+  String str = luaL_checkstring(luaState, 1);
+  str.replace("€", "¶");
+  char* s = (char*)malloc(strlen(str.c_str())+1);
+  strcpy(s, str.c_str());
+  int32_t x = luaL_checknumber(luaState, 2);
+  int32_t y = luaL_checknumber(luaState, 3);
+  int8_t strength = (int8_t)luaL_checknumber(luaState, 4);
+  uint16_t shadeColor = (uint16_t)luaL_checkinteger(luaState, 5);
+  char* token = strtok(s, "\n");
+  int32_t fontHeight = luaDisplay->fontHeight();
+  while (token != NULL) {
+    if (gLuaOffscreen) {
+      gfx2d::TextStyle style;
+      style.color = luaDisplay->textcolor;
+      // bgColor = textcolor: opaque text, no box.
+      style.bgColor = luaDisplay->textcolor;
+      style.size = luaDisplay->textsize;
+      style.datum = luaDisplay->textdatum;
+      gfx2d::gfxDrawStringShaded(gLuaOffscreenTarget, token, x, y, strength, style,
+                                 shadeColor);
+    } else {
+      gfx2d::gfxRecTextShaded(gfx2d::gfx2dAppRecorder(), luaGfxLayer(), token, x, y,
+                              strength, luaDisplay->textcolor, shadeColor,
+                              luaDisplay->textsize, luaDisplay->textdatum);
+    }
+    y += fontHeight;
+    token = strtok(NULL, "\n");
+  }
+  free(s);
+  return 0;
+}
+
 static int lua_wrapper_drawRect(lua_State* luaState) {
   int16_t x = luaL_checknumber(luaState, 1);
   int16_t y = luaL_checknumber(luaState, 2);
@@ -1665,6 +1698,7 @@ void initLua() {
   lua_register(luaState, "DrawMode7", (lua_CFunction) &lua_wrapper_drawMode7);
   lua_register(luaState, "Mode7WorldToScreen", (lua_CFunction) &lua_wrapper_mode7WorldToScreen);
   lua_register(luaState, "DrawString", (lua_CFunction) &lua_wrapper_drawString);
+  lua_register(luaState, "DrawStringShaded", (lua_CFunction) &lua_wrapper_drawStringShaded);
   lua_register(luaState, "DrawRect", (lua_CFunction) &lua_wrapper_drawRect);
   lua_register(luaState, "FillRect", (lua_CFunction) &lua_wrapper_fillRect);
   lua_register(luaState, "DrawCircle", (lua_CFunction) &lua_wrapper_drawCircle);
