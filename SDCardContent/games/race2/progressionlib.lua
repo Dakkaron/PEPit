@@ -82,22 +82,17 @@ end
 
 function ProgNum(n)
   n = math.floor(n + 0.5)
-  if n < 10000 then return tostring(n) end
-  local scales = { { 1000000000000, "Bill." }, { 1000000000, "Mrd." }, { 1000000, "Mio." }, { 1000, "Tsd." } }
-  for i = 1, #scales do
-    local d = scales[i][1]
-    if n >= d then
-      local v = n / d
-      local s
-      if v < 100 then
-        s = string.format("%.1f", v)
-      else
-        s = string.format("%.0f", v)
-      end
-      return string.gsub(s, "%.", ",") .. " " .. scales[i][2]
-    end
+  local s = tostring(n)
+  local tail = s:sub(-3)
+  local head = s:sub(1, #s - 3)
+  while #head > 3 do
+    tail = head:sub(-3) .. " " .. tail
+    head = head:sub(1, #head - 3)
   end
-  return tostring(n)
+  if head ~= "" then
+    tail = head .. " " .. tail
+  end
+  return tail
 end
 
 function ProgKey(k)
