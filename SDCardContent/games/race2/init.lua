@@ -37,6 +37,16 @@ BOOST_RAMP = 0.5
 TURBO_PCT = 80
 TURBO_HOLD = 0.5
 TURBO_EXTRA = 0.5
+RIVAL_SCALE = 0.75
+RIVAL_REF_FLOOR = 55
+RIVAL_OVER_KMH = 50
+RIVAL_CRUISE = 0.45
+RIVAL_LANE = 3.3
+RIVAL_FLEE_ADD = 70
+RIVAL_DESPAWN_F = 80
+RIVAL_DESPAWN_B = 40
+RIVALE_MS = 1000
+WIN_MS = 2000
 
 MOTOR_STEP = 0.4
 STEER_STEP = 0.2
@@ -229,6 +239,10 @@ end
 cpMesh = LoadMesh(TR.gate)
 car = CreateEntity(carMesh)
 EntityOrder(car, CAR_ORDER)
+rivalEnt = CreateEntity(carMesh)
+EntityOrder(rivalEnt, CAR_ORDER)
+ScaleEntity(rivalEnt, RIVAL_SCALE, RIVAL_SCALE, RIVAL_SCALE)
+HideEntity(rivalEnt, 1)
 
 HF = {1.350, 0.690, 2.268}
 HR = {1.410, 0.765, -2.124}
@@ -670,6 +684,21 @@ boostPend = 0
 wasBlowing = false
 bHold = 0
 bTotal = 0
+rivalDone = false
+rivalPhase = 0
+rivaleT = 0
+rC = 0
+rLat = 0
+rKmh = 0
+rRef = 0
+rLane = 1
+rSlowT = 0
+rKickV = 0
+cpLeft = 4
+raceOn = false
+winT = 0
+pepSucc = 0
+inhSucc = 0
 
 money = 0
 cpT = 0

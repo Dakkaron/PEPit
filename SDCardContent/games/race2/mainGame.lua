@@ -132,6 +132,20 @@ if dt > 0 then
       boostPend = boostPend + boostK * (TargetDurationMs or 0) * TURBO_EXTRA
       turboFlash = 900
     end
+    local tt = TaskType or 0
+    if not rivalDone and (tt == 5 and inhSucc + 1 == 2 or (tt >= 1 and tt <= 3 and pepSucc + 1 == 2)) then
+      local chance = tt == 5 and 0.9 or 0.7
+      if math.random() < chance then
+        rivalDone = true
+        rivalPhase = 1
+        rivaleT = RIVALE_MS
+      end
+    end
+    if tt == 5 then
+      inhSucc = inhSucc + 1
+    elseif tt >= 1 and tt <= 3 then
+      pepSucc = pepSucc + 1
+    end
   end
   if boostPend > 0 then
     local add = boostPend * dt / BOOST_RAMP
@@ -171,6 +185,22 @@ if dt > 0 then
       lastGain = math.floor(CP_BASE * MULT / tmin)
       money = money + lastGain
       ProgAdd(lastGain)
+      if raceOn then
+        cpLeft = cpLeft - 1
+        if cpLeft <= 0 then
+          raceOn = false
+          if rRef <= 0 then
+            rRef = math.max(kmh + boostPend, RIVAL_REF_FLOOR)
+          end
+          if rC > carSeg * L + s then
+            rivalPhase = 4
+          else
+            rivalPhase = 5
+            winT = WIN_MS
+            ProgAdd(250)
+          end
+        end
+      end
       lastT = cpT
       cpT = 0
       floatGain = lastGain
@@ -188,6 +218,10 @@ if dt > 0 then
   roll = (roll + (m * math.cos(rad) / WHEEL_R) * dt * DEG) % 360
   flash = flash - MsDelta
   cpFlash = cpFlash - MsDelta
+  winT = winT - math.max(0, MsDelta)
+  if winT < 0 then
+    winT = 0
+  end
   turboFlash = turboFlash - math.max(0, MsDelta)
   if turboFlash < 0 then
     turboFlash = 0
@@ -238,6 +272,86 @@ if c then
   RotateCamera(cam, CAM_PITCH, camYaw, 0)
 end
 
+if rivalPhase == 1 then
+  rivaleT = rivaleT - MsDelta
+  if rivaleT <= 0 then
+    rivalPhase = 2
+    rC = carSeg * L + s - 30
+    rLat = lat
+    rLane = lat >= 0 and -1 or 1
+    rKmh = kmh + boostPend + RIVAL_OVER_KMH
+    EntityColor(rivalEnt, 120, 160, 235)
+    HideEntity(rivalEnt, 0)
+    raceOn = true
+  end
+elseif rivalPhase > 1 then
+  rv = rKmh / 3.6 * UNITS_M * MOTION_MUL
+  rC = rC + rv * dt
+  pC = carSeg * L + s
+  if rivalPhase == 2 then
+    rLat = rLat + (rLane * RIVAL_LANE - rLat) * math.min(1, 3 * dt)
+    if rC - pC > 15 then
+      rivalPhase = 3
+      rRef = math.max(kmh + boostPend, RIVAL_REF_FLOOR)
+    end
+  elseif rivalPhase == 3 then
+    if rSlowT > 0 then
+      rSlowT = rSlowT - dt
+    end
+    tgt = rRef * RIVAL_CRUISE * (rSlowT > 0 and 0.5 or 1)
+    rKmh = rKmh + (tgt - rKmh) * math.min(1, dt / 1.2)
+    rLat = rLat + (rLane * RIVAL_LANE - rLat) * math.min(1, 3 * dt)
+    if math.abs(rC - pC) < 5.8 and math.abs(rLat - lat) < 2.5 then
+      rKickV = rLat - lat >= 0 and 6 or -6
+      rSlowT = 0.8
+    end
+    rLat = rLat + rKickV * dt
+    if rKickV ~= 0 then
+      rKickV = rKickV * math.exp(-dt / 0.3)
+      if math.abs(rKickV) < 0.1 then
+        rKickV = 0
+      end
+    end
+  elseif rivalPhase == 4 then
+    rKmh = rKmh + (rRef + RIVAL_FLEE_ADD - rKmh) * math.min(1, dt / 0.8)
+    if rC - pC > RIVAL_DESPAWN_F then
+      HideEntity(rivalEnt, 1)
+      rivalPhase = 0
+    end
+  elseif rivalPhase == 5 then
+    rKmh = rKmh * math.exp(-dt / 0.6)
+    if pC - rC > RIVAL_DESPAWN_B then
+      HideEntity(rivalEnt, 1)
+      rivalPhase = 0
+    end
+  end
+  if rLat > LIMIT - 1 then
+    rLat = LIMIT - 1
+  elseif rLat < -(LIMIT - 1) then
+    rLat = -(LIMIT - 1)
+  end
+  ri = math.floor(rC / L)
+  ci = chain[ri]
+  if ci then
+    rs = rC - ri * L
+    sgn2 = SHAPES[ci.sh]
+    cp2 = math.cos(A_RAD * rs / L)
+    sp2 = math.sin(A_RAD * rs / L)
+    if sgn2 == 0 then
+      lx2 = rLat
+      lz2 = rs
+    else
+      lx2 = sgn2 * R * (1 - cp2) + rLat * cp2
+      lz2 = R * sp2 - rLat * sgn2 * sp2
+    end
+    yaw2 = ci.yaw / DEG
+    wx2 = ci.x + lx2 * math.cos(yaw2) + lz2 * math.sin(yaw2)
+    wz2 = ci.z - lx2 * math.sin(yaw2) + lz2 * math.cos(yaw2)
+    PositionEntity(rivalEnt, wx2, 0, wz2)
+    RotateEntity(rivalEnt, 0, ci.yaw + sgn2 * A_DEG * rs / L, 0)
+  end
+end
+
 RotateEntity(wFL, roll, wheelAng, 0)
 RotateEntity(wFR, roll, wheelAng, 0)
 RotateEntity(wRL, roll, 0, 0)
@@ -259,6 +373,9 @@ SetTextSize(1)
 SetTextColor(HUD_ON)
 SetTextDatum(1)
 DrawString(string.format("%.3f", cpT), HUD_CX, HUD_BAR_Y)
+if raceOn then
+  DrawString("CP " .. cpLeft, 240, HUD_BAR_Y)
+end
 SetTextDatum(2)
 DrawString(CAT.currency .. ProgNum(ProgBalance()), HUD_RIGHT, HUD_BAR_Y)
 
@@ -284,6 +401,20 @@ if turboFlash > 0 then
   SetTextSize(2)
   SetTextDatum(1)
   DrawOutlined("TURBO", HUD_CX, 62, BOOST_ON)
+  SetTextDatum(0)
+end
+if rivaleT > 0 then
+  SetTextSize(3)
+  SetTextDatum(1)
+  DrawOutlined("RIVALE", HUD_CX, 96, HUD_ON)
+  SetTextSize(1)
+  SetTextDatum(0)
+end
+if winT > 0 then
+  SetTextSize(3)
+  SetTextDatum(1)
+  DrawOutlined("GEWONNEN +250", HUD_CX, 96, FLOAT_ON)
+  SetTextSize(1)
   SetTextDatum(0)
 end
 
