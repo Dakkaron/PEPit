@@ -223,11 +223,13 @@ if off > 0 then
 end
 RenderWorld()
 
+FillRect(0, 0, 320, HUD_BAR_H, HUD_BAR_BG)
 SetTextSize(1)
 SetTextColor(HUD_ON)
+SetTextDatum(1)
+DrawString(string.format("%.3f", cpT), HUD_CX, HUD_BAR_Y)
 SetTextDatum(2)
-DrawString(CAT.currency .. ProgNum(ProgBalance()), HUD_RIGHT, HUD_Y2)
-DrawString(string.format("%.3f", cpT), HUD_RIGHT, HUD_Y1)
+DrawString(CAT.currency .. ProgNum(ProgBalance()), HUD_RIGHT, HUD_BAR_Y)
 
 FillRect(ZBX, ZBY, ZBW, ZBH, rgb(26, 28, 34))
 DrawRect(ZBX, ZBY, ZBW, ZBH, rgb(60, 65, 74))
