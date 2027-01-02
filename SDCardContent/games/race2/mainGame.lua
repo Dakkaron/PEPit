@@ -156,6 +156,90 @@ if dt > 0 then
     boostPend = boostPend - add
     kmh = kmh + add
   end
+  if lockT > 0 then
+    lockT = lockT - dt
+    kmh = 88
+    skidTick = skidTick - dt
+    if skidTick <= 0 then
+      skidTick = 0.08
+      local ch = math.cos(heading or 0)
+      local sh = math.sin(heading or 0)
+      for sg = -1, 1, 2 do
+        local ox = sg * HR[1]
+        local oz = HR[3]
+        local x = (wx or 0) + ox * ch + oz * sh
+        local z = (wz or 0) - ox * sh + oz * ch
+        for _, sm in pairs(skidPool) do
+          if sm.life <= 0 then
+            sm.life = 1.2
+            HideEntity(sm.ent, 0)
+            PositionEntity(sm.ent, x, 0.02, z)
+            RotateEntity(sm.ent, 0, heading or 0, 0)
+            break
+          end
+        end
+      end
+    end
+  end
+  for _, sm in pairs(skidPool) do
+    if sm.life > 0 then
+      sm.life = sm.life - dt
+      if sm.life <= 0 then
+        sm.life = 0
+        HideEntity(sm.ent, 1)
+      else
+        local k = sm.life / 1.2
+        EntityEmissive(sm.ent, math.floor(255 * k), math.floor(120 * k), math.floor(20 * k))
+      end
+    end
+  end
+  if westStage == 1 then
+    fadeK = fadeK - dt / 0.8
+    if fadeK <= 0 then
+      fadeK = 0
+      enterWest()
+      westStage = 3
+    end
+  elseif westStage == 3 then
+    fadeK = fadeK + dt / 0.8
+    if fadeK >= 1 then
+      fadeK = 1
+      westStage = 2
+    end
+  elseif westStage == 4 then
+    if westBurntTex < 0 then
+      westBurntTex = LoadTexture("models/track_west_burnt.bmp")
+      for _, m in pairs(segMesh) do
+        SetMeshTexture(m, westBurntTex)
+      end
+      SetMeshTexture(cpMesh, westBurntTex)
+    end
+    fadeK = fadeK - dt / 0.8
+    if fadeK <= 0 then
+      fadeK = 0
+      exitWest()
+      westStage = 5
+    end
+  elseif westStage == 5 then
+    fadeK = fadeK + dt / 0.8
+    if fadeK >= 1 then
+      fadeK = 1
+      westStage = 0
+    end
+  end
+  if westStage > 0 then
+    lightFaded = true
+  end
+  if lightFaded then
+    AmbientLight(math.floor(AMB[1] * fadeK), math.floor(AMB[2] * fadeK), math.floor(AMB[3] * fadeK))
+    if sun then
+      FreeLight(sun)
+    end
+    sun = CreateLight(math.floor(SUNA[1] * fadeK), math.floor(SUNA[2] * fadeK), math.floor(SUNA[3] * fadeK), SUNA[4], SUNA[5], SUNA[6], 0, DIRECTIONALLIGHT)
+    if westStage == 0 and fadeK >= 1 then
+      lightFaded = false
+    end
+  end
 
   cpT = cpT + dt
   while s >= L do
@@ -183,9 +267,20 @@ if dt > 0 then
       if tmin < CP_MIN_T then
         tmin = CP_MIN_T
       end
-      lastGain = math.floor(CP_BASE * MULT / tmin)
+      lastGain = math.floor(CP_BASE * (westOn and MULT * 2 or MULT) / tmin)
       money = money + lastGain
       ProgAdd(lastGain)
+      if not westOn and not westDone and kmh >= 82 and kmh <= 95 then
+        westDone = true
+        westStage = 1
+        lockT = 4
+      end
+      if westOn and westStage == 2 then
+        westCp = westCp - 1
+        if westCp <= 0 then
+          westStage = 4
+        end
+      end
       if raceOn then
         cpLeft = cpLeft - 1
         if cpLeft <= 0 then
@@ -241,8 +336,12 @@ for i = carSeg - BACK, carSeg + AHEAD do
       RotateEntity(c.ent, 0, c.yaw, 0)
     end
     if c.bent and c.bent >= 0 then
-      PositionEntity(c.bent, c.x, 0, c.z)
-      RotateEntity(c.bent, 0, c.yaw, 0)
+      if westOn then
+        HideEntity(c.bent, 1)
+      else
+        PositionEntity(c.bent, c.x, 0, c.z)
+        RotateEntity(c.bent, 0, c.yaw, 0)
+      end
     end
   end
 end

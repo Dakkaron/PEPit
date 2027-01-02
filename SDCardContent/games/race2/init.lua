@@ -90,6 +90,7 @@ CAR_COLORS = {
 TRACKS = {
   { name = "Rennstrecke", join = 15.0, bar = 0, mult = 1.0, trees = true,
     gate = "models/cp_gate.obj", ground = "models/grass.bmp",
+    atlas = "models/track.bmp",
     meshes = {
       [1] = "models/seg_straight_wall.obj",
       [2] = "models/seg_straight_rail.obj",
@@ -100,6 +101,7 @@ TRACKS = {
     } },
   { name = "Wüste", join = 30.0, bar = 2, mult = 1.1, props = true,
     sky = "gfx/sky_wuest.bmp", ambient = {150, 150, 148},
+    atlas = "models/track_wuest.bmp",
     sun = {255, 236, 196, 0.22, 0.92, 0.3},
     gate = "models/cp_gate_wuest.obj", ground = "models/sand.bmp",
     meshes = {
@@ -109,6 +111,7 @@ TRACKS = {
     } },
   { name = "Stadtkurs", join = 45.0, bar = 1, mult = 1.2,
     gate = "models/cp_gate_stadt.obj", ground = "models/city_ground.bmp",
+    atlas = "models/track_stadt.bmp",
     bldg = { [1] = "models/segs_bldg_straight.obj", [3] = "models/segs_bldg_arc_r.obj",
              [5] = "models/segs_bldg_arc_l.obj" },
     meshes = {
@@ -317,6 +320,141 @@ for i = 1, 4 do
   table.insert(cpPool, e)
 end
 
+westOn = false
+westDone = false
+westStage = 0
+westCp = 0
+lockT = 0
+fadeK = 1
+skidTick = 0
+lightFaded = false
+westTex = -1
+westBurntTex = -1
+westGroundTex = -1
+westGround = -1
+westPropReady = false
+
+skidMesh = LoadMesh("models/skid.obj")
+SetMeshTexture(skidMesh, carTex)
+skidPool = {}
+for i = 1, 14 do
+  local e = CreateEntity(skidMesh)
+  HideEntity(e, 1)
+  skidPool[#skidPool + 1] = {ent = e, life = 0}
+end
+
+function westPropsInit()
+  if westPropReady then
+    return
+  end
+  westPropReady = true
+  westWoodTex = LoadTexture("models/prop_wood.bmp")
+  westCactusTex = LoadTexture("models/cactus.bmp")
+  cactusMesh = LoadMesh("models/cactus.obj")
+  houseMesh = LoadMesh("models/house.obj")
+  SetMeshTexture(cactusMesh, westCactusTex)
+  SetMeshTexture(houseMesh, westWoodTex)
+  treePools["cactus"] = {}
+  treePools["house"] = {}
+  for i = 1, 6 do
+    for _, m in pairs({cactusMesh, houseMesh}) do
+      local e = CreateEntity(m)
+      HideEntity(e, 1)
+      local name = m == cactusMesh and "cactus" or "house"
+      treePools[name][#treePools[name] + 1] = e
+    end
+  end
+end
+
+function placeWestProp(node)
+  if math.random(10) > 7 then
+    return
+  end
+  local variant = math.random(2) == 1 and "cactus" or "house"
+  local yaw = node.yaw / DEG
+  local sy = math.sin(yaw)
+  local cy = math.cos(yaw)
+  local fl = math.random() * L
+  local side = math.random(2) * 2 - 3
+  local lat = side * (14 + math.random() * 10)
+  local x = node.x + sy * fl + cy * lat
+  local z = node.z + cy * fl - sy * lat
+  local need = variant == "house" and 900 or 400
+  if not treeFits(x, z, need) then
+    return
+  end
+  local ent = table.remove(treePools[variant])
+  if not ent then
+    return
+  end
+  local t = {x = x, z = z, ent = ent, side = side, variant = variant, need = need}
+  node.trees = node.trees or {}
+  node.trees[#node.trees + 1] = t
+  liveTrees[#liveTrees + 1] = t
+  HideEntity(ent, 0)
+  PositionEntity(ent, x, 0, z)
+  RotateEntity(ent, 0, math.random(360), 0)
+  local sc = 0.9 + math.random() * 0.5
+  ScaleEntity(ent, sc, sc, sc)
+  EntityOrder(ent, SEG_ORDER)
+  return side
+end
+
+function enterWest()
+  westTex = LoadTexture("models/track_west.bmp")
+  for _, m in pairs(segMesh) do
+    SetMeshTexture(m, westTex)
+  end
+  SetMeshTexture(cpMesh, westTex)
+  westGroundTex = LoadTexture("models/sand.bmp")
+  westGround = CreatePlane(westGroundTex, -1, 1, 64)
+  PositionEntity(westGround, 0, -0.04, 0)
+  ScaleEntity(westGround, 12, 1, 12)
+  HideEntity(ground, 1)
+  FreeSprite(SSky)
+  SSky = LoadSprite("gfx/sky_wuest.bmp")
+  westPropsInit()
+  for i = 1, #liveTrees do
+    local tr = liveTrees[i]
+    if not tr.dead then
+      dropTree(tr)
+    end
+  end
+  westCp = 5
+  westOn = true
+end
+
+function exitWest()
+  local at = LoadTexture(TR.atlas)
+  for _, m in pairs(segMesh) do
+    SetMeshTexture(m, at)
+  end
+  SetMeshTexture(cpMesh, at)
+  if westTex >= 0 then
+    FreeTexture(westTex)
+    westTex = -1
+  end
+  if westBurntTex >= 0 then
+    FreeTexture(westBurntTex)
+    westBurntTex = -1
+  end
+  FreeSprite(SSky)
+  SSky = LoadSprite(TR.sky or "gfx/sky.bmp")
+  HideEntity(westGround, 1)
+  if westGroundTex >= 0 then
+    FreeTexture(westGroundTex)
+    westGroundTex = -1
+  end
+  HideEntity(ground, 0)
+  for i = 1, #liveTrees do
+    local tr = liveTrees[i]
+    if not tr.dead then
+      dropTree(tr)
+    end
+  end
+  westOn = false
+end
+
 roadPts = {}
 liveTrees = {}
 treePools = {}
@@ -494,6 +632,8 @@ if TR.sun then
 else
   sun = CreateLight(196, 206, 224, 0.35, 0.9, 0.28, 0, DIRECTIONALLIGHT)
 end
+AMB = TR.ambient and TR.ambient or {110, 114, 124}
+SUNA = TR.sun or {196, 206, 224, 0.35, 0.9, 0.28}
 
 function takeEnt(ty)
   local f = freePool[ty]
@@ -634,8 +774,12 @@ function ensureChain(target)
         RotateEntity(g, 0, chain[maxGen].yaw, 0)
       end
     end
-    if TR.trees or TR.props then
-      addRoadPts(prev.x, prev.z, chain[maxGen].x, chain[maxGen].z)
+    addRoadPts(prev.x, prev.z, chain[maxGen].x, chain[maxGen].z)
+    if westOn then
+      if math.random(10) < 7 then
+        placeWestProp(chain[maxGen])
+      end
+    elseif TR.trees or TR.props then
       if TR.trees then
         local s1 = placeTrees(chain[maxGen])
         if math.random(10) < 6 then
