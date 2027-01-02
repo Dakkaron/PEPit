@@ -78,7 +78,7 @@ CAR_COLORS = {
 }
 
 TRACKS = {
-  { name = "Rennstrecke", join = 15.0, bar = 0, mult = 1.0, skyline = false, trees = true,
+  { name = "Rennstrecke", join = 15.0, bar = 0, mult = 1.0, trees = true,
     gate = "models/cp_gate.obj", ground = "models/grass.bmp",
     meshes = {
       [1] = "models/seg_straight_wall.obj",
@@ -88,7 +88,7 @@ TRACKS = {
       [5] = "models/seg_arc_l_wall.obj",
       [6] = "models/seg_arc_l_rail.obj"
     } },
-  { name = "Wüste", join = 30.0, bar = 2, mult = 1.1, skyline = false, props = true,
+  { name = "Wüste", join = 30.0, bar = 2, mult = 1.1, props = true,
     sky = "gfx/sky_wuest.bmp", ambient = {150, 150, 148},
     sun = {255, 236, 196, 0.22, 0.92, 0.3},
     gate = "models/cp_gate_wuest.obj", ground = "models/sand.bmp",
@@ -97,7 +97,7 @@ TRACKS = {
       [4] = "models/segw_arc_r_rail.obj",
       [6] = "models/segw_arc_l_rail.obj"
     } },
-  { name = "Stadtkurs", join = 45.0, bar = 1, mult = 1.2, skyline = true,
+  { name = "Stadtkurs", join = 45.0, bar = 1, mult = 1.2,
     gate = "models/cp_gate_stadt.obj", ground = "models/city_ground.bmp",
     bldg = { [1] = "models/segs_bldg_straight.obj", [3] = "models/segs_bldg_arc_r.obj",
              [5] = "models/segs_bldg_arc_l.obj" },
@@ -191,7 +191,7 @@ CAT = {
       { name = TRACKS[2].name, c = rgb(214, 186, 134), cd = rgb(160, 132, 88), cost = 10000,
         info = "+10 % Geld", desc = "Sandpiste mit engeren Kurven\nund nur Leitplanken.\nGeldverdienst +10 %." },
       { name = TRACKS[3].name, c = rgb(122, 138, 164), cd = rgb(84, 96, 120), cost = 20000,
-        info = "+20 % Geld", desc = "Engste Kurven, nur Mauern,\nSkyline am Horizont.\nGeldverdienst +20 %." }
+        info = "+20 % Geld", desc = "Engste Kurven, nur Mauern.\nGeldverdienst +20 %." }
     } }
   },
   tabs = {
@@ -460,13 +460,6 @@ end
 
 groundTex = LoadTexture(TR.ground)
 SSky = LoadSprite(TR.sky or "gfx/sky.bmp")
-if TR.skyline then
-  local skyline = LoadSprite("gfx/skyline.bmp", 0, 0xF81F)
-  SetDrawTargetSprite(SSky)
-  DrawSprite(skyline, 0, 0)
-  SetDrawTargetFramebuffer()
-  FreeSprite(skyline)
-end
 ground = CreatePlane(groundTex, -1, 1, 64)
 PositionEntity(ground, 0, -0.05, 0)
 ScaleEntity(ground, 12, 1, 12)
